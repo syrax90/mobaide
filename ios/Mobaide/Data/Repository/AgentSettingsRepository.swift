@@ -14,6 +14,9 @@ final class AgentSettingsRepository {
     private(set) var antigravityKeyOffered = false
     /// The last probe found `capabilities.agent_settings.previews`. Cleared with `settings`.
     private(set) var previewsSettingOffered = false
+    /// The last probe found `capabilities.agent_settings.previews_strict`: the
+    /// switch also works in strict mode. Cleared with `settings`.
+    private(set) var previewsStrictOffered = false
 
     @ObservationIgnored private let agentAPI: AgentAPI
     @ObservationIgnored private let agentEventBus: AgentEventBus
@@ -47,6 +50,7 @@ final class AgentSettingsRepository {
                 self?.settings = nil
                 self?.antigravityKeyOffered = false
                 self?.previewsSettingOffered = false
+                self?.previewsStrictOffered = false
             }
         })
     }
@@ -72,6 +76,7 @@ final class AgentSettingsRepository {
         )
         antigravityKeyOffered = found.antigravityKey
         previewsSettingOffered = found.previews
+        previewsStrictOffered = version.previewsStrictCapability
         return found
     }
 
@@ -93,11 +98,12 @@ final class AgentSettingsRepository {
         return answer
     }
 
-    /// Turning previews off closes every preview of the agent.
+    /// Turning previews off closes every preview of the agent. In strict mode
+    /// the agent allows them only with `acceptUnencrypted`, after the user said so.
     @discardableResult
-    func setPreviewsAllowed(_ allowed: Bool) async throws -> AgentSettingsResponse {
+    func setPreviewsAllowed(_ allowed: Bool, acceptUnencrypted: Bool = false) async throws -> AgentSettingsResponse {
         let before = events
-        let answer = try await agentAPI.setPreviewsAllowed(allowed)
+        let answer = try await agentAPI.setPreviewsAllowed(allowed, acceptUnencrypted: acceptUnencrypted)
         if events == before { settings = answer }
         return answer
     }

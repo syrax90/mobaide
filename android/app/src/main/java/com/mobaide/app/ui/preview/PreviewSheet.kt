@@ -249,16 +249,13 @@ internal fun PreviewForm(
                 )
             }
             PreviewSheetContent.Outdated -> Status(PreviewCopy.OUTDATED)
-            PreviewSheetContent.Strict -> Status(PreviewCopy.STRICT)
-            PreviewSheetContent.RelayUnsupported -> Status(PreviewCopy.RELAY_UNSUPPORTED)
-            PreviewSheetContent.Off -> {
-                Status(PreviewCopy.OFF)
-                PixelButton(
-                    text = PreviewCopy.OFF_ACTION,
-                    onClick = onOpenAgentSettings,
-                    modifier = Modifier.testTag(PREVIEW_OFF_ACTION_TAG),
-                )
+            is PreviewSheetContent.Strict -> if (content.canAllow) {
+                OffStatus(PreviewCopy.STRICT_OPT_IN, onOpenAgentSettings)
+            } else {
+                Status(PreviewCopy.STRICT)
             }
+            PreviewSheetContent.RelayUnsupported -> Status(PreviewCopy.RELAY_UNSUPPORTED)
+            PreviewSheetContent.Off -> OffStatus(PreviewCopy.OFF, onOpenAgentSettings)
             is PreviewSheetContent.Ready -> ReadyContent(
                 content = content,
                 state = state,
@@ -510,6 +507,17 @@ private fun Status(text: String, error: Boolean = false) {
     )
 }
 
+/** Previews are off, and the agent settings can turn them on. */
+@Composable
+private fun OffStatus(text: String, onOpenAgentSettings: () -> Unit) {
+    Status(text)
+    PixelButton(
+        text = PreviewCopy.OFF_ACTION,
+        onClick = onOpenAgentSettings,
+        modifier = Modifier.testTag(PREVIEW_OFF_ACTION_TAG),
+    )
+}
+
 /** A tapped chat link to a dev server: show it through Mobaide, or open the link itself. */
 @Composable
 fun PreviewLinkDialog(
@@ -618,7 +626,7 @@ private fun PreviewFormPreviewLight() {
 @Composable
 private fun PreviewFormPreviewDark() {
     MobaideTheme(darkTheme = true) {
-        PreviewForm(previewReady.copy(content = PreviewSheetContent.Off), {}, {}, {}, {}, {}, {}, {})
+        PreviewForm(previewReady.copy(content = PreviewSheetContent.Strict(canAllow = true)), {}, {}, {}, {}, {}, {}, {})
     }
 }
 

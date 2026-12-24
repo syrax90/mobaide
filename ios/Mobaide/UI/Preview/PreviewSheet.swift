@@ -65,18 +65,14 @@ struct PreviewSheet: View {
                 .accessibilityIdentifier("preview_retry")
         case .outdated:
             status(PreviewCopy.outdated)
-        case .strict:
+        case .strict(canAllow: true):
+            offStatus(PreviewCopy.strictOptIn)
+        case .strict(canAllow: false):
             status(PreviewCopy.strict)
         case .relayUnsupported:
             status(PreviewCopy.relayUnsupported)
         case .off:
-            status(PreviewCopy.off)
-            Button(PreviewCopy.offAction) {
-                model.closeSheet()
-                onOpenAgentSettings()
-            }
-            .buttonStyle(PixelButtonStyle())
-            .accessibilityIdentifier("preview_off_action")
+            offStatus(PreviewCopy.off)
         case .ready(let candidates, let grants):
             ready(candidates: candidates, grants: grants)
         }
@@ -194,6 +190,18 @@ struct PreviewSheet: View {
         Text(text)
             .font(.footnote)
             .foregroundStyle(colors.textMuted)
+    }
+
+    /// Previews are off, and the agent settings can turn them on.
+    @ViewBuilder
+    private func offStatus(_ text: String) -> some View {
+        status(text)
+        Button(PreviewCopy.offAction) {
+            model.closeSheet()
+            onOpenAgentSettings()
+        }
+        .buttonStyle(PixelButtonStyle())
+        .accessibilityIdentifier("preview_off_action")
     }
 
     private func status(_ text: String, error: Bool = false) -> some View {

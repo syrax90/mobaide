@@ -6,6 +6,7 @@ import { CheckboxField } from '../../components/form/CheckboxField';
 import { queryKeys } from '../../lib/queryKeys';
 import {
   PREVIEW_TEXT,
+  isBrowserRefused,
   isSecureFirst,
   previewStopErrorText,
 } from '../../previews/previewText';
@@ -13,11 +14,11 @@ import type { PreviewsSettings } from '../../protocol/dto/agentSettings';
 import { PREVIEWS_OFF_REASON, type PreviewGrant } from '../../protocol/dto/previews';
 import type { SessionResponse } from '../../protocol/dto/session';
 import { useSessionsSynced } from '../../realtime';
-import { usePreviews } from '../preview/usePreviewSupport';
+import { usePreviews, usePreviewsReason } from '../preview/usePreviewSupport';
 import { sessionDialogLabel } from '../sessions/sessionDisplay';
 import { useSessionRows } from '../terminal/useSessionRow';
 import { AgentSettingsSection } from './AgentSettingsSection';
-import { usePreviewsAllowedSetting } from './useKeepAwake';
+import { usePreviewsAllowedSetting, usePreviewsStrictCapability } from './useKeepAwake';
 
 /** "Opened 5 min ago" moves on by itself this often. */
 const CLOCK_MS = 60_000;
@@ -77,26 +78,42 @@ export function PreviewsSetting({
   encrypted: boolean;
 }) {
   const save = usePreviewsAllowedSetting(agentId);
+  const strictOptIn = usePreviewsStrictCapability(agentId).data === true;
+  const strict = usePreviewsReason(agentId) === PREVIEWS_OFF_REASON.strictMode;
   const checked = save.isPending ? (save.variables ?? status.allowed) : status.allowed;
+  // Strict mode: a browser can turn previews off, never on.
+  const phoneOnly = strictOptIn && strict && !status.allowed;
+  let error: string | null = null;
+  if (save.isError) {
+    if (isSecureFirst(save.error)) error = encrypted ? null : PREVIEW_TEXT.secureFirstSetting;
+    else if (isBrowserRefused(save.error)) error = PREVIEW_TEXT.strictOptIn;
+    else error = PREVIEW_TEXT.allowSaveFailed(agentName);
+  }
   return (
     <AgentSettingsSection title={PREVIEW_TEXT.settingTitle}>
       <CheckboxField
         label={PREVIEW_TEXT.allowLabel}
         hint={PREVIEW_TEXT.allowHint(agentName)}
         checked={checked}
-        disabled={save.isPending}
+        disabled={save.isPending || phoneOnly}
         onChange={(on) => {
           save.mutate(on);
         }}
       />
-      {save.isError && !(encrypted && isSecureFirst(save.error)) && (
-        <p className="agent-settings-error" role="alert">
-          {isSecureFirst(save.error)
-            ? PREVIEW_TEXT.secureFirstSetting
-            : PREVIEW_TEXT.allowSaveFailed(agentName)}
+      {phoneOnly ? (
+        <p className="page-note" role="status">
+          {PREVIEW_TEXT.strictOptIn}
         </p>
+      ) : (
+        <>
+          {error !== null && (
+            <p className="agent-settings-error" role="alert">
+              {error}
+            </p>
+          )}
+          <OpenPreviews agentId={agentId} encrypted={encrypted} />
+        </>
       )}
-      <OpenPreviews agentId={agentId} encrypted={encrypted} />
     </AgentSettingsSection>
   );
 }

@@ -108,7 +108,7 @@ def key_fingerprint(public_key: bytes) -> str:
 
 
 @contextlib.contextmanager
-def _locked(directory: Path) -> Iterator[None]:
+def locked(directory: Path) -> Iterator[None]:
     """Hold the cross-process lock of the secure channel folder."""
     created = not directory.exists()
     directory.mkdir(parents=True, exist_ok=True)
@@ -154,8 +154,8 @@ def _read_json(path: Path, *, missing: object = None) -> object | None:
         raise SecureStoreError(f"{path.name} is damaged") from exc
 
 
-def _stamp(path: Path) -> tuple[int, int, int] | None:
-    """Tells one write of a store file from another.
+def file_stamp(path: Path) -> tuple[int, int, int] | None:
+    """Tells one write of a file from another.
 
     Each write puts a new file in place, so the file ID changes even when the
     time and the size of the file do not.
@@ -193,12 +193,12 @@ def load_agent_key(directory: Path) -> KeyPair | None:
 
 def agent_key_stamp(directory: Path) -> tuple[int, int, int] | None:
     """When the agent key file last changed, so a running agent notices ``key replace``."""
-    return _stamp(directory / AGENT_KEY_FILE)
+    return file_stamp(directory / AGENT_KEY_FILE)
 
 
 def load_or_create_agent_key(directory: Path) -> KeyPair:
     """The agent key. Makes one only when no key file exists."""
-    with _locked(directory):
+    with locked(directory):
         return _key_from_file(directory) or _store_new_key(directory)
 
 
@@ -208,7 +208,7 @@ def replace_agent_key(directory: Path) -> KeyPair:
     Every device pinned the old key, so each one must pair again at the
     computer. Only the command at the computer calls this.
     """
-    with _locked(directory):
+    with locked(directory):
         key = _store_new_key(directory)
         _write_private(directory / DEVICES_FILE, {"devices": []})
         _write_private(directory / PAIRING_SECRETS_FILE, {"secrets": []})
@@ -392,7 +392,7 @@ class DeviceList:
         self._last_seen_written: dict[str, float] = {}
 
     def _refresh(self) -> None:
-        stamp = _stamp(self._directory / DEVICES_FILE)
+        stamp = file_stamp(self._directory / DEVICES_FILE)
         if self._loaded and stamp == self._stamp:
             return
         self._records = {r.device_key: r for r in _devices_from_file(self._directory)}
@@ -406,7 +406,7 @@ class DeviceList:
             self._directory, list(records.values()), _kept_removals(removals, int(time.time()))
         )
         self._records = records
-        self._stamp = _stamp(self._directory / DEVICES_FILE)
+        self._stamp = file_stamp(self._directory / DEVICES_FILE)
         self._loaded = True
 
     def all(self) -> list[DeviceRecord]:
@@ -436,7 +436,7 @@ class DeviceList:
         A key that enrolled as a browser stays a browser: the browser setting
         must not lose a key because a later hello says "phone".
         """
-        with _locked(self._directory):
+        with locked(self._directory):
             records, removals = _device_file(self._directory)
             current = records.get(device_key)
             if current is None and len(records) >= MAX_DEVICES:
@@ -476,7 +476,7 @@ class DeviceList:
         record. Raises ``DeviceRemovedLater`` when a removal of the key or the
         device ID is not older than the order.
         """
-        with _locked(self._directory):
+        with locked(self._directory):
             records, removals = _device_file(self._directory)
             current = records.get(device_key)
             if current is not None:
@@ -514,7 +514,7 @@ class DeviceList:
         ``ordered_at`` is when the user gave the order on a device; the
         command at the computer leaves it out.
         """
-        with _locked(self._directory):
+        with locked(self._directory):
             records, removals = _device_file(self._directory)
             removed = records.pop(device_key, None)
             removals.append(
@@ -531,7 +531,7 @@ class DeviceList:
         """Remove every record of one relay device ID, with removal records of
         the device ID and of each removed key."""
         wanted = device_id.lower()
-        with _locked(self._directory):
+        with locked(self._directory):
             records, removals = _device_file(self._directory)
             removed = [r for r in records.values() if r.device_id.lower() == wanted]
             removed_at = _removal_time(ordered_at, *removed)
@@ -566,7 +566,7 @@ class DeviceList:
             and (name is None or current.name == name)
         ):
             return None
-        with _locked(self._directory):
+        with locked(self._directory):
             records, removals = _device_file(self._directory)
             record = records.get(device_key)
             if record is None:
@@ -615,7 +615,7 @@ class SecureSettings:
 
     def _refresh(self) -> dict[str, object]:
         path = self._directory / SETTINGS_FILE
-        stamp = _stamp(path)
+        stamp = file_stamp(path)
         if self._loaded and stamp == self._stamp:
             return self._values
         try:
@@ -646,7 +646,7 @@ class SecureSettings:
     def _update(self, changes: dict[str, object]) -> bool:
         """Apply ``changes``. True when a damaged file was set aside first."""
         path = self._directory / SETTINGS_FILE
-        with _locked(self._directory):
+        with locked(self._directory):
             raw: object = _NO_FILE
             try:
                 raw = _read_json(path, missing=_NO_FILE)
@@ -664,7 +664,7 @@ class SecureSettings:
             values = {**(raw if isinstance(raw, dict) else {}), **changes}
             _write_private(path, values)
             self._values = values
-            self._stamp = _stamp(path)
+            self._stamp = file_stamp(path)
             self._loaded = True
             return damaged
 
@@ -705,7 +705,7 @@ def new_pairing_secret(directory: Path, *, expires_at_unix: int) -> bytes:
     longer, because the device connects to the agent after its relay claim.
     """
     secret = os.urandom(PAIRING_SECRET_LEN)
-    with _locked(directory):
+    with locked(directory):
         now = time.time()
         entries = _secrets_from_file(directory, now)
         expires_at = min(
@@ -729,7 +729,7 @@ def consume_pairing_secret(directory: Path, secret_hex: object) -> bool:
     if not is_hex_key(secret_hex):
         return False
     digest = _secret_hash(bytes.fromhex(secret_hex))
-    with _locked(directory):
+    with locked(directory):
         entries = _secrets_from_file(directory, time.time())
         kept = [
             entry

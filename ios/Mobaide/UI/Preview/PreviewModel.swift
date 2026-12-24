@@ -16,7 +16,8 @@ final class PreviewModel {
         case unreachable
         /// The agent predates previews (no `capabilities.preview`).
         case outdated
-        case strict
+        /// Strict mode without the user's consent to previews; an older agent cannot take one (`canAllow` false).
+        case strict(canAllow: Bool)
         /// "Allow previews" is off on the computer.
         case off
         /// The agent says the relay does not offer previews, or gives a reason this build does not know.
@@ -40,6 +41,7 @@ final class PreviewModel {
 
     private(set) var relay: Bool?
     private(set) var agent: AgentSupport = .checking
+    private(set) var strictOptIn = false
     /// The port hints of the last answer; nil before the first one.
     private(set) var candidates: [PreviewCandidate]?
     private(set) var listFailed = false
@@ -56,43 +58,34 @@ final class PreviewModel {
     let sessionId: String
     @ObservationIgnored private let repository: PreviewRepository
     @ObservationIgnored private let agentId: String?
-    /// The connected agent's `strict_mode` in the agent list.
-    @ObservationIgnored private let agentStrict: @MainActor () -> Bool
     @ObservationIgnored private var probe: Task<Void, Never>?
 
-    init(
-        repository: PreviewRepository,
-        agentId: String?,
-        sessionId: String,
-        agentStrict: @escaping @MainActor () -> Bool
-    ) {
+    init(repository: PreviewRepository, agentId: String?, sessionId: String) {
         self.repository = repository
         self.agentId = agentId
         self.sessionId = sessionId
-        self.agentStrict = agentStrict
     }
 
     convenience init(container: AppContainer, sessionId: String) {
-        let agents = container.agentRepository
-        let agentId = container.tokenStore.getAgentId()
-        self.init(repository: container.previewRepository, agentId: agentId, sessionId: sessionId) {
-            agents.currentAgents.first(where: { $0.agent_id == agentId })?.strict_mode == true
-        }
+        self.init(
+            repository: container.previewRepository,
+            agentId: container.tokenStore.getAgentId(),
+            sessionId: sessionId
+        )
     }
 
     /// `error` is the computer's refusal of a device that is not encrypted: the way out is to secure this one.
     var secureFirst: Bool { error != nil && refusedUnencrypted }
 
-    var strictMode: Bool { agentStrict() }
-
     /// The relay offers previews: the session's `⋯` menu shows "Preview…".
     var menuVisible: Bool { relay == true }
 
     /// Chat links to a loopback port offer "Open preview".
-    var linksOffered: Bool { relay == true && agent == .yes && !strictMode }
+    var linksOffered: Bool {
+        relay == true && agent == .yes && repository.state?.reason != PreviewsResponse.reasonStrictMode
+    }
 
     var content: Content {
-        if strictMode { return .strict }
         switch agent {
         case .checking: return .checking
         case .unreachable: return .unreachable
@@ -103,7 +96,7 @@ final class PreviewModel {
         if let snapshot, !snapshot.enabled {
             switch snapshot.reason {
             case PreviewsResponse.reasonPreviewsOff: return .off
-            case PreviewsResponse.reasonStrictMode: return .strict
+            case PreviewsResponse.reasonStrictMode: return .strict(canAllow: strictOptIn)
             default: return .relayUnsupported
             }
         }
@@ -111,10 +104,10 @@ final class PreviewModel {
         return .ready(candidates: candidates, grants: snapshot.grants)
     }
 
-    /// Asks the relay and the agent again while either is not known; the
+    /// Asks the relay and the agent again until both offer everything; the
     /// screen calls it each time it comes on screen. One at a time.
     func refresh() async {
-        guard agentId != nil, !(relay == true && agent == .yes) else { return }
+        guard agentId != nil, !(relay == true && agent == .yes && strictOptIn) else { return }
         if let probe { return await probe.value }
         let task = Task { @MainActor in
             defer { self.probe = nil }
@@ -123,9 +116,11 @@ final class PreviewModel {
             guard relaySupport == true else { return }
             if self.agent != .yes { self.agent = .checking }
             do {
-                self.agent = try await self.repository.agentSupported() ? .yes : .no
+                let support = try await self.repository.agentSupport()
+                self.strictOptIn = support.strictOptIn
+                self.agent = support.offered ? .yes : .no
             } catch {
-                self.agent = .unreachable
+                if self.agent != .yes { self.agent = .unreachable }
             }
         }
         probe = task

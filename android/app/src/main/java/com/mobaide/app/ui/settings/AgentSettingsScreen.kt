@@ -144,6 +144,7 @@ fun AgentSettingsScreen(
                     onDismissStrictMode = devicesViewModel::dismissStrictMode,
                     computerName = agentName.takeUnless { it == DEFAULT_AGENT_NAME }.orEmpty(),
                     onConfirmStrictModeOff = devicesViewModel::confirmStrictModeOff,
+                    previewsAllowed = previewsState.strictOptIn && previewsState.allowed,
                 )
             }
 
@@ -151,6 +152,8 @@ fun AgentSettingsScreen(
                 PreviewsSettingSection(
                     state = previewsState,
                     onAllowedChange = previewsSettingViewModel::setAllowed,
+                    onConfirmConsent = previewsSettingViewModel::confirmConsent,
+                    onDismissConsent = previewsSettingViewModel::dismissConsent,
                     onStop = previewsSettingViewModel::stop,
                 )
             }

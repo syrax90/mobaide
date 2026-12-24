@@ -4341,8 +4341,13 @@
         "type": "object"
       },
       "PreviewsSettingsRequest": {
-        "description": "``PUT /api/agent/settings/previews``: allow dev-server previews on this\ncomputer, or turn them off and close every open preview.",
+        "description": "``PUT /api/agent/settings/previews``: allow dev-server previews on this\ncomputer, or turn them off and close every open preview. In strict mode,\n``allowed: true`` needs ``accept_unencrypted: true``: the user accepts that\npreview pages pass the relay without end-to-end encryption.",
         "properties": {
+          "accept_unencrypted": {
+            "default": false,
+            "title": "Accept Unencrypted",
+            "type": "boolean"
+          },
           "allowed": {
             "title": "Allowed",
             "type": "boolean"
@@ -4355,7 +4360,7 @@
         "type": "object"
       },
       "PreviewsSettingsStatus": {
-        "description": "The \"Allow previews\" switch. On by default: each grant still needs\nan explicit user action for its port.",
+        "description": "The \"Allow previews\" switch, with the value of the current mode. In\ncompatible mode it is on by default: each grant still needs an explicit\nuser action for its port. In strict mode it is off until the user accepts\nthat preview pages are not end-to-end encrypted.",
         "properties": {
           "allowed": {
             "title": "Allowed",

@@ -171,6 +171,14 @@ struct SecureDevicesSection: View {
         .accessibilityIdentifier("secure_devices_allow_browsers")
     }
 
+    private var strictHint: String {
+        let settings = container.agentSettingsRepository
+        let previewsAllowed = settings.previewsStrictOffered && settings.settings?.previews?.allowed == true
+        return model.strictMode == true && previewsAllowed
+            ? SecureDevicesCopy.strictModeHintWithPreviews
+            : SecureDevicesCopy.strictModeHint
+    }
+
     private var strictRow: some View {
         Toggle(isOn: Binding(
             get: { model.savingStrictMode ?? model.strictMode ?? false },
@@ -178,7 +186,7 @@ struct SecureDevicesSection: View {
         )) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(SecureDevicesCopy.strictMode)
-                Text(model.checkingAccountDevices ? SecureDevicesCopy.checkingDevices : SecureDevicesCopy.strictModeHint)
+                Text(model.checkingAccountDevices ? SecureDevicesCopy.checkingDevices : strictHint)
                     .font(.caption)
                     .foregroundStyle(colors.textMuted)
             }

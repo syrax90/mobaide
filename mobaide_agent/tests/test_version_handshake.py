@@ -76,7 +76,9 @@ async def test_get_version(client) -> None:
             "cleanup_kinds": ["claude", "codex", "antigravity", "opencode", "copilot", "cursor", "junie", "pi"],
         },
         "fs": {"dirs": True, "windows_paths": sys.platform == "win32"},
-        "agent_settings": {"keep_awake": True, "antigravity_key": True, "previews": True},
+        "agent_settings": {
+            "keep_awake": True, "antigravity_key": True, "previews": True, "previews_strict": True,
+        },
         "chat": {
             "claude": {"resume": True, "live": False, "code_mode": True},
             "codex": {"resume": True, "live": sys.platform != "win32", "code_mode": False},

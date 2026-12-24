@@ -576,13 +576,12 @@ def _mock_ws() -> MagicMock:
     return ws
 
 
-async def _tunnel(app, agent_id: str, *, preview: bool = True, strict: bool = False):
+async def _tunnel(app, agent_id: str, *, preview: bool = True):
     """A live tunnel in routing, as after an ``auth`` that offered ``preview``."""
     conn = app.state.routing.register_agent(agent_id, _mock_ws())
     conn.owner_user_id = await app.state.db.get_agent_owner(agent_id)
     conn.protocol_version = PROTOCOL_VERSION
     conn.preview = preview
-    conn.strict_mode = strict
     return conn
 
 
@@ -823,7 +822,9 @@ async def _real_tunnel(app, agent_id: str, token: str) -> AsgiSocket:
         message = await tunnel.next()
         text = message.get("text")
         if text and json.loads(text).get("type") == "auth_ok":
-            assert json.loads(text)["capabilities"] == {"plaintext_streams": True, "preview": True}
+            assert json.loads(text)["capabilities"] == {
+                "plaintext_streams": True, "preview": True, "preview_strict": True,
+            }
             return tunnel
 
 
@@ -921,7 +922,6 @@ class TestPreviewSocket:
         [
             ("no tunnel", 4012),
             ("tunnel without preview", 4012),
-            ("strict tunnel", 4012),
             ("tunnel without an owner", 4012),
             ("tunnel gone during the checks", 4012),
             ("wrong token", 4001),
@@ -948,8 +948,6 @@ class TestPreviewSocket:
             monkeypatch.setattr(service, "owner_refusal", slow_refusal)
         elif setup == "tunnel without preview":
             await _tunnel(app, agent_id, preview=False)
-        elif setup == "strict tunnel":
-            await _tunnel(app, agent_id, strict=True)
         elif setup != "no tunnel":
             await _tunnel(app, agent_id)
         agent = FakeAgent(app)
@@ -1016,14 +1014,15 @@ class TestPreviewSocket:
         assert await agent.closed() == code
         await agent.ended()
         assert (service.grant_for_label(label) is not None) is grants_kept
-        # A strict or gone tunnel takes no new preview socket; a new one does.
+        # A gone tunnel takes no new preview socket; a new one does, and so does
+        # a strict one: only the agent knows whether its user allows previews.
         again = FakeAgent(app)
         reply = await again.auth(agent_id, token)
-        if event == "new tunnel":
+        if event == "tunnel closed":
+            assert reply["code"] == 4012
+        else:
             assert json.loads(reply["text"]) == {"type": "auth_ok"}
             again.leave()
-        else:
-            assert reply["code"] == 4012
         await again.ended()
         for socket in (tunnel, newer):
             if socket is not None:
@@ -1308,7 +1307,6 @@ class TestLaunch:
             ("no preview socket", 409, "preview_connecting"),
             ("grant made while the socket is down", 409, "preview_connecting"),
             ("grant closed on a live socket", 404, "grant_not_found"),
-            ("strict agent", 403, "strict_mode"),
             ("blocked account", 403, "preview_disabled"),
             ("token of another agent", 403, "forbidden"),
             ("agent of another owner", 403, "forbidden"),
@@ -1340,8 +1338,6 @@ class TestLaunch:
             service = app.state.preview_service
             live.agent.grants((OTHER_GRANT, OTHER_LABEL, PORT))
             await _until(lambda: service.grant_for_label(live.label) is None, "the closed grant")
-        elif case == "strict agent":
-            live.conn.strict_mode = True
         elif case == "blocked account":
             install(preview_blocked_emails=("viewer@test.local",))
         elif case == "token of another agent":
@@ -1458,6 +1454,27 @@ class TestAdmission:
         live.agent.drain()
         assert page.status == 403
         assert len(live.agent.opens()) == 1
+
+    async def test_a_strict_agent_that_dials_again_serves_its_preview(
+        self, app, client, live, service
+    ):
+        live.conn.strict_mode = True
+        service.on_strict(live.agent_id)
+        assert await live.agent.closed() == 4013
+        await live.agent.ended()
+        again = await _connect(app, live.agent_id, live.token)
+        again.grants((GRANT, LABEL, PORT))
+        await _until(lambda: service.grant_for_label(live.label) is not None, "the grant")
+
+        launch = await _launch(client, app, live)
+        page = live.page("/", headers=[live.cookie])
+        stream_id, _ = await again.opened()
+        await again.respond(stream_id, 200, (("content-type", "text/plain"),), b"from a strict agent")
+
+        assert launch.status_code == 200
+        assert (await page.response()).body == b"from a strict agent"
+        again.leave()
+        await again.ended()
 
     async def test_an_open_websocket_ends_when_access_is_lost(
         self, app, live, db, clock, monkeypatch

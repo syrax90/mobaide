@@ -168,6 +168,8 @@ object DeviceApprovalCopy {
         "To keep every browser out, also turn on Encrypted devices only."
     const val STRICT_MODE = "Encrypted devices only"
     const val STRICT_MODE_HINT = "This computer refuses every connection that is not encrypted end to end."
+    const val STRICT_MODE_HINT_WITH_PREVIEWS = "This computer refuses every connection that is not encrypted " +
+        "end to end, except the previews that you allowed."
     const val STRICT_CONFIRM_TITLE = "Turn on encrypted devices only?"
     const val STRICT_CHECKING = "Checking the devices of your account…"
     const val STRICT_LOSE_ACCESS =

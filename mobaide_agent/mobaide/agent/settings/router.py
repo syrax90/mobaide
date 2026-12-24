@@ -56,7 +56,9 @@ async def put_previews(
     body: PreviewsSettingsRequest, request: Request
 ) -> AgentSettingsResponse:
     try:
-        return await _service(request).set_previews_allowed(body.allowed)
+        return await _service(request).set_previews_allowed(
+            body.allowed, caller="local", accept_unencrypted=body.accept_unencrypted
+        )
     except AgentSettingsError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail()) from exc
 

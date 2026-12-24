@@ -17,6 +17,9 @@ enum PreviewCopy {
         "Preview pages pass the Mobaide relay without end-to-end encryption. Only your account can open them."
     static let outdated = "Update Mobaide on the computer to use previews."
     static let strict = "Previews are off while “Encrypted devices only” is on for this computer."
+    static let strictOptIn =
+        "Previews are off: this computer accepts only encrypted connections, and preview pages are not "
+        + "end-to-end encrypted. You can allow them in the agent settings."
     static let off = "Previews are turned off for this computer."
     static let offAction = "Agent settings"
     static let relayUnsupported = "This server does not offer previews."
@@ -34,6 +37,11 @@ enum PreviewCopy {
         "A preview stays open after its session closes. It stops by itself after 2 hours without use, "
         + "and at most 24 hours after you opened it."
     static let sessionClosed = "Session closed"
+    static let consentTitle = "Allow previews?"
+    static let consent =
+        "Preview pages are not end-to-end encrypted. While a preview is open, the Mobaide server can read "
+        + "its pages and send requests to its port. Your sessions stay end-to-end encrypted."
+    static let consentConfirm = "Allow"
     static let secureFirstTitle = "Secure this device first"
     static let secureFirst =
         "This computer already has a device with end-to-end encryption, so it opens previews only from "
@@ -80,6 +88,9 @@ enum PreviewCopy {
     static func stopErrorText(_ error: Error, port: Int) -> String? {
         errorCode(error) == "grant_not_found" ? nil : stopFailed(port)
     }
+
+    /// The agent is in strict mode and asks for the user's consent to previews first.
+    static func isConsentRequired(_ error: Error) -> Bool { errorCode(error) == "unencrypted_consent_required" }
 
     /// One short text for each refusal of the agent and the relay; the server's own message otherwise.
     static func errorText(_ error: Error, port: Int?) -> String {

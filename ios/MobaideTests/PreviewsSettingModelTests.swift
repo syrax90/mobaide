@@ -3,7 +3,8 @@ import XCTest
 
 /// `PreviewsSettingModel`: the open previews of the computer in the agent
 /// settings. Which session opened each one, Stop for a preview whose session
-/// is closed, a refused Stop, and a read that failed or was cancelled.
+/// is closed, a refused Stop, and a read that failed or was cancelled. And the
+/// consent of a strict computer, which goes out only after the user accepted.
 @MainActor
 final class PreviewsSettingModelTests: XCTestCase {
     private let ofLiveSession = PreviewsSettingModelTests.grant("g-live", port: 3000, session: "s-live")
@@ -27,8 +28,12 @@ final class PreviewsSettingModelTests: XCTestCase {
         )
     }
 
-    /// The model of an agent whose switch is on, and the events socket of the agent.
-    private func makeModel(_ stack: PreviewTestStack) async throws -> (PreviewsSettingModel, FakeWebSocketConnection) {
+    /// The model of an agent, by default with its switch on, and the events socket of the agent.
+    private func makeModel(
+        _ stack: PreviewTestStack,
+        strictOptIn: Bool = false,
+        allowed: Bool = true
+    ) async throws -> (PreviewsSettingModel, FakeWebSocketConnection) {
         let sessions = SessionRepository(
             agentAPI: stack.agentAPI,
             agentEventBus: stack.bus,
@@ -44,14 +49,16 @@ final class PreviewsSettingModelTests: XCTestCase {
         )
         StubURLProtocol.enqueue(
             status: 200,
-            body: PreviewTestStack.versionJSON(capabilities: #"{"preview":true,"agent_settings":{"keep_awake":true,"previews":true}}"#)
+            body: PreviewTestStack.versionJSON(
+                capabilities: #"{"preview":true,"agent_settings":{"keep_awake":true,"previews":true,"previews_strict":\#(strictOptIn)}}"#
+            )
         )
         StubURLProtocol.enqueue(
             status: 200,
-            body: #"{"keep_awake":{"enabled":false,"state":"off","message":null},"antigravity":null,"previews":{"allowed":true}}"#
+            body: #"{"keep_awake":{"enabled":false,"state":"off","message":null},"antigravity":null,"previews":{"allowed":\#(allowed)}}"#
         )
         _ = try await settings.probeCapabilities()
-        try await settings.setPreviewsAllowed(true)
+        try await settings.setPreviewsAllowed(allowed)
         let model = PreviewsSettingModel(
             repository: settings,
             previewRepository: stack.repository,
@@ -125,6 +132,61 @@ final class PreviewsSettingModelTests: XCTestCase {
             connection.emit(.text(try changed([ofLiveSession])))
             await waitUntil { rows(model).count == 1 }
             XCTAssertNil(model.stopError, code)
+        }
+    }
+
+    func testAStrictComputerGetsTheConsentOnlyAfterTheUserAccepted() async throws {
+        let (model, _) = try await makeModel(PreviewTestStack())
+        let before = StubURLProtocol.bodies.count
+        let ask = #"{"detail":{"code":"unencrypted_consent_required","message":"Not encrypted."}}"#
+        func sent() throws -> [JSONValue] {
+            try StubURLProtocol.bodies.dropFirst(before).map { try WireJSON.decoder().decode(JSONValue.self, from: $0) }
+        }
+
+        StubURLProtocol.enqueue(status: 409, body: ask)
+        model.setAllowed(true)
+        await waitUntil { model.asking }
+        XCTAssertTrue(model.asking)
+        model.dismissConsent()
+        model.confirmConsent()
+
+        XCTAssertFalse(model.asking)
+        XCTAssertNil(model.saving)
+        XCTAssertEqual(try sent(), [["allowed": true]])
+
+        StubURLProtocol.enqueue(status: 409, body: ask)
+        model.setAllowed(true)
+        await waitUntil { model.asking }
+        StubURLProtocol.enqueue(
+            status: 200,
+            body: #"{"keep_awake":{"enabled":false,"state":"off","message":null},"antigravity":null,"previews":{"allowed":true}}"#
+        )
+        model.confirmConsent()
+        await waitUntil { model.saving == nil }
+
+        XCTAssertEqual(try sent(), [["allowed": true], ["allowed": true], ["allowed": true, "accept_unencrypted": true]])
+        XCTAssertTrue(model.allowed)
+        XCTAssertFalse(model.asking)
+        XCTAssertNil(model.saveError)
+    }
+
+    func testStrictModeIsTheReasonShownUnlessTheSwitchOffSaysIt() async throws {
+        let cases: [(name: String, strictOptIn: Bool, allowed: Bool, content: PreviewsSettingModel.Content)] = [
+            ("an agent from before the consent", false, false, .strict),
+            ("without the consent", true, false, .hidden),
+            ("with the consent, on an older relay", true, true, .strict),
+        ]
+
+        for (name, strictOptIn, allowed, content) in cases {
+            StubURLProtocol.reset()
+            let stack = PreviewTestStack()
+            let (model, connection) = try await makeModel(stack, strictOptIn: strictOptIn, allowed: allowed)
+            connection.emit(.text(try PreviewTestStack.changedEnvelope(
+                PreviewsChangedPayload(enabled: false, reason: PreviewsResponse.reasonStrictMode, grants: [])
+            )))
+            await waitUntil { stack.repository.state != nil }
+            XCTAssertNotNil(stack.repository.state, name)
+            XCTAssertEqual(model.content, content, name)
         }
     }
 

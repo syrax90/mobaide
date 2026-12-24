@@ -37,6 +37,7 @@ import {
 } from '../../securechannel/encryptionCopy';
 import { isBlockingEncryption, useAgentEncryption } from '../../securechannel/encryptionState';
 import { AgentEncryptionDetails, useApprovalDialog } from './AgentEncryption';
+import { useAgentSettings, usePreviewsStrictCapability } from './useKeepAwake';
 
 /** The agent answered the setting itself: not a `5xx`, and not no answer. */
 function reachedAgent(error: unknown): boolean {
@@ -140,6 +141,17 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
   });
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: key });
+
+  // Previews are the one exception that the user can allow in strict mode.
+  const previewsStrict = usePreviewsStrictCapability(agent.agentId).data === true;
+  const settings = useAgentSettings(
+    agent.agentId,
+    previewsStrict && list.data?.strictMode === true,
+  );
+  const strictHint =
+    previewsStrict && list.data?.strictMode === true && settings.data?.previews?.allowed === true
+      ? DEVICE_LIST_COPY.strictModeHintWithPreviews
+      : DEVICE_LIST_COPY.strictModeHint;
 
   // A remove order waits in the queue when the computer does not answer it.
   const remove = useMutation({
@@ -310,7 +322,7 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
             label={DEVICE_LIST_COPY.strictMode}
             hint={
               strictOn
-                ? `${DEVICE_LIST_COPY.strictModeHint} ${DEVICE_LIST_COPY.strictModeOffWeb}`
+                ? `${strictHint} ${DEVICE_LIST_COPY.strictModeOffWeb}`
                 : DEVICE_LIST_COPY.strictModeHint
             }
             checked={strictOn}

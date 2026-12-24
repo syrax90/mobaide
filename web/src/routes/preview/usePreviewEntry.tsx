@@ -5,11 +5,12 @@ import type { MenuItem } from '../../components/MenuButton';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
 import { matchPreviewLink, type PreviewLink } from '../../previews/previewLink';
 import { PREVIEW_TEXT } from '../../previews/previewText';
+import { PREVIEWS_OFF_REASON } from '../../protocol/dto/previews';
 import { AgentSettingsDialog } from '../agents/AgentSettingsDialog';
 import { CompassIcon } from '../chat/ChatIcons';
 import { PreviewDialog } from './PreviewDialog';
 import { PreviewLinkDialog } from './PreviewLinkDialog';
-import { usePreviewSupport } from './usePreviewSupport';
+import { usePreviewsReason, usePreviewSupport } from './usePreviewSupport';
 
 type Open =
   | { kind: 'dialog' }
@@ -36,8 +37,11 @@ export function usePreviewEntry(agentId: string, sessionId: string): {
     enabled: support.relay,
   });
   const agent = agents.data?.find((row) => row.agentId === agentId);
-  const strictMode = agent?.strictMode === true;
-  const linksOffered = support.relay && support.agent.data === true && !strictMode;
+  const reason = usePreviewsReason(agentId);
+  const linksOffered =
+    support.relay &&
+    support.agent.data?.offered === true &&
+    reason !== PREVIEWS_OFF_REASON.strictMode;
 
   const close = useCallback(() => {
     setOpen(null);
@@ -73,7 +77,6 @@ export function usePreviewEntry(agentId: string, sessionId: string): {
         agentId={agentId}
         sessionId={sessionId}
         agentSupport={support.agent}
-        strictMode={strictMode}
         onOpenAgentSettings={
           agent === undefined
             ? null

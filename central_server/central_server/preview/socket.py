@@ -2,9 +2,9 @@
 
 A second WebSocket of the agent that carries only preview streams, so a page
 that loads megabytes never holds back terminal or chat traffic on the tunnel.
-The relay accepts it only from an agent whose live tunnel offered ``preview``
-and is not strict, keeps one per agent, and closes it with that tunnel. See
-PROTOCOL.md, "Dev-server preview".
+The relay accepts it only from an agent whose live tunnel offered ``preview``,
+keeps one per agent, and closes it with that tunnel. A strict agent dials it
+only with its user's consent. See PROTOCOL.md, "Dev-server preview".
 
 Each message in either direction counts in the daily budget of the agent's owner,
 here and nowhere else. The owner loses the socket when the budget is used up.
@@ -425,7 +425,6 @@ async def agent_preview(websocket: WebSocket) -> None:
         owner_user_id is None
         or conn is not routing.get_agent(agent_id)
         or not conn.preview
-        or conn.strict_mode
     ):
         await _safe_close(websocket, WS_CLOSE_TUNNEL_GONE, "No tunnel that offers previews")
         return

@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import httpx
 import psutil
@@ -41,7 +41,7 @@ from mobaide.agent._env_writer import env_path_for_prefix
 from mobaide.agent.updater import InstallLayout
 from mobaide.manifest_signing import canonical_json
 from mobaide.secure_channel.store import SecureSettings, secure_channel_dir
-from mock_mobile_client import MockDevice, MockMobileClient
+from mock_mobile_client import MockDevice, MockMobileClient, SecureResponse
 
 # The headless client uses the `websockets` asyncio client, which hangs under the
 # Windows Proactor loop; force the Selector policy before any asyncio.run() in a test.
@@ -643,6 +643,9 @@ class TappedAgent:
     def agent_id(self) -> str:
         return self.agent.agent_id
 
+    def cli(self, *args: str):
+        return run_agent_cli(self.agent.prefix, *args)
+
     def is_strict(self) -> bool:
         return SecureSettings(secure_channel_dir(self.agent.prefix)).strict_mode
 
@@ -654,7 +657,7 @@ class TappedAgent:
             return None
         since = self.tap.mark()
         keep = ["--keep-browsers"] if strict else []
-        result = run_agent_cli(self.agent.prefix, "mode", mode, "--yes", *keep)
+        result = self.cli("mode", mode, "--yes", *keep)
         assert result.returncode == 0, result.stderr
         return self.tap.wait_control(since=since, type="secure_mode", strict=strict)
 
@@ -668,25 +671,29 @@ class TappedAgent:
             self.set_mode("compatible")
 
 
+def _tapped_agent(request, xprocess, stack, name: str) -> TappedAgent:
+    """A new agent on the relay of ``stack``, behind a ``TunnelTap``, until
+    ``request`` ends."""
+    client = stack.client
+    device = MockDevice(name="e2e-tapped-owner")
+    agent = _agent_spawner(request, xprocess, stack)(name, claimed_by=device, qr_version=2)
+    token = client.mint_mobile_token(agent.agent_id, device=device)
+    asyncio.run(
+        client.enrol(device, agent.pairing_code, agent_id=agent.agent_id, mobile_token=token)
+    )
+    tap = TunnelTap(f"ws://127.0.0.1:{stack.server_port}").start()
+    request.addfinalizer(tap.stop)
+    agent.restart({"RELAY_SERVER_URL": tap.ws_base})
+    client.wait_agent_online(agent.agent_id)
+    return TappedAgent(agent=agent, tap=tap, device=device, token=token)
+
+
 @pytest.fixture(scope="module")
 def tapped_agent(request, xprocess, e2e_stack):
     """An agent of its own for the tests of one module, behind a
     ``TunnelTap``. It starts in compatible mode; a test that turns strict mode
     on turns it off again."""
-    client = e2e_stack.client
-    device = MockDevice(name="e2e-tapped-owner")
-    agent = _agent_spawner(request, xprocess, e2e_stack)(
-        "e2e-tapped-agent", claimed_by=device, qr_version=2
-    )
-    token = client.mint_mobile_token(agent.agent_id, device=device)
-    asyncio.run(
-        client.enrol(device, agent.pairing_code, agent_id=agent.agent_id, mobile_token=token)
-    )
-    tap = TunnelTap(f"ws://127.0.0.1:{e2e_stack.server_port}").start()
-    request.addfinalizer(tap.stop)
-    agent.restart({"RELAY_SERVER_URL": tap.ws_base})
-    client.wait_agent_online(agent.agent_id)
-    return TappedAgent(agent=agent, tap=tap, device=device, token=token)
+    return _tapped_agent(request, xprocess, e2e_stack, "e2e-tapped-agent")
 
 
 PREVIEW_DOMAIN_HOST = "preview.e2e.test"
@@ -696,7 +703,8 @@ PREVIEW_DOMAIN_HOST = "preview.e2e.test"
 class PreviewStack:
     """What ``preview_stack`` hands to a test: a relay with dev-server previews
     on and an agent on it. The agent was registered over REST and has no
-    enrolled device, so the plaintext relay route may open its grants.
+    enrolled device, so the plaintext relay route may open its grants. With a
+    ``device``, the agent API calls go over the secure channel instead.
     Preview hosts are ``<label>.preview.e2e.test:<server_port>``; no DNS name
     resolves them, so a test connects to 127.0.0.1 and sends ``Host`` itself."""
 
@@ -708,6 +716,20 @@ class PreviewStack:
     tmp: Path
     server_log: Path
     agent_log: Path
+    trust: RelayTrust
+    device: MockDevice | None = None
+
+    def agent_api(self, method: str, path: str, body: Any = None) -> SecureResponse:
+        if self.device is None:
+            answer = self.client.proxy_request(
+                self.agent_id, self.mobile_token, method, path, body
+            )
+            return SecureResponse(answer.status_code, answer.json() if answer.content else None)
+        return asyncio.run(
+            self.client.secure_request(
+                self.device, self.agent_id, self.mobile_token, method, path, body
+            )
+        )
 
 
 @pytest.fixture(scope="module")
@@ -807,4 +829,11 @@ def preview_stack(request, xprocess):
         tmp=tmp,
         server_log=Path(server_log),
         agent_log=Path(agent_log),
+        trust=trust,
     )
+
+
+@pytest.fixture(scope="module")
+def tapped_preview_agent(request, xprocess, preview_stack):
+    """``tapped_agent`` on the relay of ``preview_stack``, which has previews on."""
+    return _tapped_agent(request, xprocess, preview_stack, "e2e-tapped-preview-agent")

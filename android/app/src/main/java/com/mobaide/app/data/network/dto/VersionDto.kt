@@ -217,6 +217,9 @@ private fun VersionInfoResponse.agentSettingsCapability(key: String): Boolean = 
 /** `capabilities.agent_settings.previews`: the agent has the "Allow previews" switch. */
 fun VersionInfoResponse.previewsSettingCapability(): Boolean = agentSettingsCapability("previews")
 
+/** `capabilities.agent_settings.previews_strict`: the user can allow previews in strict mode. */
+fun VersionInfoResponse.previewsStrictCapability(): Boolean = agentSettingsCapability("previews_strict")
+
 /**
  * `capabilities.preview`: on an agent, `/api/previews` exists; on the relay,
  * the launch route and the preview hosts are on. Explicit JSON `true` only.

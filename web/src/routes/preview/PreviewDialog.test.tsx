@@ -109,7 +109,9 @@ const versionWith = (capabilities: Record<string, unknown>): AgentVersionInfo =>
     min_client_version: 1,
     capabilities,
   });
-const WITH_PREVIEW = versionWith({ preview: true });
+const WITH_PREVIEW = versionWith({ preview: true, agent_settings: { previews: true, previews_strict: true } });
+/** Previews, but no way to allow them in strict mode. */
+const BEFORE_CONSENT = versionWith({ preview: true });
 const OUTDATED = versionWith({ agent_settings: { keep_awake: true } });
 
 /** A grant as the wire sends it. */
@@ -224,15 +226,17 @@ describe('the preview entry of a session screen', () => {
   });
 
   it.each([
-    ['the relay, the agent and a normal computer', true, WITH_PREVIEW, false, true],
-    ['a relay without previews', false, WITH_PREVIEW, false, false],
-    ['an agent without previews', true, OUTDATED, false, false],
-    ['a computer in strict mode', true, WITH_PREVIEW, true, false],
-  ])('with %s, a localhost chat link is offered as a preview: %s', async (_label, relay, version, strict, offered) => {
+    ['the relay and the agent', true, WITH_PREVIEW, null, true],
+    ['a relay without previews', false, WITH_PREVIEW, null, false],
+    ['an agent without previews', true, OUTDATED, null, false],
+    ['previews off for strict mode', true, WITH_PREVIEW, 'strict_mode', false],
+  ])('with %s, a localhost chat link is offered as a preview', async (_label, relay, version, reason, offered) => {
     fakes.relayPreview = relay;
     fakes.version = () => Promise.resolve(version);
-    fakes.strictMode = strict;
+    // The agent list never decides: a strict computer can have previews on.
+    fakes.strictMode = true;
     await mountScreen();
+    await pushPreviews({ enabled: reason === null, reason, grants: [] });
 
     const wentThrough = clickLink('local link');
     await advance(1);
@@ -254,14 +258,6 @@ describe('the preview entry of a session screen', () => {
 
 describe('PreviewDialog', () => {
   it.each([
-    [
-      'a computer in strict mode, whatever the agent says',
-      () => {
-        fakes.strictMode = true;
-      },
-      PREVIEW_TEXT.strict,
-      false,
-    ],
     [
       'an agent probe that has not answered',
       () => {
@@ -289,6 +285,15 @@ describe('PreviewDialog', () => {
     [
       'previews off for strict mode',
       () => {
+        fakes.previews = () => Promise.resolve(off('strict_mode'));
+      },
+      PREVIEW_TEXT.strictOptIn,
+      false,
+    ],
+    [
+      'strict mode on an agent from before the consent',
+      () => {
+        fakes.version = () => Promise.resolve(BEFORE_CONSENT);
         fakes.previews = () => Promise.resolve(off('strict_mode'));
       },
       PREVIEW_TEXT.strict,
@@ -542,13 +547,11 @@ describe('PreviewDialog', () => {
 });
 
 /** `previews.changed` from the agent events channel, as the session screen receives it. */
-async function pushGrants(grants: unknown[]) {
+async function pushPreviews(payload: { enabled: boolean; reason: string | null; grants: unknown[] }) {
   act(() => {
-    applyAgentEvent(
-      client,
-      'a1',
-      JSON.stringify({ type: 'previews.changed', payload: { enabled: true, reason: null, grants } }),
-    );
+    applyAgentEvent(client, 'a1', JSON.stringify({ type: 'previews.changed', payload }));
   });
   await advance(1);
 }
+
+const pushGrants = (grants: unknown[]) => pushPreviews({ enabled: true, reason: null, grants });

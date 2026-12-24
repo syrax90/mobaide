@@ -12,6 +12,7 @@ import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AgentSettingsRepository
 import com.mobaide.app.data.repository.PreviewRepository
+import com.mobaide.app.data.repository.PreviewsSettingSupport
 import com.mobaide.app.data.repository.SessionRepository
 import com.mobaide.app.testing.MainDispatcherRule
 import com.mobaide.app.ui.preview.PreviewCopy
@@ -25,7 +26,9 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import java.io.IOException
@@ -33,7 +36,8 @@ import java.io.IOException
 /**
  * The "Allow previews" switch of [PreviewsSettingViewModel]: shown only for an
  * agent that has it and has sent its value; a save refused for the secure
- * channel rule says so, any other failure gets the generic error. And the open
+ * channel rule says so, any other failure gets the generic error; on a strict
+ * computer the consent goes out only after the user accepted. And the open
  * previews of the computer: which session opened each one, and Stop.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -72,7 +76,7 @@ class PreviewsSettingViewModelTest {
     }
 
     private fun previewsSwitchOn() {
-        coEvery { repository.previewsSettingSupported() } returns true
+        coEvery { repository.previewsSettingSupport() } returns SUPPORT
         settings.value = settings(PreviewsSettings(allowed = true))
     }
 
@@ -94,9 +98,9 @@ class PreviewsSettingViewModelTest {
 
         for ((capability, value, visible) in cases) {
             if (capability == null) {
-                coEvery { repository.previewsSettingSupported() } throws IOException("offline")
+                coEvery { repository.previewsSettingSupport() } throws IOException("offline")
             } else {
-                coEvery { repository.previewsSettingSupported() } returns capability
+                coEvery { repository.previewsSettingSupport() } returns SUPPORT.copy(offered = capability)
             }
             settings.value = value
             val vm = viewModel()
@@ -107,7 +111,7 @@ class PreviewsSettingViewModelTest {
 
     @Test
     fun aRefusedSave_namesTheSecureChannelRule_andAnyOtherFailureGetsTheGenericError() = runTest {
-        coEvery { repository.previewsSettingSupported() } returns true
+        coEvery { repository.previewsSettingSupport() } returns SUPPORT
         settings.value = settings(PreviewsSettings(allowed = true))
         val vm = viewModel()
         runCurrent()
@@ -126,6 +130,63 @@ class PreviewsSettingViewModelTest {
             assertEquals("$failure", error, vm.uiState.value.saveError)
             assertNull(vm.uiState.value.saving)
         }
+    }
+
+    @Test
+    fun aStrictComputer_getsTheConsentOnlyAfterTheUserAccepted() = runTest {
+        coEvery { repository.previewsSettingSupport() } returns SUPPORT
+        settings.value = settings(PreviewsSettings(allowed = false))
+        /** Each PUT: `allowed` to `accept_unencrypted`. */
+        val sent = ArrayList<Pair<Boolean, Boolean>>()
+        coEvery { repository.setPreviewsAllowed(any(), any()) } coAnswers {
+            sent += firstArg<Boolean>() to secondArg<Boolean>()
+            if (!secondArg<Boolean>()) {
+                throw ApiException(409, """{"detail":{"code":"unencrypted_consent_required","message":"Not encrypted."}}""")
+            }
+            settings(PreviewsSettings(allowed = true)).also { settings.value = it }
+        }
+        val vm = viewModel()
+        runCurrent()
+
+        vm.setAllowed(true)
+        runCurrent()
+        assertTrue(vm.uiState.value.asking)
+        vm.dismissConsent()
+        vm.confirmConsent()
+        runCurrent()
+        assertFalse(vm.uiState.value.asking)
+        assertNull(vm.uiState.value.saving)
+        assertEquals(listOf(true to false), sent)
+
+        vm.setAllowed(true)
+        runCurrent()
+        vm.confirmConsent()
+        runCurrent()
+        assertEquals(listOf(true to false, true to false, true to true), sent)
+        assertEquals(true, vm.uiState.value.allowed)
+        assertFalse(vm.uiState.value.asking)
+        assertNull(vm.uiState.value.saving)
+    }
+
+    @Test
+    fun strictMode_isTheReasonShown_unlessTheSwitchOffSaysIt() = runTest {
+        coEvery { repository.previewsSettingSupport() } returns SUPPORT.copy(strictOptIn = false)
+        settings.value = settings(PreviewsSettings(allowed = false))
+        previews.value = PreviewsChangedPayload(enabled = false, reason = PreviewsResponse.REASON_STRICT_MODE)
+        val vm = viewModel()
+        runCurrent()
+        assertEquals(OpenPreviewsContent.Strict, vm.uiState.value.open)
+
+        // The user updated the agent and came back to the screen.
+        coEvery { repository.previewsSettingSupport() } returns SUPPORT
+        vm.refresh()
+        runCurrent()
+        assertEquals(OpenPreviewsContent.Hidden, vm.uiState.value.open)
+
+        // The consent is given, but the relay is older.
+        settings.value = settings(PreviewsSettings(allowed = true))
+        runCurrent()
+        assertEquals(OpenPreviewsContent.Strict, vm.uiState.value.open)
     }
 
     @Test
@@ -249,6 +310,7 @@ class PreviewsSettingViewModelTest {
     }
 
     private companion object {
+        val SUPPORT = PreviewsSettingSupport(offered = true, strictOptIn = true)
         val LIVE_SESSION = SessionResponse(
             session_id = "s-live",
             state = "running",

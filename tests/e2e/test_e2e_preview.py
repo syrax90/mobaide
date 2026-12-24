@@ -7,8 +7,8 @@ same-origin POST) and sends the preview cookie with each request. No DNS name
 resolves a preview host: the test connects to 127.0.0.1 and sends the preview
 ``Host`` itself.
 
-The first two tests run by default, with small Python servers as the dev
-server. The others are opt-in:
+The tests before the opt-in part run by default, with small Python servers as
+the dev server. The others are opt-in:
 
 - ``MOBAIDE_E2E_PREVIEW=1``: Vite and Next.js dev servers, installed from npm
   into a temp dir (skipped without node, npm or the npm registry), and a 50 MB
@@ -19,6 +19,7 @@ server. The others are opt-in:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import http
 import http.server
@@ -42,6 +43,8 @@ import pytest
 import websockets
 from websockets.sync.server import serve as serve_websocket
 
+from hostile_relay import leaked_frames, plaintext_refusals, proxy_refusal
+from mobaide.preview.socket import PREVIEW_SOCKET_PATH
 from mock_mobile_client import FRAME_INPUT, FRAME_OUTPUT, FRAME_REPLAY_END
 
 pytestmark = pytest.mark.timeout(300)
@@ -51,6 +54,9 @@ OPT_IN = SLOW or os.environ.get("MOBAIDE_E2E_PREVIEW") == "1"
 
 BIG_SIZE = 50_000_000
 _BIG_BLOCK = hashlib.sha256(b"preview").digest() * 2048  # 64 KiB
+
+PREVIEW_SETTING = "/api/agent/settings/previews"
+CONSENT = {"allowed": True, "accept_unencrypted": True}
 
 
 def _free_port() -> int:
@@ -73,11 +79,9 @@ class PreviewTab:
 
     def __init__(self, stack, port: int) -> None:
         self.stack = stack
-        created = stack.client.proxy_request(
-            stack.agent_id, stack.mobile_token, "POST", "/api/previews", {"port": port}
-        )
-        assert created.status_code in (200, 201), created.text
-        self.grant_id = created.json()["id"]
+        created = stack.agent_api("POST", "/api/previews", {"port": port})
+        assert created.status in (200, 201), created
+        self.grant_id = created.body["id"]
         launched = httpx.post(
             f"{stack.server_base}/api/preview/agents/{stack.agent_id}"
             f"/grants/{self.grant_id}/launch",
@@ -130,9 +134,7 @@ class PreviewTab:
 
     def close(self) -> None:
         self.http.close()
-        self.stack.client.proxy_request(
-            self.stack.agent_id, self.stack.mobile_token, "DELETE", f"/api/previews/{self.grant_id}"
-        )
+        self.stack.agent_api("DELETE", f"/api/previews/{self.grant_id}")
 
 
 @contextmanager
@@ -142,6 +144,28 @@ def _tab(stack, port: int) -> Iterator[PreviewTab]:
         yield tab
     finally:
         tab.close()
+
+
+def _seen_by_the_phone(preview_stack, tapped):
+    """``preview_stack`` with the tapped agent as its computer and the phone
+    that is enrolled with it as the client."""
+    return dataclasses.replace(
+        preview_stack, agent_id=tapped.agent_id, mobile_token=tapped.token, device=tapped.device
+    )
+
+
+@pytest.fixture(params=["compatible", "strict-with-consent"])
+def computer(request, preview_stack):
+    """The computer of a preview in each mode that serves one."""
+    if request.param == "compatible":
+        yield preview_stack
+        return
+    tapped = request.getfixturevalue("tapped_preview_agent")
+    stack = _seen_by_the_phone(preview_stack, tapped)
+    with tapped.strict():
+        assert stack.agent_api("PUT", PREVIEW_SETTING, CONSENT).status == 200
+        yield stack
+        assert stack.agent_api("PUT", PREVIEW_SETTING, {"allowed": False}).status == 200
 
 
 def _read_body(handler: http.server.BaseHTTPRequestHandler) -> bytes:
@@ -344,6 +368,61 @@ def test_answers_without_a_body_arrive_complete(preview_stack, dev_server):
         assert tab.get("/hello").text == "hello from the dev server"
 
 
+def test_a_strict_agent_serves_previews_only_with_the_consent_and_keeps_every_other_path_closed(
+    preview_stack, tapped_preview_agent, dev_server
+):
+    """The relay of this test is hostile: it sends the agent the messages of
+    the plaintext paths by itself, also the consent, and then again while the
+    user's own consent lets a preview load."""
+    tap = tapped_preview_agent.tap
+    phone = _seen_by_the_phone(preview_stack, tapped_preview_agent)
+    launch = {"cli": f"custom_{uuid.uuid4().hex[:12]}", "resolved_command": "echo from-the-relay"}
+
+    def open_refusal() -> tuple[int, str]:
+        answer = phone.agent_api("POST", "/api/previews", {"port": dev_server.port})
+        return answer.status, answer.body["detail"]["code"]
+
+    assert phone.agent_api("PUT", PREVIEW_SETTING, {"allowed": True}).status == 200
+    session_id = phone.agent_api("POST", "/api/sessions", {}).body["session_id"]
+    with tapped_preview_agent.strict():
+        without_consent = [open_refusal()]
+        unasked = phone.agent_api("PUT", PREVIEW_SETTING, {"allowed": True})
+        by_relay = asyncio.run(proxy_refusal(tap, "PUT", PREVIEW_SETTING, CONSENT))
+        without_consent.append(open_refusal())
+        dialled_without_consent = PREVIEW_SOCKET_PATH in tap.dialled
+
+        assert phone.agent_api("PUT", PREVIEW_SETTING, CONSENT).status == 200
+        with _tab(phone, dev_server.port) as tab:
+            assert tab.get("/hello").text == "hello from the dev server"
+            assert PREVIEW_SOCKET_PATH in tap.dialled
+            since = tap.mark()
+            refusals = asyncio.run(
+                plaintext_refusals(tap, session_id, session_input=b"RELAY-INPUT", launch=launch)
+            )
+            refusals["preview"] = asyncio.run(
+                proxy_refusal(tap, "POST", "/api/previews", {"port": dev_server.port})
+            )
+            leaked = leaked_frames(tap, since)
+            assert tab.get("/hello").status_code == 200
+
+            refused = tapped_preview_agent.cli("previews", "refuse")
+            deadline = time.monotonic() + 5
+            assert refused.returncode == 0, refused.stderr
+            while tab.get("/hello").status_code == 200:
+                assert time.monotonic() < deadline, "the preview outlived the consent"
+                time.sleep(0.1)
+        after = open_refusal()
+    phone.agent_api("DELETE", f"/api/sessions/{session_id}")
+
+    assert without_consent == [(403, "strict_mode")] * 2
+    assert (unasked.status, unasked.body["detail"]["code"]) == (409, "unencrypted_consent_required")
+    assert by_relay == "secure_channel_required"
+    assert not dialled_without_consent
+    assert refusals == dict.fromkeys(refusals, "secure_channel_required")
+    assert leaked == []
+    assert after == (403, "strict_mode")
+
+
 # Opt-in: real dev servers from npm --------------------------------------------
 
 
@@ -468,31 +547,33 @@ async def _vite_edit(tab: PreviewTab, app: SimpleNamespace, text: str, *, idle: 
 
 
 @pytest.mark.timeout(900)
-def test_a_vite_page_loads_and_an_edit_reaches_it_through_hmr(preview_stack, vite_app):
-    with _tab(preview_stack, vite_app.port) as tab:
+def test_a_vite_page_loads_and_an_edit_reaches_it_through_hmr(computer, vite_app):
+    edited = f"edit {uuid.uuid4().hex[:8]}"
+    with _tab(computer, vite_app.port) as tab:
         page = tab.get("/")
         assert page.status_code == 200
         assert "/@vite/client" in page.text and 'id="app"' in page.text
         # The page's imports, as the browser loads them: Vite learns the
         # module graph that an HMR update needs.
         assert tab.get("/main.js").status_code == 200
-        assert "first edit" in tab.get("/message.js").text
+        assert "export const message" in tab.get("/message.js").text
 
-        changed = asyncio.run(_vite_edit(tab, vite_app, "second edit"))
+        changed = asyncio.run(_vite_edit(tab, vite_app, edited))
 
-        assert "second edit" in tab.get(f"/message.js?t={changed['timestamp']}").text
+        assert edited in tab.get(f"/message.js?t={changed['timestamp']}").text
 
 
 @pytest.mark.timeout(1200)
-def test_a_next_page_loads_and_an_edit_reaches_it_through_hmr(preview_stack, next_app):
-    with _tab(preview_stack, next_app.port) as tab:
+def test_a_next_page_loads_and_an_edit_reaches_it_through_hmr(computer, next_app):
+    edited = f"edit {uuid.uuid4().hex[:8]}"
+    with _tab(computer, next_app.port) as tab:
         page = tab.get("/")
         assert page.status_code == 200
-        assert "first edit" in page.text
+        assert 'id="msg"' in page.text and edited not in page.text
 
         async def edit() -> dict:
             async with await tab.websocket("/_next/webpack-hmr") as ws:
-                (next_app.root / "app" / "page.js").write_text(_next_page("second edit"))
+                (next_app.root / "app" / "page.js").write_text(_next_page(edited))
                 return await _next_message(
                     ws,
                     lambda m: m.get("action") in ("building", "built", "serverComponentChanges"),
@@ -501,7 +582,7 @@ def test_a_next_page_loads_and_an_edit_reaches_it_through_hmr(preview_stack, nex
 
         assert asyncio.run(edit())
         deadline = time.monotonic() + 120
-        while "second edit" not in tab.get("/").text:
+        while edited not in tab.get("/").text:
             assert time.monotonic() < deadline, "the edit did not reach the page"
             time.sleep(1)
 

@@ -49,6 +49,7 @@ fun ComputerDevicesSection(
     modifier: Modifier = Modifier,
     computerName: String = "",
     onConfirmStrictModeOff: () -> Unit = {},
+    previewsAllowed: Boolean = false,
 ) {
     // While the computer still takes plaintext, a removal and the browser switch stop only the encrypted way in.
     val strict = (state.content as? ComputerDevicesContent.Loaded)?.strictMode == true
@@ -88,7 +89,11 @@ fun ComputerDevicesSection(
                 content.strictMode?.let { strict ->
                     PixelCheckboxRow(
                         label = DeviceApprovalCopy.STRICT_MODE,
-                        hint = DeviceApprovalCopy.STRICT_MODE_HINT,
+                        hint = if (strict && previewsAllowed) {
+                            DeviceApprovalCopy.STRICT_MODE_HINT_WITH_PREVIEWS
+                        } else {
+                            DeviceApprovalCopy.STRICT_MODE_HINT
+                        },
                         checked = strict,
                         enabled = !state.busy,
                         onCheckedChange = onStrictModeChange,

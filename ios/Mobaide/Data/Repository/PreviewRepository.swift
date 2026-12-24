@@ -7,6 +7,13 @@ import Observation
 @MainActor
 @Observable
 final class PreviewRepository {
+    /// What the connected agent's version says about previews.
+    struct AgentSupport: Equatable {
+        var offered = false
+        /// The user can allow previews in strict mode; without it they stay off there.
+        var strictOptIn = false
+    }
+
     private(set) var state: PreviewsChangedPayload?
 
     @ObservationIgnored private let agentAPI: AgentAPI
@@ -17,8 +24,8 @@ final class PreviewRepository {
     @ObservationIgnored private var events = 0
     /// The relay's answer, per relay URL: it moves only with a relay deploy.
     @ObservationIgnored private var relaySupport: [String: Bool] = [:]
-    /// Agents that offer previews. Only a yes is kept: an agent update can turn a no into a yes.
-    @ObservationIgnored private var agentSupport: Set<String> = []
+    /// Agents with full `AgentSupport`. Only that is kept: an agent update can add what is missing.
+    @ObservationIgnored private var fullSupport: Set<String> = []
 
     init(agentAPI: AgentAPI, agentEventBus: AgentEventBus, sessionManager: SessionManager) {
         self.agentAPI = agentAPI
@@ -56,13 +63,14 @@ final class PreviewRepository {
         return supported
     }
 
-    /// `capabilities.preview` of the connected agent.
-    func agentSupported() async throws -> Bool {
-        guard let agentId = await agentAPI.agent?()?.agentId else { return false }
-        if agentSupport.contains(agentId) { return true }
-        let supported = try await agentAPI.getAgentVersion().previewCapability
-        if supported { agentSupport.insert(agentId) }
-        return supported
+    func agentSupport() async throws -> AgentSupport {
+        guard let agentId = await agentAPI.agent?()?.agentId else { return AgentSupport() }
+        let full = AgentSupport(offered: true, strictOptIn: true)
+        if fullSupport.contains(agentId) { return full }
+        let version = try await agentAPI.getAgentVersion()
+        let support = AgentSupport(offered: version.previewCapability, strictOptIn: version.previewsStrictCapability)
+        if support == full { fullSupport.insert(agentId) }
+        return support
     }
 
     /// The grants of the agent and the port hints of `sessionId`. A snapshot that arrived meanwhile wins.

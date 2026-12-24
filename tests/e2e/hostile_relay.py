@@ -24,10 +24,18 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from websockets.frames import Close
 
-from mobaide.relay.envelope import CH_CONTROL, CH_SECURE, decode, encode
+from mobaide.relay.envelope import (
+    CH_CONTROL,
+    CH_EVENTS,
+    CH_SECURE,
+    CH_SESSION_IO,
+    CH_SESSIONS_LIST,
+    decode,
+    encode,
+)
 from mobaide.secure_channel.channel import build_prologue
 from mobaide.secure_channel.connections import PURPOSE_NAMES
-from mock_mobile_client import MockDevice, SecureConnection
+from mock_mobile_client import FRAME_INPUT, MockDevice, SecureConnection
 
 TO_AGENT = "to_agent"
 TO_DEVICE = "to_device"
@@ -110,6 +118,9 @@ class HostileRelay:
 # message.
 INJECTED = "tap-"
 
+TUNNEL_PATH = "/ws/agent-tunnel"
+_PLAINTEXT_STREAMS = (CH_SESSION_IO, CH_SESSIONS_LIST, CH_EVENTS)
+
 
 @dataclass(frozen=True)
 class TunnelFrame:
@@ -166,7 +177,8 @@ class TunnelTap:
     tunnel, as a relay that an attacker controls can do, and can host a
     secure connection itself. The tap runs an event loop on a thread of its
     own, so it outlives the ``asyncio.run`` calls of a test and the restarts
-    of its agent.
+    of its agent. Any other socket that the agent opens on the relay passes
+    through unchanged; ``dialled`` has the path of each connection.
     """
 
     def __init__(self, upstream_ws_base: str) -> None:
@@ -179,6 +191,7 @@ class TunnelTap:
         self._thread: threading.Thread | None = None
         self._server = None
         self.ws_base = ""
+        self.dialled: list[str] = []
 
     def start(self) -> "TunnelTap":
         self._loop = asyncio.new_event_loop()
@@ -215,15 +228,23 @@ class TunnelTap:
         await self._server.wait_closed()
 
     async def _handle(self, agent_side) -> None:
+        path = agent_side.request.path
+        self.dialled.append(path)
         try:
             relay_side = await connect(
-                self._upstream + agent_side.request.path,
+                self._upstream + path,
                 max_size=None,
                 ping_interval=None,
                 open_timeout=10,
             )
         except (OSError, websockets.WebSocketException):
             await agent_side.close(1011)
+            return
+        if path != TUNNEL_PATH:
+            await asyncio.gather(
+                _pump(agent_side, relay_side, lambda _message: True),
+                _pump(relay_side, agent_side, lambda _message: True),
+            )
             return
         self._agent_side = agent_side
         try:
@@ -365,6 +386,74 @@ class TunnelTap:
             prologue=build_prologue(PURPOSE_NAMES[purpose], agent_id, session_id),
             timeout=timeout,
         )
+
+
+def injected_id(kind: str) -> str:
+    return f"{INJECTED}{kind}-{uuid.uuid4().hex[:12]}"
+
+
+async def tap_proxy(tap: TunnelTap, method: str, path: str, body: Any = None) -> dict:
+    """A plaintext proxy request that the tap sends by itself; the agent's
+    answer. Once it is back, the agent has read every earlier message of the
+    tap: one reader takes the tunnel's messages in order."""
+    request_id = injected_id("proxy")
+    message = {"type": "proxy_request", "request_id": request_id, "method": method, "path": path}
+    if body is not None:
+        message["body"] = body
+    await tap.asend_control(message)
+    return await tap.await_control(type="proxy_response", request_id=request_id)
+
+
+async def proxy_refusal(tap: TunnelTap, method: str, path: str, body: Any = None) -> Any:
+    """The ``detail`` of the 403 that refuses such a request; the whole
+    answer when the agent did not refuse it."""
+    answer = await tap_proxy(tap, method, path, body)
+    return answer["body"]["detail"] if answer["status"] == 403 else answer
+
+
+async def plaintext_refusals(
+    tap: TunnelTap, session_id: str, *, session_input: bytes, launch: dict[str, str]
+) -> dict[str, Any]:
+    """Send the agent a message of each plaintext path by itself: requests,
+    session starts with ``launch``, a stop of ``session_id``, an attach to it,
+    ``session_input`` for it and every stream. Return what the agent answered,
+    by path; ``leaked_frames`` shows what the paths without an answer gave."""
+    refusals = {
+        "proxy": await proxy_refusal(tap, "POST", "/api/sessions", {}),
+        "proxy_custom": await proxy_refusal(tap, "POST", "/api/sessions", launch),
+    }
+    create_id = injected_id("create")
+    await tap.asend_control({"type": "create_session", "session_id": create_id, **launch})
+    created = await tap.await_control(type="session_create_failed", session_id=create_id)
+    refusals["create"] = created["error"]
+    since = tap.mark()
+    await tap.asend_control({"type": "stop_session", "session_id": session_id})
+    stopped = await tap.await_control(
+        since=since, type="session_stop_failed", session_id=session_id
+    )
+    refusals["stop"] = stopped["error"]
+    subscription_id = injected_id("autoscan")
+    await tap.asend_control({"type": "open_autoscan", "subscription_id": subscription_id})
+    autoscan = await tap.await_control(type="close_autoscan", subscription_id=subscription_id)
+    refusals["autoscan"] = autoscan["reason"]
+    await tap.asend_control(
+        {"type": "plaintext_streams", "events": 1, "sessions_list": 1, "sessions": {session_id: 1}}
+    )
+    await tap.asend_control({"type": "mobile_session_attach", "session_id": session_id})
+    await tap.asend_control({"type": "request_events_snapshot"})
+    await tap.asend(CH_SESSION_IO, session_id, FRAME_INPUT + session_input)
+    refusals["after"] = await proxy_refusal(tap, "GET", "/api/version")
+    return refusals
+
+
+def leaked_frames(tap: TunnelTap, since: int) -> list[tuple[int, str]]:
+    """The plaintext session output, session list and event frames that the
+    agent sent since ``since``."""
+    return [
+        (frame.channel, frame.session_id)
+        for frame in tap.from_agent(since)
+        if frame.channel in _PLAINTEXT_STREAMS
+    ]
 
 
 class _HostedSocket:

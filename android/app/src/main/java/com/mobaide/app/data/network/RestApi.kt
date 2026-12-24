@@ -654,12 +654,18 @@ class RestApi(
                 .build(),
         )
 
-    /** "Allow previews"; turning it off closes every preview of the agent. */
-    suspend fun setPreviewsAllowed(allowed: Boolean): AgentSettingsResponse =
+    /**
+     * "Allow previews"; turning it off closes every preview of the agent.
+     * `409 unencrypted_consent_required` in strict mode without [acceptUnencrypted].
+     */
+    suspend fun setPreviewsAllowed(allowed: Boolean, acceptUnencrypted: Boolean = false): AgentSettingsResponse =
         execute(
             Request.Builder()
                 .url(agentSettingsUrl("previews").build())
-                .put(json.encodeToString(PreviewsSettingsRequest(allowed)).toRequestBody(jsonMediaType))
+                .put(
+                    json.encodeToString(PreviewsSettingsRequest(allowed, acceptUnencrypted))
+                        .toRequestBody(jsonMediaType),
+                )
                 .build(),
         )
 

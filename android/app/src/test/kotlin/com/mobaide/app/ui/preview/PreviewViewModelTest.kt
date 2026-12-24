@@ -3,12 +3,11 @@ package com.mobaide.app.ui.preview
 import androidx.lifecycle.SavedStateHandle
 import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.network.ApiException
-import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.PreviewCandidate
 import com.mobaide.app.data.network.dto.PreviewGrant
 import com.mobaide.app.data.network.dto.PreviewsChangedPayload
 import com.mobaide.app.data.network.dto.PreviewsResponse
-import com.mobaide.app.data.repository.AgentRepository
+import com.mobaide.app.data.repository.AgentPreviewSupport
 import com.mobaide.app.data.repository.PreviewRepository
 import com.mobaide.app.testing.MainDispatcherRule
 import io.mockk.coEvery
@@ -45,7 +44,6 @@ class PreviewViewModelTest {
 
     /** [PreviewRepository.state]: what `previews.changed` last said. */
     private val snapshot = MutableStateFlow<PreviewsChangedPayload?>(null)
-    private val agents = MutableStateFlow(listOf(computer(strict = false)))
     private val repository = mockk<PreviewRepository>()
     private val events = ArrayList<PreviewEvent>()
     private var listReads = 0
@@ -53,29 +51,20 @@ class PreviewViewModelTest {
     init {
         every { repository.state } returns snapshot
         coEvery { repository.relaySupported() } returns true
-        coEvery { repository.agentSupported() } returns true
+        coEvery { repository.agentSupport() } returns FULL
         coEvery { repository.list(SESSION) } coAnswers {
             listReads += 1
             PreviewsResponse(enabled = true, grants = snapshot.value?.grants.orEmpty(), candidates = listOf(CANDIDATE))
         }
     }
 
-    private fun computer(strict: Boolean) = AgentSummaryResponse(
-        agent_id = AGENT,
-        name = "Work Mac",
-        online = true,
-        created_at = "2026-12-01T10:00:00Z",
-        strict_mode = strict,
-    )
-
     private fun enabled(vararg grants: PreviewGrant) = PreviewsChangedPayload(enabled = true, grants = grants.toList())
 
     private fun off(reason: String) = PreviewsChangedPayload(enabled = false, reason = reason)
 
     private fun TestScope.viewModel(): PreviewViewModel {
-        val agentRepository = mockk<AgentRepository> { every { observeAgents() } returns agents }
         val tokenStore = mockk<TokenStore> { every { getAgentId() } returns AGENT }
-        val vm = PreviewViewModel(SavedStateHandle(mapOf("sessionId" to SESSION)), repository, agentRepository, tokenStore)
+        val vm = PreviewViewModel(SavedStateHandle(mapOf("sessionId" to SESSION)), repository, tokenStore)
         backgroundScope.launch { vm.uiState.collect { } }
         backgroundScope.launch { vm.events.collect { events += it } }
         return vm
@@ -84,33 +73,71 @@ class PreviewViewModelTest {
     private val PreviewViewModel.content get() = uiState.value.content
 
     @Test
-    fun strictModeOfTheComputer_winsOverEveryOtherState_andTakesNoChatLink() = runTest {
-        agents.value = listOf(computer(strict = true))
-        val probe = CompletableDeferred<Boolean>()
-        coEvery { repository.agentSupported() } coAnswers { probe.await() }
+    fun strictMode_blocksTheSheetAndTheChatLinks_onlyUntilTheUserAllowsPreviews() = runTest {
+        snapshot.value = off(PreviewsResponse.REASON_STRICT_MODE)
         val vm = viewModel()
         vm.openSheet()
         runCurrent()
-        assertEquals(PreviewSheetContent.Strict, vm.content)
+        assertEquals(PreviewSheetContent.Strict(canAllow = true), vm.content)
+        assertTrue(vm.uiState.value.menuVisible)
+        assertFalse(vm.onLink("http://localhost:5173/"))
 
-        probe.complete(true)
+        // The computer stays in strict mode; the agent has the consent now.
         snapshot.value = enabled(GRANT)
         runCurrent()
 
-        assertEquals(PreviewSheetContent.Strict, vm.content)
-        assertTrue(vm.uiState.value.menuVisible)
-        assertFalse(vm.uiState.value.linksOffered)
+        assertEquals(PreviewSheetContent.Ready(listOf(CANDIDATE), listOf(GRANT)), vm.content)
+        assertTrue(vm.onLink("http://localhost:5173/"))
+    }
+
+    @Test
+    fun aScreenThatMissedTheSnapshotOfTheConnect_readsTheReasonBeforeItOffersLinks() = runTest {
+        val answered = CompletableDeferred<Unit>()
+        coEvery { repository.list(SESSION) } coAnswers {
+            answered.await()
+            snapshot.value = off(PreviewsResponse.REASON_STRICT_MODE)
+            PreviewsResponse(enabled = false, reason = PreviewsResponse.REASON_STRICT_MODE)
+        }
+        val vm = viewModel()
+        runCurrent()
         assertFalse(vm.onLink("http://localhost:5173/"))
+
+        answered.complete(Unit)
+        runCurrent()
+
+        assertFalse(vm.onLink("http://localhost:5173/"))
+        assertTrue(vm.uiState.value.menuVisible)
+    }
+
+    @Test
+    fun anAgentFromBeforeTheConsent_isAskedAgain_andAFailedProbeKeepsWhatIsKnown() = runTest {
+        coEvery { repository.agentSupport() } returns AgentPreviewSupport(offered = true, strictOptIn = false)
+        snapshot.value = off(PreviewsResponse.REASON_STRICT_MODE)
+        val vm = viewModel()
+        vm.openSheet()
+        runCurrent()
+        assertEquals(PreviewSheetContent.Strict(canAllow = false), vm.content)
+
+        coEvery { repository.agentSupport() } throws IOException("offline")
+        vm.refresh()
+        runCurrent()
+        assertEquals(PreviewSheetContent.Strict(canAllow = false), vm.content)
+
+        // The user updated the agent and came back to the screen.
+        coEvery { repository.agentSupport() } returns FULL
+        vm.refresh()
+        runCurrent()
+        assertEquals(PreviewSheetContent.Strict(canAllow = true), vm.content)
     }
 
     @Test
     fun agentProbe_checksThenIsUnreachable_andRetryAsksAgainUntilReady() = runTest {
         snapshot.value = enabled(GRANT)
-        val firstProbe = CompletableDeferred<Boolean>()
+        val firstProbe = CompletableDeferred<AgentPreviewSupport>()
         var probes = 0
-        coEvery { repository.agentSupported() } coAnswers {
+        coEvery { repository.agentSupport() } coAnswers {
             probes += 1
-            if (probes == 1) firstProbe.await() else true
+            if (probes == 1) firstProbe.await() else FULL
         }
         val vm = viewModel()
         vm.openSheet()
@@ -130,17 +157,16 @@ class PreviewViewModelTest {
 
     @Test
     fun sheetContent_followsTheAgentsCapabilityAndReason() = runTest {
-        val cases: List<Triple<Boolean, PreviewsChangedPayload, PreviewSheetContent>> = listOf(
-            Triple(false, enabled(GRANT), PreviewSheetContent.Outdated),
-            Triple(true, off(PreviewsResponse.REASON_PREVIEWS_OFF), PreviewSheetContent.Off),
-            Triple(true, off(PreviewsResponse.REASON_STRICT_MODE), PreviewSheetContent.Strict),
-            Triple(true, off(PreviewsResponse.REASON_RELAY_UNSUPPORTED), PreviewSheetContent.RelayUnsupported),
+        val cases: List<Triple<AgentPreviewSupport, PreviewsChangedPayload, PreviewSheetContent>> = listOf(
+            Triple(NONE, enabled(GRANT), PreviewSheetContent.Outdated),
+            Triple(FULL, off(PreviewsResponse.REASON_PREVIEWS_OFF), PreviewSheetContent.Off),
+            Triple(FULL, off(PreviewsResponse.REASON_RELAY_UNSUPPORTED), PreviewSheetContent.RelayUnsupported),
             // An open vocabulary: a reason this build does not know still means "off".
-            Triple(true, off("a_reason_of_a_later_agent"), PreviewSheetContent.RelayUnsupported),
+            Triple(FULL, off("a_reason_of_a_later_agent"), PreviewSheetContent.RelayUnsupported),
         )
 
         for ((agentSupports, state, expected) in cases) {
-            coEvery { repository.agentSupported() } returns agentSupports
+            coEvery { repository.agentSupport() } returns agentSupports
             snapshot.value = state
             val vm = viewModel()
             vm.openSheet()
@@ -174,16 +200,15 @@ class PreviewViewModelTest {
     }
 
     @Test
-    fun menuNeedsTheRelay_andChatLinksNeedTheRelayTheAgentAndNoStrictMode() = runTest {
+    fun menuNeedsTheRelay_andChatLinksNeedTheRelayAndTheAgent() = runTest {
         /** A null answer is a probe that failed. */
-        data class Case(val relay: Boolean?, val agent: Boolean?, val strict: Boolean, val menu: Boolean, val links: Boolean)
+        data class Case(val relay: Boolean?, val agent: AgentPreviewSupport?, val menu: Boolean, val links: Boolean)
         val cases = listOf(
-            Case(relay = true, agent = true, strict = false, menu = true, links = true),
-            Case(relay = false, agent = true, strict = false, menu = false, links = false),
-            Case(relay = null, agent = true, strict = false, menu = false, links = false),
-            Case(relay = true, agent = false, strict = false, menu = true, links = false),
-            Case(relay = true, agent = null, strict = false, menu = true, links = false),
-            Case(relay = true, agent = true, strict = true, menu = true, links = false),
+            Case(relay = true, agent = FULL, menu = true, links = true),
+            Case(relay = false, agent = FULL, menu = false, links = false),
+            Case(relay = null, agent = FULL, menu = false, links = false),
+            Case(relay = true, agent = NONE, menu = true, links = false),
+            Case(relay = true, agent = null, menu = true, links = false),
         )
 
         for (case in cases) {
@@ -193,11 +218,10 @@ class PreviewViewModelTest {
                 coEvery { repository.relaySupported() } returns case.relay
             }
             if (case.agent == null) {
-                coEvery { repository.agentSupported() } throws IOException("offline")
+                coEvery { repository.agentSupport() } throws IOException("offline")
             } else {
-                coEvery { repository.agentSupported() } returns case.agent
+                coEvery { repository.agentSupport() } returns case.agent
             }
-            agents.value = listOf(computer(strict = case.strict))
             val vm = viewModel()
             runCurrent()
 
@@ -365,6 +389,8 @@ class PreviewViewModelTest {
 
     private companion object {
         const val AGENT = "a1b2c3d4e5f6"
+        val FULL = AgentPreviewSupport(offered = true, strictOptIn = true)
+        val NONE = AgentPreviewSupport(offered = false, strictOptIn = false)
         const val SESSION = "s-1"
         const val LAUNCH_URL = "https://k3j2h4g5f6d7s8a9q2w3e4r5t6.preview.example/__mobaide/launch?code=one-time"
         val CANDIDATE = PreviewCandidate(port = 5173, process_name = "node", session_id = SESSION)

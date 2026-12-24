@@ -186,6 +186,7 @@ from mobaide.agent.settings.service import (
     EVENT_TYPE as AGENT_SETTINGS_EVENT,
     AgentSettingsError,
     AgentSettingsService,
+    SettingsCaller,
 )
 from mobaide.preview.models import PREVIEWS_EVENT, CreatePreviewRequest
 from mobaide.preview.service import PreviewError, PreviewService
@@ -454,7 +455,8 @@ MAX_AUTOSCAN_STREAMS = 10
 
 # The answer of an agent in strict mode to a plaintext request of the relay.
 SECURE_CHANNEL_REQUIRED = SECURE_CHANNEL_REQUIRED_REASON
-# How often a tunnel reads the mode, so a change at the computer applies soon.
+# How often a tunnel reads the mode and the previews choice, so a change at the
+# computer applies soon.
 MODE_WATCH_SECONDS = 2.0
 
 
@@ -462,6 +464,15 @@ class _RelayInput(bytes):
     """Session input that the relay sent in plaintext. Secure input shares the
     session's input queue; strict mode drops only this kind, also when it was
     queued before the mode changed."""
+
+
+def _settings_caller(ctrl: dict) -> SettingsCaller:
+    """Only the request channel sets the two callables: JSON of the relay cannot."""
+    if not callable(ctrl.get("_reply")):
+        return "relay"
+    is_browser = ctrl.get("_is_browser")
+    return "phone" if callable(is_browser) and not is_browser() else "browser"
+
 
 UNKNOWN_SESSION_NOTIFY_CAP = 256
 
@@ -1190,7 +1201,9 @@ class RelayClient:
         if self._previews is not None:
             self._previews.set_relay_supported(
                 isinstance(relay_capabilities, dict)
-                and relay_capabilities.get("preview") is True
+                and relay_capabilities.get("preview") is True,
+                strict=isinstance(relay_capabilities, dict)
+                and relay_capabilities.get("preview_strict") is True,
             )
         self._plaintext_events = 0
         self._plaintext_sessions_list = 0
@@ -1298,9 +1311,7 @@ class RelayClient:
             return strict
         self._strict = strict
         logger.info("relay.secure_mode strict=%s", strict)
-        if self._previews is not None:
-            # Strict mode closes every grant and the preview socket.
-            self._previews.settle()
+        self._refresh_previews()
         notices: list[dict] = [{"type": "secure_mode", "strict": strict}]
         if strict:
             notices.extend(self._stop_plaintext_inputs())
@@ -1312,6 +1323,16 @@ class RelayClient:
             self._mode_notice_tasks.add(task)
             task.add_done_callback(self._mode_notice_tasks.discard)
         return strict
+
+    def _refresh_previews(self) -> None:
+        """Each mode has its own previews choice, and ``mobaide-agent previews``
+        changes it from another process. Closes the grants and the preview
+        socket when the choice of now is off."""
+        settings = getattr(self._app_state, "agent_settings", None)
+        if isinstance(settings, AgentSettingsService):
+            settings.refresh_previews()
+        elif self._previews is not None:
+            self._previews.settle()
 
     def _stop_plaintext_inputs(self) -> list[dict]:
         """Stop the plaintext Auto Scan streams and return the
@@ -1347,6 +1368,7 @@ class RelayClient:
             while True:
                 await asyncio.sleep(MODE_WATCH_SECONDS)
                 self.check_strict_mode()
+                self._refresh_previews()
         except asyncio.CancelledError:
             pass
 
@@ -3600,7 +3622,7 @@ class RelayClient:
         path = str(ctrl.get("path", ""))
         try:
             result = await self._dispatch_agent_settings(
-                method, path, ctrl.get("body"), secure=callable(ctrl.get("_reply"))
+                method, path, ctrl.get("body"), caller=_settings_caller(ctrl)
             )
             if result is None:
                 result = {
@@ -3613,12 +3635,16 @@ class RelayClient:
         await self._send_proxy_result(ctrl, result)
 
     async def _dispatch_agent_settings(
-        self, method: str, path: str, body: dict | None, *, secure: bool = False
+        self,
+        method: str,
+        path: str,
+        body: dict | None,
+        *,
+        caller: SettingsCaller = "relay",
     ) -> dict | None:
         """``/api/agent/settings`` with the same service calls, models and
         error bodies as ``mobaide.agent.settings.router``; ``None`` for any
-        other path. ``secure``: the request came on a device's secure request
-        channel."""
+        other path."""
         if path not in _AGENT_SETTINGS_PATHS:
             return None
         service = getattr(self._app_state, "agent_settings", None)
@@ -3648,9 +3674,13 @@ class RelayClient:
                 resp = await service.set_antigravity_use_for(list(use_request.use_for))
             elif method == "PUT" and path.endswith("/previews"):
                 if self._previews is not None:
-                    self._previews.require_change_path(secure=secure)
+                    self._previews.require_change_path(secure=caller != "relay")
                 previews_request = PreviewsSettingsRequest.model_validate(body or {})
-                resp = await service.set_previews_allowed(previews_request.allowed)
+                resp = await service.set_previews_allowed(
+                    previews_request.allowed,
+                    caller=caller,
+                    accept_unencrypted=previews_request.accept_unencrypted,
+                )
             else:
                 return None
         except ValidationError as exc:

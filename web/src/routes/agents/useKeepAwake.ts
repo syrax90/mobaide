@@ -14,47 +14,45 @@ import {
   antigravityKeyCapability,
   keepAwakeCapability,
   previewsSettingCapability,
+  previewsStrictCapability,
+  type AgentVersionInfo,
 } from '../../protocol/dto/agentVersion';
 import { unreachablePoll } from '../../voice/useVoiceStatus';
 
 /** Re-probed no more often than this: a capability only moves on an agent update. */
 const CAPABILITIES_STALE_MS = 5 * 60_000;
 
-/** `capabilities.agent_settings.keep_awake`, from the cached `/api/version` probe. */
-export function useKeepAwakeCapability(agentId: string) {
+/** One capability from the cached `/api/version` probe. */
+function useCapability(agentId: string, select: (info: AgentVersionInfo) => boolean) {
   return useQuery({
     queryKey: queryKeys.agentCapabilities(agentId),
     queryFn: () => fetchAgentCapabilities(agentId),
     staleTime: CAPABILITIES_STALE_MS,
-    select: keepAwakeCapability,
+    select,
     // Nothing tells a failed probe that the agent is back: ask again by itself.
     refetchInterval: (query) => unreachablePoll(query.state),
     meta: { silent: true },
   });
 }
 
+/** `capabilities.agent_settings.keep_awake`. */
+export function useKeepAwakeCapability(agentId: string) {
+  return useCapability(agentId, keepAwakeCapability);
+}
+
 /** `capabilities.agent_settings.antigravity_key` with the `antigravity` CLI installed. */
 export function useAntigravityKeyCapability(agentId: string) {
-  return useQuery({
-    queryKey: queryKeys.agentCapabilities(agentId),
-    queryFn: () => fetchAgentCapabilities(agentId),
-    staleTime: CAPABILITIES_STALE_MS,
-    select: antigravityKeyCapability,
-    refetchInterval: (query) => unreachablePoll(query.state),
-    meta: { silent: true },
-  });
+  return useCapability(agentId, antigravityKeyCapability);
 }
 
 /** `capabilities.agent_settings.previews`: the agent has the "Allow previews" switch. */
 export function usePreviewsSettingCapability(agentId: string) {
-  return useQuery({
-    queryKey: queryKeys.agentCapabilities(agentId),
-    queryFn: () => fetchAgentCapabilities(agentId),
-    staleTime: CAPABILITIES_STALE_MS,
-    select: previewsSettingCapability,
-    refetchInterval: (query) => unreachablePoll(query.state),
-    meta: { silent: true },
-  });
+  return useCapability(agentId, previewsSettingCapability);
+}
+
+/** `capabilities.agent_settings.previews_strict`: the user can allow previews in strict mode. */
+export function usePreviewsStrictCapability(agentId: string) {
+  return useCapability(agentId, previewsStrictCapability);
 }
 
 /**
