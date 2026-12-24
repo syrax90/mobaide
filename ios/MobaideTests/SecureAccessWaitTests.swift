@@ -111,6 +111,56 @@ final class SecureAccessWaitTests: XCTestCase {
         try await assertWaitsForAccess(thenOpens: "/relay/ws/secure/agent-1/session_io")
     }
 
+    /// A removed device keeps its pin, so its sockets are refused and wait
+    /// longer after each attempt. When the computer takes the device again,
+    /// each one connects at once and one time only.
+    func testTheSocketsOfARemovedDeviceDoNotWaitOutTheirBackoff() async throws {
+        XCTAssertTrue(keyring.ensureDeviceKey(userId: "u1"))
+        for agentId in ["agent-1", "agent-2"] {
+            try keyring.pinAgentKey(X25519KeyPair().publicKey, userId: "u1", agentId: agentId, replacing: false)
+        }
+        let backoff = ManualSleeper()
+        let cores = WebSocketCores()
+        let factory = WebSocketCoreFactory.live(transportFactory: sockets, sleeper: backoff, cores: cores)
+        let status = SecureChannelStatus(keyring: keyring, isAgentOnline: { _ in true })
+        status.onAccess = { cores.retryNow(agentId: $0) }
+        let reporter = SecureChannelReporter()
+        status.start(reports: reporter.reports, authStates: AsyncStream.makeStream(of: AuthState.self).stream)
+        status.refresh()
+
+        let purposes = [("agent-1", SecureChannelWire.Purpose.events), ("agent-1", .autoscan), ("agent-2", .events)]
+        var open: [WebSocketCore] = []
+        for (agentId, purpose) in purposes {
+            let url = RelayRouting.agentWebSocketURLString(
+                relayServerURL: "https://relay.example.com", channel: .init(agentId: agentId, purpose: purpose), token: "t"
+            )
+            let core = factory.make({ url }, { true })
+            open.append(core)
+            await core.connect()
+            let socket = try await sockets.connection(open.count)
+            socket.emit(.closed(code: SecureChannelCloseCode.deviceNotEnrolled, reason: ""))
+        }
+        await waitUntil { backoff.durations.count == 3 }
+        reporter.report(.refused(agentId: "agent-1", .deviceNotEnrolled))
+        await waitUntil { status.isBlocked("agent-1") }
+
+        status.pinChanged(agentId: "agent-1")
+
+        _ = try await sockets.connection(5)
+        XCTAssertEqual(
+            sockets.connections.dropFirst(3).map(\.url.path).sorted(),
+            ["/relay/ws/secure/agent-1/autoscan", "/relay/ws/secure/agent-1/events"],
+            "only the sockets of that computer connect"
+        )
+        // A second signal while they connect, as from the first one that opens.
+        cores.retryNow(agentId: "agent-1")
+        let once = await sockets.assertNoConnection(beyond: 5)
+        XCTAssertTrue(once, "a socket was opened twice")
+        for core in open {
+            await core.disconnect()
+        }
+    }
+
     func testAutoScan() async throws {
         let client = AutoScanWsClient(
             webSocketFactory: webSocketFactory,

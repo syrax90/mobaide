@@ -187,7 +187,8 @@ final class AppContainer {
             state: ConversionStateStore()
         )
 
-        let webSocketFactory = WebSocketCoreFactory.live(transportFactory: secureTransports)
+        let webSocketCores = WebSocketCores()
+        let webSocketFactory = WebSocketCoreFactory.live(transportFactory: secureTransports, cores: webSocketCores)
         let agentEventBus = AgentEventBus(
             webSocketFactory: webSocketFactory,
             sessionManager: sessionManager,
@@ -529,9 +530,7 @@ final class AppContainer {
                 await otherAgentChannels.reconnectAll()
             }
         )
-        secureChannelStatus.onRetry = { [agentEventBus] in
-            Task { await agentEventBus.forceReconnect() }
-        }
+        secureChannelStatus.onAccess = { webSocketCores.retryNow(agentId: $0) }
         self.pushRegistrationCoordinator = PushRegistrationCoordinator(
             authStates: { sessionManager.authStates() },
             requestRegistration: {

@@ -77,9 +77,9 @@ struct SecureChannelDetail: View {
     }
 }
 
-/// The action of a state: the scanner for a new code, or a new read of the
-/// keys. A device that is not enrolled gets the approval of another device
-/// first, when `onApprove` is set.
+/// The actions of a state: both ways in, or a new read of the keys. "Secure
+/// this computer" has the approval of another device too, so `onApprove` can
+/// be left out where there is little room.
 struct SecureChannelActionButton: View {
     let state: SecureChannelState
     let onSecure: () -> Void
@@ -87,27 +87,30 @@ struct SecureChannelActionButton: View {
     var onApprove: (() -> Void)?
 
     var body: some View {
-        if state == .notEnrolled, let onApprove {
+        if state == .keysUnreadable {
+            Button(SecureChannelCopy.tryAgain, action: onRetry)
+                .buttonStyle(.pixelSmall)
+        } else if state.offersEnrolment {
             ChipFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                Button(SecureChannelCopy.approveFromDevice, action: onApprove)
-                    .buttonStyle(.pixelSmallPrimary)
-                    .accessibilityIdentifier("secure_channel_approve")
+                if let onApprove {
+                    approveButton(onApprove)
+                }
                 Button(SecureChannelCopy.secureAction, action: onSecure)
                     .buttonStyle(.pixelSmall)
                     .accessibilityIdentifier("secure_channel_action")
             }
-        } else if state == .keysUnreadable {
-            Button(SecureChannelCopy.tryAgain, action: onRetry)
-                .buttonStyle(.pixelSmall)
-        } else if state.offersEnrolment {
-            // "Secure this computer" opens both ways in: a code, or an
-            // approval from another device.
-            Button(
-                state == .notEnrolled ? SecureChannelCopy.secureAction : SecureChannelCopy.scanCode,
-                action: onSecure
-            )
-                .buttonStyle(.pixelSmall)
-                .accessibilityIdentifier("secure_channel_action")
+        }
+    }
+
+    @ViewBuilder
+    private func approveButton(_ action: @escaping () -> Void) -> some View {
+        let button = Button(SecureChannelCopy.approveFromDevice, action: action)
+            .accessibilityIdentifier("secure_channel_approve")
+        // The first choice of a new device; for the other states both are equal.
+        if state == .notEnrolled {
+            button.buttonStyle(.pixelSmallPrimary)
+        } else {
+            button.buttonStyle(.pixelSmall)
         }
     }
 }

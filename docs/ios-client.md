@@ -669,7 +669,7 @@ The app talks to an agent only over the secure channel. A device without a pinne
 | `Data/SecureChannel/SecureTransportFactory.swift`, `SecureWebSocketConnection.swift` | The one place that opens an agent WebSocket, always on the secure route. |
 | `Data/SecureChannel/SecureRequestChannel.swift` | Agent API calls on the request channel. |
 | `Data/SecureChannel/SecureEnrolment.swift` | Enrolment from a `MOBA2` code; pins the key only after the open result `ok`. |
-| `Data/SecureChannel/SecureChannelStatus.swift`, `UI/Agents/SecureChannelViews.swift` | The state line of each computer ("Encrypted", not enrolled, too old, removed, key changed). `secureChannelGate` replaces a screen by the notice while the computer is out of reach. `accessEpoch` counts the times that access came back, so a screen can load again. |
+| `Data/SecureChannel/SecureChannelStatus.swift`, `UI/Agents/SecureChannelViews.swift` | The state line of each computer ("Encrypted", not enrolled, too old, removed, key changed). `secureChannelGate` replaces a screen by the notice while the computer is out of reach. `accessEpoch` counts the times that access came back, so a screen can load again. `onAccess` tells the waiting sockets of that computer to connect at once. |
 | `UI/Agents/SecureAccessHost.swift` | Presents the ways in from any screen. |
 | `Core/Protocol/WireID.swift` | Checks agent, session and user IDs where they enter. |
 
@@ -1283,7 +1283,8 @@ reviewable file by file:
   `i`/`x`/`m`/`r`, decode `o`/`s`/`b`/`e`, nil for anything else; resize is
   `[0x72, rows>>8, rows&0xFF, cols>>8, cols&0xFF]`.
 - **WebSocketCore** mirrors `WebSocketConnection`:
-  - 1 s→30 s doubling backoff (reset on open and forceReconnect).
+  - 1 s→30 s doubling backoff (reset on open, forceReconnect and `retryNow`,
+    which ends the wait when a computer takes this device again).
   - A generation counter that drops events from superseded sockets;
     `disconnect()` and `forceReconnect()` also bump it, so a connect still
     waiting on the URL provider never opens a second socket.

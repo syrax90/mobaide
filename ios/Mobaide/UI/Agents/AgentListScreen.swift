@@ -202,7 +202,7 @@ private struct AgentListContent: View {
                                 state: secureState,
                                 onSecure: { model.startSecure(agent) },
                                 onRetry: { container.secureChannelStatus.retry() },
-                                onApprove: { model.startApprovalFromPhone() }
+                                onApprove: secureState == .notEnrolled ? { model.startApprovalFromPhone() } : nil
                             )
                         }
                     }

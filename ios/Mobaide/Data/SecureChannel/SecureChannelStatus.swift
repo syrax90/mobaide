@@ -129,8 +129,7 @@ enum SecureChannelCopy {
     }
 
     static func approvalPendingDetail(_ approvedBy: String) -> String {
-        "\(approvedBy) approved this device. The approval arrives when \(approvedBy) next connects to "
-            + "this computer while the computer is online. "
+        "It arrives when \(approvedBy) next connects to this computer while the computer is online. "
             + "Or run mobaide-agent devices add on the computer and scan the code."
     }
 
@@ -257,8 +256,10 @@ final class SecureChannelStatus {
     @ObservationIgnored private let orderQueue: SecureOrderQueue?
     @ObservationIgnored private let isAgentOnline: @MainActor (String) -> Bool
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
-    /// Runs after "Try again" read the keys: the connections open again.
-    @ObservationIgnored var onRetry: @MainActor () -> Void = {}
+    /// Runs with each rise of `accessEpoch`, for the connections that wait to
+    /// try again: the agent that takes this device, or nil when the keys can be
+    /// read again, which counts for every agent.
+    @ObservationIgnored var onAccess: @MainActor (_ agentId: String?) -> Void = { _ in }
 
     init(
         keyring: SecureChannelKeyring,
@@ -333,6 +334,7 @@ final class SecureChannelStatus {
         change()
         if wasBlocked, !isBlocked(agentId) {
             accessEpoch += 1
+            onAccess(agentId)
         }
     }
 
@@ -340,7 +342,10 @@ final class SecureChannelStatus {
     func refresh() {
         let wasUnreadable = keysUnreadable
         defer {
-            if wasUnreadable, !keysUnreadable { accessEpoch += 1 }
+            if wasUnreadable, !keysUnreadable {
+                accessEpoch += 1
+                onAccess(nil)
+            }
         }
         do {
             fingerprints = try keyring.pinnedAgentKeys().mapValues(SecureChannelKeyring.fingerprint(of:))
@@ -405,7 +410,6 @@ final class SecureChannelStatus {
     func retry() {
         keyring.forgetCachedKeys()
         refresh()
-        onRetry()
     }
 
     func requestAccess(_ request: AccessRequest) {
