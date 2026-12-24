@@ -14,6 +14,7 @@ import { PREVIEW_TEXT } from '../../previews/previewText';
 import { applyAgentEvent } from '../../realtime/queryBridge';
 import { markSessionsSynced, resetSessionsSynced } from '../../realtime/__testing__/sessionsSynced';
 import { useSecureChannelStore } from '../../securechannel/runtime';
+import { applyPreviewsSnapshot } from '../../realtime/previewsCache';
 import { queryKeys } from '../../lib/queryKeys';
 import { VOICE_UNREACHABLE_POLL_MS } from '../../voice/useVoiceStatus';
 import { AgentSettingsDialog } from './AgentSettingsDialog';
@@ -236,6 +237,11 @@ describe('AgentSettingsDialog "Allow previews"', () => {
       'end-to-end encryption',
     ],
     ['secure_channel_required from the relay', { detail: 'secure_channel_required' }, 'end-to-end encryption'],
+    [
+      'browsers_cannot_weaken',
+      { detail: { code: 'browsers_cannot_weaken', message: 'Use a phone.' } },
+      'mobaide-agent previews allow',
+    ],
     ['any other refusal', { detail: { code: 'internal', message: 'boom' } }, `Couldn’t save this setting on ${AGENT.name}`],
   ])('explains a save refused with %s', async (_label, body, text) => {
     agentApi.version = () => Promise.resolve(WITH_PREVIEWS_SWITCH);
@@ -249,6 +255,55 @@ describe('AgentSettingsDialog "Allow previews"', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent(text);
     expect(screen.getByRole('checkbox', { name: ALLOW })).toBeChecked();
+  });
+
+  const WITH_STRICT_OPT_IN = agentVersionSchema.parse({
+    ...WITH_KEEP_AWAKE,
+    capabilities: { agent_settings: { keep_awake: true, previews: true, previews_strict: true } },
+  });
+  const previews = (allowed: boolean) => agentSettingsSchema.parse({ ...OFF, previews: { allowed } });
+
+  it.each([
+    ['an agent from before the consent', WITH_PREVIEWS_SWITCH, false],
+    ['the consent given and an older relay', WITH_STRICT_OPT_IN, true],
+  ])('says that strict mode keeps previews off with %s', async (_label, version, allowed) => {
+    const strict = { enabled: false, reason: 'strict_mode', grants: [] };
+    agentApi.version = () => Promise.resolve(version);
+    agentApi.settings = () => Promise.resolve(previews(allowed));
+    agentApi.previews = () => Promise.resolve({ ...strict, candidates: [] });
+    applyPreviewsSnapshot(client, 'a1', strict);
+    render(dialog(AGENT));
+    await advance(1);
+    await advance(1);
+    await advance(1);
+
+    expect(screen.getByText(PREVIEW_TEXT.strict)).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: ALLOW })).toBeEnabled();
+  });
+
+  it('on a computer in strict mode, turns previews off but never on', async () => {
+    const saves: boolean[] = [];
+    agentApi.version = () => Promise.resolve(WITH_STRICT_OPT_IN);
+    agentApi.settings = () => Promise.resolve(previews(true));
+    agentApi.allowPreviews = (allowed) => {
+      saves.push(allowed);
+      applyPreviewsSnapshot(client, 'a1', { enabled: false, reason: 'strict_mode', grants: [] });
+      return Promise.resolve(previews(allowed));
+    };
+    // The user gave the consent on a phone.
+    applyPreviewsSnapshot(client, 'a1', { enabled: true, reason: null, grants: [] });
+    render(dialog(AGENT));
+    await advance(1);
+    const box = () => screen.getByRole('checkbox', { name: ALLOW });
+    expect(box()).toBeChecked();
+
+    fireEvent.click(box());
+    await advance(1);
+
+    expect(box()).not.toBeChecked();
+    expect(box()).toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent('enrolled phone');
+    expect(saves).toEqual([false]);
   });
 });
 

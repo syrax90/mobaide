@@ -25,6 +25,7 @@ On this page:
 * 2026-12-08, no version change: device management with orders from an enrolled device, the browser setting, and device approval (see [Secure channel device management](#secure-channel-device-management)). An older agent answers the new paths with ``404``.
 * 2026-12-09, no version change: [strict mode](#secure-channel-strict-mode) as a setting, [alerts](#secure-channel-alerts) whose content stays inside the secure channel in strict mode, and [custom agent types that the agent keeps](#custom-agent-types-on-the-agent).
 * 2026-12-15, no version change: [dev-server preview](#dev-server-preview), with a second agent WebSocket that carries only preview streams.
+* 2026-12-23, no version change: the user can allow [dev-server previews](#dev-server-preview) on an agent in strict mode, as a stated exception to end-to-end encryption.
 * This chapter is the contract for the end-to-end **secure channel** between one device and one agent. The relay moves the bytes of a secure channel. It cannot read them and cannot change them.
 
 The agent (Python), Android, iOS and web each have their own implementation of this chapter. All four must pass the shared test vectors (see [Secure channel test vectors](#secure-channel-test-vectors)).
@@ -492,6 +493,7 @@ A person at the computer is the root of trust. These commands change the files t
 | ``mobaide-agent devices browsers [allow\|refuse]`` | Shows or changes the [browser setting](#secure-channel-browser-setting). |
 | ``mobaide-agent key`` | Prints the fingerprint of the agent key. |
 | ``mobaide-agent mode [strict\|compatible]`` | Shows or changes the [mode](#secure-channel-strict-mode). It asks before it turns strict mode on while no device is enrolled. While browsers are allowed, it also offers to refuse them; ``--keep-browsers`` keeps them allowed. |
+| ``mobaide-agent previews [allow\|refuse]`` | Shows or changes whether this computer allows [dev-server previews](#dev-server-preview) in its current mode. In strict mode, ``allow`` first shows what a preview exposes and asks (``--yes`` answers yes). The running agent applies the change within a few seconds. |
 | ``mobaide-agent key replace`` | Makes a new agent key, removes every device, and restarts the agent. The running agent uses the new key within a few seconds, also with ``--no-restart``. Each device shows "This computer's key changed" and must pair again. |
 | ``mobaide-agent pair-qr``, ``show-qr``, ``re-pair`` | Show a pairing code, as before. The code is ``MOBA2``, or ``MOBA1`` with the version 1 setting. |
 
@@ -769,7 +771,7 @@ A client keeps each order that did not reach its agent, and sends it later.
 
 ### Secure channel strict mode
 
-Introduced: 2026-12-09, no version change. Strict mode is off by default. The user turns it on for one agent, at the computer or from an enrolled device. An agent in strict mode serves only the secure connections of enrolled devices. So a relay that sends its own requests reaches nothing on that computer.
+Introduced: 2026-12-09, no version change. Strict mode is off by default. The user turns it on for one agent, at the computer or from an enrolled device. An agent in strict mode serves only the secure connections of enrolled devices. So a relay that sends its own requests reaches nothing on that computer. There is one exception, off by default: the user can allow [dev-server previews](#dev-server-preview). Then, while a preview is open, the relay can read its pages and send requests to its port, and to nothing else.
 
 **The setting.** The key ``mode`` in ``<prefix>/secure_channel/settings.json`` is ``compatible`` (the default) or ``strict``. A file that cannot be read counts as ``strict``. Only these two things change the value:
 
@@ -791,6 +793,7 @@ The running agent applies a change within a few seconds, also when the command a
 | ``resolved_command`` and ``resolved_name`` | Never reach a session create, because no plaintext path runs. |
 
 * The agent drops every other control message of the relay before a handler runs, unless it is one of ``ping``, ``secure_open``, ``secure_close``, ``close_autoscan``, ``mobile_session_detach``, ``agent_manifest_update`` and ``agent_uninstall``. So a message type that a later version adds is refused in strict mode until this section allows it.
+* The preview socket is a connection of its own. An agent in strict mode dials it only after the user allowed previews in strict mode (see [Dev-server preview](#dev-server-preview)).
 * The secure connections do not change. The agent accepts the open request of an enrolled device, of a device that brings a valid pairing secret from a code that this computer showed, and of a device that brings a valid [approval ticket](#secure-channel-approval-ticket) of an enrolled phone.
 * The device-code pairing at the computer (``mobaide-agent pair --code``) stays refused (decision D10).
 * The update notice, the credential push at pairing, ``ping`` and ``agent_uninstall`` do not change in this step.
@@ -987,8 +990,8 @@ The agent part, the relay part (preview hosts, launch, limits) and the Android, 
 **Capabilities.**
 
 * The ``capabilities`` of the tunnel ``auth`` message hold ``"preview": true`` on every agent with this code.
-* ``GET /api/version`` holds ``"preview": true`` in ``capabilities``, and ``"previews": true`` in ``capabilities.agent_settings`` (both transports).
-* The relay offers previews with ``"preview": true`` in the ``capabilities`` of ``auth_ok``. Without it the agent never dials the preview socket, and ``GET /api/previews`` says ``relay_unsupported``. The tunnel works as before.
+* ``GET /api/version`` holds ``"preview": true`` in ``capabilities``, and ``"previews": true`` and ``"previews_strict": true`` in ``capabilities.agent_settings`` (both transports). ``previews_strict`` says that the user can allow previews in strict mode. An agent without it keeps previews off in strict mode, and a client then offers no way to allow them.
+* The relay offers previews with ``"preview": true`` in the ``capabilities`` of ``auth_ok``. Without it the agent never dials the preview socket, and ``GET /api/previews`` says ``relay_unsupported``. The tunnel works as before. ``"preview_strict": true`` beside it says that the relay also serves the previews of an agent in strict mode. Without it, an agent in strict mode keeps previews off with the reason ``strict_mode``, also when the user allows them.
 * No new channel byte and no new tunnel message.
 
 **Grants.** A grant is the user's explicit permission to preview one loopback port. The routes exist on the request channel, on the proxy route in compatible mode, and on the agent's local port.
@@ -1000,7 +1003,7 @@ The agent part, the relay part (preview hosts, launch, limits) and the Android, 
 | ``DELETE /api/previews/{id}`` | None | ``204``. |
 
 * ``<grant>`` is ``{"id", "port", "session_id", "created_at", "last_used_at", "expires_at"}``. ``id`` holds 128 random bits, URL-safe. The times are ISO 8601, UTC. ``last_used_at`` is ``null`` until the first request. ``expires_at`` is 2 hours after the last request (or the start), and at most 24 hours after the start. The grant ends then. Traffic moves both times and sends no event.
-* ``reason`` is ``null`` while ``enabled`` is ``true``. Else it is the first of: ``strict_mode``, ``previews_off`` (the switch), ``relay_unsupported``. A grant exists only while previews are on: each of these closes every grant.
+* ``reason`` is ``null`` while ``enabled`` is ``true``. Else it is the first of: ``strict_mode`` (strict mode, and the user did not allow previews there), ``previews_off`` (the switch in compatible mode), ``relay_unsupported``. A strict agent with previews allowed also gives ``strict_mode`` when the relay does not offer ``preview_strict``. A client takes the state from ``reason``, not from ``strict_mode`` in the agent list. A grant exists only while previews are on: each of these closes every grant.
 * ``<candidate>`` is ``{"port", "process_name", "session_id"}``: a TCP listener on ``127.0.0.1``, ``::1``, ``0.0.0.0`` or ``::`` of the session's process or one of its descendants, from port 1024 up, without the agent's own port. The agent keeps the scan of a session for 2 seconds. A scan error gives an empty list, and so does ``enabled: false``. Candidates are hints only: only ``POST`` makes a grant.
 * ``POST`` checks the port with a TCP connect to ``127.0.0.1`` and then to ``::1``, 1 second each (current Node.js often listens on ``::1`` only). When a process of the session ``session_id`` listens on the port, its address is checked first: another program can hold the port on the other address (on Windows, WSL forwards its ports to ``127.0.0.1``). Else the address of an open grant for that port is checked first. The grant keeps the address that answered. The agent never connects to another address for it. When the other address answers for a port with an open grant, a new grant replaces that one (``201``).
 * At most 8 open grants for each agent. Grants live in memory: an agent restart closes them.
@@ -1008,7 +1011,7 @@ The agent part, the relay part (preview hosts, launch, limits) and the Android, 
 
 | Status | ``code`` | When |
 |--------|----------|------|
-| ``403`` | ``strict_mode`` | ``POST`` in strict mode. |
+| ``403`` | ``strict_mode`` | ``POST`` while ``reason`` is ``strict_mode``. |
 | ``403`` | ``previews_off`` | ``POST`` while the switch is off. |
 | ``409`` | ``relay_unsupported`` | ``POST`` while the relay does not offer previews. |
 | ``422`` | ``port_out_of_range`` | The port is not from 1024 to 65535. |
@@ -1023,21 +1026,30 @@ The agent part, the relay part (preview hosts, launch, limits) and the Android, 
 
 **Who may change grants.**
 
-* **Strict mode.** Previews are off: ``POST`` answers ``403`` ``strict_mode``. When the mode turns to strict, the agent closes every grant and the preview socket within 5 seconds. Preview pages pass the relay in plaintext, and strict mode refuses plaintext paths.
+* **Strict mode.** Previews are off until the user allows them for this mode (see **The switch**): ``POST`` answers ``403`` ``strict_mode``. Preview pages pass the relay in plaintext, so this is an exception that the user must state. When the mode turns to strict, the relay closes the preview socket at once, and the agent closes every grant within 5 seconds, unless the user allowed previews in strict mode before. With previews allowed, the agent dials the preview socket again, and every other plaintext path stays refused. The grant routes then work on the secure request channel and on the agent's local port.
 * **Compatible mode with at least one enrolled device.** ``POST /api/previews``, ``DELETE /api/previews/{id}`` and ``PUT /api/agent/settings/previews`` work only on the secure request channel and on the agent's local port. A plaintext ``proxy_request`` gets ``403`` ``secure_channel_required``, so the relay cannot open a port by itself. The rule is for the whole agent, because a plaintext request carries no device identity. A device list that cannot be read counts as one with a device.
 * **Compatible mode without an enrolled device.** Plaintext requests work. The relay can already type into the sessions of such an agent, so this adds no power.
 * ``GET /api/previews`` works on every path that the mode allows.
 
 **The switch.**
 
-* ``PUT /api/agent/settings/previews`` with ``{"allowed": bool}`` (strict bool) → the full ``AgentSettingsResponse``. ``500 storage_error`` when the settings file cannot be written; ``422`` validation.
-* ``AgentSettingsResponse.previews`` is ``{"allowed": bool}``, or ``null`` on an agent without previews. An older agent does not send the key.
-* The default is ``true``: each grant still needs an explicit user action for its port. The agent stores the choice as ``previews_allowed`` in ``agent_settings.json``.
-* Turning it off closes every grant and the preview socket.
+* ``PUT /api/agent/settings/previews`` with ``{"allowed": bool, "accept_unencrypted": bool}`` (strict bools; ``accept_unencrypted`` is optional, default ``false``) → the full ``AgentSettingsResponse``. ``500 storage_error`` when the settings file cannot be written; ``422`` validation.
+* ``AgentSettingsResponse.previews`` is ``{"allowed": bool}``, the value that applies in the current mode, or ``null`` on an agent without previews. An older agent does not send the key.
+* Each mode keeps its own value in ``agent_settings.json``, and a change writes only the value of the current mode. In compatible mode it is ``previews_allowed``, with the default ``true``: each grant still needs an explicit user action for its port. In strict mode it is ``previews_allowed_strict``, with the default ``false``; only a stored ``true`` allows previews. A mode that cannot be read counts as strict. So a computer that turns strict mode on has no previews until the user allows them there.
+* In strict mode, ``{"allowed": true}`` is a consent to pages without end-to-end encryption. The agent answers with ``{"detail": {"code", "message"}}`` and changes nothing when the consent is not valid:
+
+  | Status | Code | When |
+  |--------|------|------|
+  | ``409`` | ``unencrypted_consent_required`` | The body has no ``"accept_unencrypted": true``. A phone then asks the user, and sends the request again with it. |
+  | ``403`` | ``browsers_cannot_weaken`` | The caller is an enrolled browser. The operator serves the code of the web client, and the consent would outlive the browser setting. The web client names an enrolled phone and ``mobaide-agent previews allow``. |
+  | ``403`` | ``secure_channel_required`` | The request came in plaintext from the relay. |
+
+  ``accept_unencrypted`` has no effect in compatible mode or with ``"allowed": false``. After the consent, each enrolled device can open previews, also a browser.
+* Turning it off closes every grant and the preview socket. Every enrolled device can do it, also a browser. In strict mode it removes the consent.
 
 **The preview socket.** A second WebSocket to the relay that carries only preview streams. The tunnel has no send priority, so terminal and chat traffic would otherwise wait behind preview bytes.
 
-* The agent dials ``<relay>/ws/agent-preview`` while all of these hold: the tunnel is up and its ``auth_ok`` offered ``preview``, the mode is not strict, the switch is on, and at least one grant is open. It closes the socket 60 seconds after the last grant closes, and at once when another condition ends. It dials again with the backoff of the tunnel.
+* The agent dials ``<relay>/ws/agent-preview`` while all of these hold: the tunnel is up and its ``auth_ok`` offered ``preview`` (in strict mode also ``preview_strict``), the switch of the current mode is on, and at least one grant is open. It closes the socket 60 seconds after the last grant closes, and at once when another condition ends. It dials again with the backoff of the tunnel.
 * **Auth.** The first message is the tunnel ``auth`` shape with the same agent token and ``"capabilities": {"preview": true}``. The relay answers ``{"type": "auth_ok"}``, or closes with ``4001``.
 * **Liveness.** The relay sends the text message ``{"type": "ping"}`` every 20 seconds, and the agent answers ``{"type": "pong"}``. Each side aborts the socket after 90 seconds without data. A closed socket resets every stream. It never touches the tunnel or a session.
 * **Grants.** Text messages are JSON control messages. The agent sends ``{"type": "grants", "grants": [{"grant_id", "label", "port"}, …]}``, the full list, after ``auth_ok`` and after each change. The relay cannot ask a strict or enrolled agent about its grants through the proxy route, so the agent announces them.
@@ -1071,9 +1083,9 @@ The agent part, the relay part (preview hosts, launch, limits) and the Android, 
 
 **Limits of the agent.** 8 grants. 32 streams for each grant. 65536 bytes for each ``DATA`` payload. 262144 bytes of credit for each direction of a stream. 1 MiB for each message of the relay. 16 MiB for each WebSocket message. 5 seconds for each connect to the dev server. No total time for a response, so server-sent events stay open.
 
-**Relay routes.** The relay offers previews when it has ``PREVIEW_ENABLED=true`` and a ``PREVIEW_DOMAIN`` (docs/deployment.md, "Dev-server previews"). Then ``auth_ok`` and the relay's own ``GET /api/version`` hold ``"preview": true`` in ``capabilities``.
+**Relay routes.** The relay offers previews when it has ``PREVIEW_ENABLED=true`` and a ``PREVIEW_DOMAIN`` (docs/deployment.md, "Dev-server previews"). Then ``auth_ok`` and the relay's own ``GET /api/version`` hold ``"preview": true`` in ``capabilities``, and ``auth_ok`` also ``"preview_strict": true``. The relay does not check the mode of an agent for a preview: only the agent knows whether its user allowed previews in strict mode.
 
-* ``/ws/agent-preview``: the preview socket above. The relay accepts it only from an agent with a live tunnel that offered ``preview`` and is not strict, and keeps one socket for each agent: a newly authenticated socket replaces the old one, and the close of the old socket does not remove the new one.
+* ``/ws/agent-preview``: the preview socket above. The relay accepts it only from an agent with a live tunnel that offered ``preview``, and keeps one socket for each agent: a newly authenticated socket replaces the old one, and the close of the old socket does not remove the new one.
 
   The socket belongs to the tunnel it found: a new tunnel of the agent closes it. The relay keeps the last ``grants`` list of each agent until its tunnel closes or turns strict, so a short break of the preview socket does not close open pages. The agent dials again with the tunnel's backoff after each close.
 
@@ -1083,7 +1095,7 @@ The agent part, the relay part (preview hosts, launch, limits) and the Android, 
   | 4001 | Bad or missing ``auth``, or none within 10 s. |
   | 4011 | A newer preview socket of the same agent replaced this one. |
   | 4012 | No live tunnel that offers ``preview``, or that tunnel closed or was replaced. |
-  | 4013 | The tunnel turned on strict mode. |
+  | 4013 | The agent turned strict mode on. An agent whose user allows previews in strict mode dials again. |
   | 1008 | The agent sent what a correct agent cannot send, today's bytes are used up, or the account is blocked (see "Relay limits"). While one of the last two holds, each new socket gets this code after its ``auth``. |
   | 1011 | 90 s with no frame from the agent, or 90 s in which one frame of the relay did not go out. An agent that does not read mostly loses the connection earlier, after about 40 to 60 s and without this code, because a WebSocket ping of the relay gets no answer. |
 
@@ -1095,7 +1107,6 @@ The agent part, the relay part (preview hosts, launch, limits) and the Android, 
   |--------|----------|------|
   | 403 | ``preview_disabled`` | Previews are off on the relay, or for this account. |
   | 403 | ``forbidden`` | The token is for another agent, or the agent is not the user's. |
-  | 403 | ``strict_mode`` | The agent is in strict mode. |
   | 404 | ``grant_not_found`` | The agent has a live preview socket, and did not announce the grant on it within 5 s. |
   | 409 | ``agent_offline`` | The agent has no live tunnel. |
   | 409 | ``preview_connecting`` | The agent has a tunnel, but no preview socket after 5 s. This can last up to its longest reconnect delay after a block ended or the daily bytes were reset. A client shows the message. |
@@ -1106,7 +1117,7 @@ The agent part, the relay part (preview hosts, launch, limits) and the Android, 
 * ``https://<host label>.<preview domain>/``: the preview hosts (``http`` when the relay has ``PREVIEW_INSECURE_HTTP=true``, for local tests only). Another host under the preview domain gets 404. The relay answers these hosts before all its other middleware, so its request log, correlation IDs and product security headers do not apply to them.
   * ``GET /__mobaide/launch?code=``: a page "Open this preview?" with the computer's name and the port, the notes that only the user's account can open it and that it is not end-to-end encrypted, and an **Open preview** button. It does not spend the code: link scanners and prefetchers load GET links. The button's ``POST /__mobaide/launch`` (same origin only) spends the code, sets the preview cookie and answers 303 to the bound path or ``/``. A used, expired or unknown code gets the reopen page below. Every other ``/__mobaide/*`` path is 404 and is never forwarded.
   * The preview cookie: ``__Host-mobaide_preview`` (``mobaide_preview`` without ``Secure`` under ``PREVIEW_INSECURE_HTTP``), ``HttpOnly; SameSite=Lax; Path=/``, ``Secure``, no ``Domain``, 24 h. Its value is signed by the relay and names the user, device, agent, grant, label and the issue time of the mobile token that launched it.
-  * Every other request needs the cookie of its own label. The relay then checks, with a cache of at most 30 s, that the user owns the agent, the device was not revoked after the token's issue time and the account is not blocked; and on each request that the agent is online and not strict and the grant is still in its list. An open stream (server-sent events, a WebSocket) repeats these checks every 30 s, with a cached result at most 5 s old, and ends when one fails. Without a valid cookie the answer is one fixed 403 page: "This link expired, or this browser has not opened this preview. Open it again from Mobaide."
+  * Every other request needs the cookie of its own label. The relay then checks, with a cache of at most 30 s, that the user owns the agent, the device was not revoked after the token's issue time and the account is not blocked; and on each request that the agent is online and the grant is still in its list. An open stream (server-sent events, a WebSocket) repeats these checks every 30 s, with a cached result at most 5 s old, and ends when one fails. Without a valid cookie the answer is one fixed 403 page: "This link expired, or this browser has not opened this preview. Open it again from Mobaide."
   * Cross-site requests: all preview labels are one site, so ``SameSite=Lax`` does not keep the cookie off a request from another preview. With ``Sec-Fetch-Site: cross-site`` or ``same-site``, only a ``GET`` top-level navigation (``Sec-Fetch-Mode: navigate``, ``Sec-Fetch-Dest: document``) passes. Without ``Sec-Fetch-Site``, an ``Origin`` other than the preview origin is refused. A WebSocket upgrade needs an ``Origin`` equal to the preview origin: the agent rewrites ``Origin`` for the dev server, so the dev server's own check cannot do this. Browsers send ``Sec-Fetch-*`` only to secure origins, so over plain HTTP (``PREVIEW_INSECURE_HTTP``), and in browsers without fetch metadata, a simple ``GET`` from another preview with no ``Origin`` reaches the dev server; its answer stays opaque to the other page.
   * Before an ``OPEN`` the relay removes its own cookie, ``X-Forwarded-*``, ``Forwarded``, ``X-Real-IP``, ``CF-*``, ``CDN-Loop``, ``True-Client-IP`` and hop-by-hop headers, and sends ``target`` in origin form. A request body without ``Content-Length`` (HTTP/2 allows it) gets ``Transfer-Encoding: chunked`` in ``headers``, because the agent reads a body only when one of the two is present.
   * Responses: the relay drops hop-by-hop headers, ``Date`` and ``Server`` (uvicorn sets its own), and a ``Set-Cookie`` with the preview cookie's name. It removes the ``Domain`` attribute of every other ``Set-Cookie``: all preview hosts are one site, so a ``Domain`` cookie would reach the user's other previews. It sets ``Cache-Control: private, no-store``, ``Referrer-Policy: same-origin`` and ``X-Robots-Tag: noindex``. The policy is not ``no-referrer``, because a browser then sends ``Origin: null`` with a form ``POST`` of the page. It adds no CORS headers and no CSP: the page is the dev server's. It also drops ``CDN-Cache-Control``, ``Cloudflare-CDN-Cache-Control`` and ``Surrogate-Control``, which a CDN reads in place of ``Cache-Control``.

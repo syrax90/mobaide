@@ -7,7 +7,6 @@ import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.network.dto.PreviewCandidate
 import com.mobaide.app.data.network.dto.PreviewGrant
 import com.mobaide.app.data.network.dto.PreviewsResponse
-import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.PreviewRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -39,7 +38,9 @@ sealed interface PreviewSheetContent {
 
     /** The agent predates previews (no `capabilities.preview`). */
     data object Outdated : PreviewSheetContent
-    data object Strict : PreviewSheetContent
+
+    /** Strict mode without the user's consent to previews; an older agent cannot take one ([canAllow] false). */
+    data class Strict(val canAllow: Boolean) : PreviewSheetContent
 
     /** "Allow previews" is off on the computer. */
     data object Off : PreviewSheetContent
@@ -110,7 +111,6 @@ private data class Local(
 class PreviewViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val repository: PreviewRepository,
-    agentRepository: AgentRepository,
     tokenStore: TokenStore,
 ) : ViewModel() {
     private val sessionId: String? = savedStateHandle["sessionId"]
@@ -118,14 +118,11 @@ class PreviewViewModel @Inject constructor(
 
     private val relay = MutableStateFlow<Boolean?>(null)
     private val agent = MutableStateFlow(AgentSupport.Checking)
+    private val strictOptIn = MutableStateFlow(false)
     private val local = MutableStateFlow(Local())
     private var probe: Job? = null
     private val _events = Channel<PreviewEvent>(Channel.BUFFERED)
     val events: Flow<PreviewEvent> = _events.receiveAsFlow()
-
-    private val strict: Flow<Boolean> = agentRepository.observeAgents()
-        .map { agents -> agents.firstOrNull { it.agent_id == agentId }?.strict_mode == true }
-        .distinctUntilChanged()
 
     private val sheetPoll: Flow<Unit> =
         combine(local.map { it.sheetOpen }, agent) { open, support -> open && support == AgentSupport.Yes }
@@ -140,23 +137,23 @@ class PreviewViewModel @Inject constructor(
             .onStart { emit(Unit) }
 
     val uiState: StateFlow<PreviewUiState> = combine(
-        combine(relay, agent, strict, ::Triple),
+        combine(relay, agent, strictOptIn, ::Triple),
         repository.state,
         local,
         sheetPoll,
-    ) { (relaySupport, agentSupport, strictMode), snapshot, l, _ ->
+    ) { (relaySupport, agentSupport, canAllowStrict), snapshot, l, _ ->
         PreviewUiState(
             menuVisible = relaySupport == true,
-            linksOffered = relaySupport == true && agentSupport == AgentSupport.Yes && !strictMode,
+            linksOffered = relaySupport == true && agentSupport == AgentSupport.Yes &&
+                snapshot?.reason != PreviewsResponse.REASON_STRICT_MODE,
             sheetOpen = l.sheetOpen,
             content = when {
-                strictMode -> PreviewSheetContent.Strict
                 agentSupport == AgentSupport.Checking -> PreviewSheetContent.Checking
                 agentSupport == AgentSupport.Unreachable -> PreviewSheetContent.Unreachable
                 agentSupport == AgentSupport.No -> PreviewSheetContent.Outdated
                 snapshot != null && !snapshot.enabled -> when (snapshot.reason) {
                     PreviewsResponse.REASON_PREVIEWS_OFF -> PreviewSheetContent.Off
-                    PreviewsResponse.REASON_STRICT_MODE -> PreviewSheetContent.Strict
+                    PreviewsResponse.REASON_STRICT_MODE -> PreviewSheetContent.Strict(canAllowStrict)
                     else -> PreviewSheetContent.RelayUnsupported
                 }
                 snapshot == null || l.candidates == null ->
@@ -176,20 +173,25 @@ class PreviewViewModel @Inject constructor(
         refresh()
     }
 
-    /** Asks the relay and the agent again while either is not known; the screen calls it each time it comes on screen. */
+    /** Asks the relay and the agent again until both offer everything; the screen calls it each time it comes on screen. */
     fun refresh() {
         if (agentId == null || probe?.isActive == true) return
-        if (relay.value == true && agent.value == AgentSupport.Yes) return
+        val known = relay.value == true && agent.value == AgentSupport.Yes && strictOptIn.value
+        if (known && repository.state.value != null) return
         probe = viewModelScope.launch {
             val relaySupport = attempt { repository.relaySupported() }
             relay.value = relaySupport
             if (relaySupport != true) return@launch
             if (agent.value != AgentSupport.Yes) agent.value = AgentSupport.Checking
-            agent.value = when (attempt { repository.agentSupported() }) {
-                null -> AgentSupport.Unreachable
-                false -> AgentSupport.No
-                true -> AgentSupport.Yes
+            val support = attempt { repository.agentSupport() }
+            if (support == null) {
+                if (agent.value != AgentSupport.Yes) agent.value = AgentSupport.Unreachable
+                return@launch
             }
+            strictOptIn.value = support.strictOptIn
+            // The snapshot of the connect comes before this screen creates the repository.
+            if (support.offered && repository.state.value == null) attempt { repository.list(sessionId) }
+            agent.value = if (support.offered) AgentSupport.Yes else AgentSupport.No
         }
     }
 

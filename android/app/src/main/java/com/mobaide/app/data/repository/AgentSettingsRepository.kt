@@ -9,6 +9,7 @@ import com.mobaide.app.data.network.dto.AntigravityKeySaveResponse
 import com.mobaide.app.data.network.dto.antigravityKeyCapability
 import com.mobaide.app.data.network.dto.keepAwakeCapability
 import com.mobaide.app.data.network.dto.previewsSettingCapability
+import com.mobaide.app.data.network.dto.previewsStrictCapability
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -17,6 +18,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
+
+/** What the connected agent's version says about the "Allow previews" switch. */
+data class PreviewsSettingSupport(
+    val offered: Boolean,
+    /** The switch also works in strict mode; without it previews stay off there. */
+    val strictOptIn: Boolean,
+)
 
 /**
  * The connected agent's own settings. Reconciled by `agent_settings.changed`,
@@ -56,8 +64,10 @@ class AgentSettingsRepository(
     /** The agent can hold a Gemini API key for Antigravity, and has the CLI. */
     suspend fun antigravityKeySupported(): Boolean = restApi.getAgentVersion().antigravityKeyCapability()
 
-    /** `capabilities.agent_settings.previews`: the agent has the "Allow previews" switch. */
-    suspend fun previewsSettingSupported(): Boolean = restApi.getAgentVersion().previewsSettingCapability()
+    suspend fun previewsSettingSupport(): PreviewsSettingSupport {
+        val version = restApi.getAgentVersion()
+        return PreviewsSettingSupport(version.previewsSettingCapability(), version.previewsStrictCapability())
+    }
 
     /** A snapshot that arrived while this request was in flight is newer and wins. */
     suspend fun refresh(): AgentSettingsResponse {
@@ -75,10 +85,13 @@ class AgentSettingsRepository(
         return answer
     }
 
-    /** Turning previews off closes every preview of the agent. */
-    suspend fun setPreviewsAllowed(allowed: Boolean): AgentSettingsResponse {
+    /**
+     * Turning previews off closes every preview of the agent. In strict mode the
+     * agent allows them only with [acceptUnencrypted], after the user said so.
+     */
+    suspend fun setPreviewsAllowed(allowed: Boolean, acceptUnencrypted: Boolean = false): AgentSettingsResponse {
         val before = events.get()
-        val answer = restApi.setPreviewsAllowed(allowed)
+        val answer = restApi.setPreviewsAllowed(allowed, acceptUnencrypted)
         if (events.get() == before) _settings.value = answer
         return answer
     }

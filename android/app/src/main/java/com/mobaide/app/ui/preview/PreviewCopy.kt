@@ -23,6 +23,9 @@ object PreviewCopy {
         "Preview pages pass the Mobaide relay without end-to-end encryption. Only your account can open them."
     const val OUTDATED = "Update Mobaide on the computer to use previews."
     const val STRICT = "Previews are off while “Encrypted devices only” is on for this computer."
+    const val STRICT_OPT_IN =
+        "Previews are off: this computer accepts only encrypted connections, and preview pages are not " +
+            "end-to-end encrypted. You can allow them in the agent settings."
     const val OFF = "Previews are turned off for this computer."
     const val OFF_ACTION = "Agent settings"
     const val RELAY_UNSUPPORTED = "This server does not offer previews."
@@ -41,6 +44,11 @@ object PreviewCopy {
         "A preview stays open after its session closes. It stops by itself after 2 hours without use, " +
             "and at most 24 hours after you opened it."
     const val SESSION_CLOSED = "Session closed"
+    const val CONSENT_TITLE = "Allow previews?"
+    const val CONSENT =
+        "Preview pages are not end-to-end encrypted. While a preview is open, the Mobaide server can read " +
+            "its pages and send requests to its port. Your sessions stay end-to-end encrypted."
+    const val CONSENT_CONFIRM = "Allow"
 
     fun linkHint(port: Int) =
         "It points at port $port on the computer. Open preview shows that page through Mobaide; " +
@@ -100,6 +108,10 @@ object PreviewCopy {
     /** True when [error] is the agent's `secure_channel_required` refusal. */
     fun isSecureChannelRequired(error: Throwable): Boolean =
         codeOf(detailOf(error)) == "secure_channel_required"
+
+    /** True when the agent is in strict mode and asks for the user's consent to previews first. */
+    fun isConsentRequired(error: Throwable): Boolean =
+        codeOf(detailOf(error)) == "unencrypted_consent_required"
 
     private fun detailOf(error: Throwable): Any? = (error as? ApiException)?.let { extractDetail(it.errorBody) }
 

@@ -12,9 +12,12 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from mobaide.agent.settings.keep_awake import KeepAwake
-from mobaide.agent.settings.service import AgentSettingsService, previews_allowed
+from mobaide.agent.settings.service import EVENT_TYPE as SETTINGS_EVENT
+from mobaide.agent.settings.service import AgentSettingsService
+from mobaide.agent.settings.store import PreviewPermission, load_settings, save_setting
 from mobaide.preview.models import PREVIEWS_EVENT
 from mobaide.preview.service import PreviewService
+from mobaide.relay import client as relay_client_module
 from mobaide.relay.client import RelayClient
 from mobaide.secure_channel.noise import KeyPair
 from mobaide.secure_channel.state import load_secure_channel_state
@@ -22,11 +25,12 @@ from mobaide.secure_channel.store import DEVICES_FILE, DeviceList, SecureSetting
 
 from .conftest import TEST_USERNAME
 from .keep_awake_support import FakeBackend
-from tests.test_secure_handlers import DEVICE_ID, _Agent, _relay_client, _Tunnel
+from tests.test_secure_handlers import DEVICE_ID, _Agent, _relay_client, _Tunnel, _until
 
 PREVIEWS = "/api/previews"
 SWITCH = "/api/agent/settings/previews"
 AGENT_PORT = 8765
+CONSENT = {"allowed": True, "accept_unencrypted": True}
 REQUIRED = {
     "code": "secure_channel_required",
     "message": "Change previews from a device that is enrolled with this computer.",
@@ -63,9 +67,13 @@ def _settings(settings_file, previews: PreviewService, publish=None) -> AgentSet
 
 class TestRouting:
     @pytest.fixture
-    async def previews(self, app):
-        service = PreviewService(agent_port=AGENT_PORT, publish=app.state.event_bus.publish)
-        service.set_relay_supported(True)
+    async def previews(self, app, settings_file):
+        service = PreviewService(
+            agent_port=AGENT_PORT,
+            allowed=PreviewPermission(settings_file).allowed,
+            publish=app.state.event_bus.publish,
+        )
+        service.set_relay_supported(True, strict=True)
         yield service
         await service.shutdown()
 
@@ -179,7 +187,7 @@ class TestRouting:
         assert off.status_code == 200
         assert off.json()["previews"] == {"allowed": False}
         assert previews.public_grants() == []
-        assert previews_allowed(settings_file) is False
+        assert load_settings(settings_file) == {"previews_allowed": False}
         refused = await http.post(PREVIEWS, headers=headers, json={"port": dev_port})
         assert (refused.status_code, refused.json()["detail"]["code"]) == (403, "previews_off")
         assert (await http.get(PREVIEWS, headers=headers)).json()["reason"] == "previews_off"
@@ -188,13 +196,17 @@ class TestRouting:
 
         assert on["status"] == 200
         assert on["body"]["previews"] == {"allowed": True}
-        assert previews_allowed(settings_file) is True
+        assert load_settings(settings_file) == {"previews_allowed": True}
         assert (await http.post(PREVIEWS, headers=headers, json={"port": dev_port})).status_code == 201
 
     @pytest.mark.parametrize(
         "body",
-        [{}, {"allowed": "false"}, {"allowed": 0}, {"allowed": None}],
-        ids=["missing", "string", "number", "null"],
+        [
+            {}, {"allowed": "false"}, {"allowed": 0}, {"allowed": None},
+            {"allowed": True, "accept_unencrypted": "true"},
+            {"allowed": True, "accept_unencrypted": 1},
+        ],
+        ids=["missing", "string", "number", "null", "consent a string", "consent a number"],
     )
     async def test_a_non_bool_switch_is_422_on_both_transports(
         self, http, headers, relay, previews, settings_file, body
@@ -212,10 +224,12 @@ async def agent(
     relay_config, mock_session_manager, mock_event_bus, mock_broadcaster,
     mock_app_state, tmp_path, settings_file,
 ):
-    """A compatible-mode agent whose previews read its secure channel state."""
+    """A compatible-mode agent whose previews read its secure channel state
+    and its settings file."""
     state = load_secure_channel_state(tmp_path)
     previews = PreviewService(
         agent_port=AGENT_PORT,
+        allowed=PreviewPermission(settings_file).allowed,
         strict_mode=lambda: state.settings.strict_mode,
         enrolled_devices=lambda: bool(state.devices.all()),
     )
@@ -227,7 +241,7 @@ async def agent(
     )
     tunnel = _Tunnel()
     client._ws = tunnel
-    previews.set_relay_supported(True)
+    previews.set_relay_supported(True, strict=True)
     yield _Agent(client, tunnel, state)
     await client.stop()
     await previews.shutdown()
@@ -280,30 +294,177 @@ class TestWhoMayChange:
         assert opened["status"] == 201
         assert agent.client._previews.public_grants()[0].port == dev_port
 
-    async def test_strict_mode_closes_every_grant_and_refuses_new_ones(self, agent, dev_port):
+    async def test_strict_mode_closes_every_grant_and_refuses_new_ones(
+        self, agent, settings_file, dev_port
+    ):
         phone = await agent.enrolled_device("c1")
+        # Stored for compatible mode; it is no consent for strict mode.
+        assert (await phone.request(
+            request_id="r0", method="PUT", path=SWITCH, body=CONSENT
+        ))["status"] == 200
+        assert load_settings(settings_file) == {"previews_allowed": True}
         assert (await phone.request(
             request_id="r1", method="POST", path=PREVIEWS, body={"port": dev_port}
         ))["status"] == 201
 
-        SecureSettings(agent.state.directory).set_strict_mode(True)
-        agent.client.check_strict_mode()
+        _make_strict(agent)
 
         assert agent.client._previews.public_grants() == []
         refused = await phone.request(request_id="r2", method="POST", path=PREVIEWS, body={"port": dev_port})
         assert (refused["status"], refused["body"]["detail"]["code"]) == (403, "strict_mode")
 
 
+def _make_strict(agent: _Agent, strict: bool = True) -> None:
+    SecureSettings(agent.state.directory).set_strict_mode(strict)
+    agent.client.check_strict_mode()
+
+
+async def _browser(agent: _Agent):
+    browser = agent.device("c2")
+    agent.state.devices.enrol(
+        device_key=browser.key.public_key.hex(), name="Chrome",
+        platform="web", device_id="9b2d7c41-0000-4000-8000-000000000001",
+    )
+    assert await browser.open() == {"ok": True}
+    return browser
+
+
+class TestStrictConsent:
+    """PROTOCOL.md "Dev-server preview": in strict mode only an enrolled phone
+    or a person at the computer allows previews, and only when it says so."""
+
+    async def test_a_phone_gives_and_removes_the_consent_and_each_mode_keeps_its_own_choice(
+        self, agent, settings_file, dev_port
+    ):
+        previews = agent.client._previews
+        phone = await agent.enrolled_device("c1")
+        await phone.request(request_id="r1", method="PUT", path=SWITCH, body={"allowed": False})
+        _make_strict(agent)
+
+        unasked = await phone.request(request_id="r2", method="PUT", path=SWITCH, body={"allowed": True})
+
+        assert (unasked["status"], unasked["body"]["detail"]["code"]) == (
+            409, "unencrypted_consent_required",
+        )
+        assert load_settings(settings_file) == {"previews_allowed": False}
+
+        given = await phone.request(request_id="r3", method="PUT", path=SWITCH, body=CONSENT)
+        opened = await phone.request(request_id="r4", method="POST", path=PREVIEWS, body={"port": dev_port})
+
+        assert (given["status"], given["body"]["previews"]) == (200, {"allowed": True})
+        assert opened["status"] == 201
+        assert load_settings(settings_file) == {
+            "previews_allowed": False, "previews_allowed_strict": True,
+        }
+
+        _make_strict(agent, False)
+        assert previews.reason() == "previews_off"
+        _make_strict(agent)
+        assert previews.reason() is None
+        await phone.request(request_id="r5", method="POST", path=PREVIEWS, body={"port": dev_port})
+
+        removed = await phone.request(request_id="r6", method="PUT", path=SWITCH, body={"allowed": False})
+
+        assert (removed["status"], removed["body"]["previews"]) == (200, {"allowed": False})
+        assert (previews.reason(), previews.public_grants()) == ("strict_mode", [])
+        assert load_settings(settings_file) == {
+            "previews_allowed": False, "previews_allowed_strict": False,
+        }
+
+    async def test_a_browser_opens_and_turns_off_previews_but_never_gives_the_consent(
+        self, agent, settings_file, dev_port
+    ):
+        browser = await _browser(agent)
+        _make_strict(agent)
+
+        refused = await browser.request(request_id="b1", method="PUT", path=SWITCH, body=CONSENT)
+
+        assert (refused["status"], refused["body"]["detail"]["code"]) == (403, "browsers_cannot_weaken")
+        assert not settings_file.exists()
+
+        PreviewPermission(settings_file).store(True, strict=True)
+        opened = await browser.request(request_id="b2", method="POST", path=PREVIEWS, body={"port": dev_port})
+        off = await browser.request(request_id="b3", method="PUT", path=SWITCH, body={"allowed": False})
+
+        assert opened["status"] == 201
+        assert (off["status"], off["body"]["previews"]) == (200, {"allowed": False})
+        assert agent.client._previews.public_grants() == []
+
+    async def test_the_relay_never_gives_the_consent_in_plaintext(self, agent, settings_file):
+        _make_strict(agent)
+        await agent.tunnel.control()
+
+        refused = await _plaintext(agent, "p1", "PUT", SWITCH, CONSENT)
+        # The mode turned strict after the tunnel accepted the request: the
+        # settings service refuses it too, with no device enrolled.
+        late = await agent.client._dispatch_agent_settings("PUT", SWITCH, CONSENT)
+
+        assert (refused["status"], refused["body"]) == (403, {"detail": "secure_channel_required"})
+        assert (late["status"], late["body"]["detail"]["code"]) == (403, "secure_channel_required")
+        assert not settings_file.exists()
+
+    async def test_a_choice_made_at_the_computer_reaches_the_running_agent(
+        self, agent, settings_file, dev_port, monkeypatch
+    ):
+        """``mobaide-agent previews`` writes the file from another process."""
+        monkeypatch.setattr(relay_client_module, "MODE_WATCH_SECONDS", 0.01)
+        announced: list[tuple[str, dict]] = []
+        phone = await agent.enrolled_device("c1")
+        _make_strict(agent)
+        settings = agent.client._app_state.agent_settings
+        monkeypatch.setattr(settings, "_publish", lambda kind, payload: announced.append((kind, payload)))
+        watch = asyncio.create_task(agent.client._watch_mode())
+        try:
+            PreviewPermission(settings_file).store(True, strict=True)
+            await _until(lambda: announced)
+            opened = await phone.request(
+                request_id="r1", method="POST", path=PREVIEWS, body={"port": dev_port}
+            )
+            PreviewPermission(settings_file).store(False, strict=True)
+            await _until(lambda: len(announced) > 1)
+        finally:
+            watch.cancel()
+            await asyncio.gather(watch, return_exceptions=True)
+
+        assert opened["status"] == 201
+        assert agent.client._previews.public_grants() == []
+        assert [(kind, payload["previews"]) for kind, payload in announced] == [
+            (SETTINGS_EVENT, {"allowed": True}), (SETTINGS_EVENT, {"allowed": False}),
+        ]
+
+    @pytest.mark.parametrize("stored", ["true", 1, {}, None], ids=["string", "number", "object", "null"])
+    def test_only_a_stored_true_is_a_consent(self, settings_file, stored):
+        save_setting(settings_file, "previews_allowed_strict", stored)
+
+        permission = PreviewPermission(settings_file)
+
+        assert (permission.allowed(True), permission.allowed(False)) == (False, True)
+
+
 class TestTunnel:
     @pytest.mark.parametrize(
-        ("relay_capabilities", "reason"),
-        [(None, "relay_unsupported"), ({"preview": False}, "relay_unsupported"), ({"preview": True}, None)],
-        ids=["older relay", "relay says no", "relay offers previews"],
+        ("strict", "relay_capabilities", "reason"),
+        [
+            (False, None, "relay_unsupported"),
+            (False, {"preview": False}, "relay_unsupported"),
+            (False, {"preview": True}, None),
+            # The strict agents have the consent.
+            (True, {"preview": True}, "strict_mode"),
+            (True, {"preview": True, "preview_strict": True}, None),
+        ],
+        ids=[
+            "older relay", "relay says no", "relay offers previews",
+            "strict, relay from before the consent", "strict, relay takes the consent",
+        ],
     )
     async def test_the_agent_offers_previews_and_follows_what_the_relay_offers(
-        self, agent, relay_capabilities, reason
+        self, agent, settings_file, strict, relay_capabilities, reason
     ):
-        agent.client._previews.set_relay_supported(relay_capabilities is None)
+        if strict:
+            PreviewPermission(settings_file).store(True, strict=True)
+            _make_strict(agent)
+        # What the relay of the previous tunnel offered does not stay.
+        agent.client._previews.set_relay_supported(reason is not None, strict=reason is not None)
         reply = {"type": "auth_ok"}
         if relay_capabilities is not None:
             reply["capabilities"] = relay_capabilities
@@ -342,7 +503,6 @@ class TestSecureChannelNotLoaded:
         monkeypatch.setattr(agent_app, "secure_channel_dir", lambda _prefix: directory)
         app.state.secure_channel = None
         previews = app.state.previews
-        previews.set_allowed(True)
         previews.set_relay_supported(True)
         mock_app_state.previews = previews
         relay = RelayClient(

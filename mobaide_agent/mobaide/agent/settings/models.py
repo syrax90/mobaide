@@ -17,6 +17,7 @@ AGENT_SETTINGS_CAPABILITIES: dict[str, object] = {
     "keep_awake": True,
     "antigravity_key": True,
     "previews": True,
+    "previews_strict": True,
 }
 
 
@@ -46,8 +47,10 @@ class AntigravityKeyStatus(BaseModel):
 
 
 class PreviewsSettingsStatus(BaseModel):
-    """The "Allow previews" switch. On by default: each grant still needs
-    an explicit user action for its port."""
+    """The "Allow previews" switch, with the value of the current mode. In
+    compatible mode it is on by default: each grant still needs an explicit
+    user action for its port. In strict mode it is off until the user accepts
+    that preview pages are not end-to-end encrypted."""
 
     allowed: bool
 
@@ -86,9 +89,12 @@ class AntigravityKeySaveResponse(AgentSettingsResponse):
 
 class PreviewsSettingsRequest(BaseModel):
     """``PUT /api/agent/settings/previews``: allow dev-server previews on this
-    computer, or turn them off and close every open preview."""
+    computer, or turn them off and close every open preview. In strict mode,
+    ``allowed: true`` needs ``accept_unencrypted: true``: the user accepts that
+    preview pages pass the relay without end-to-end encryption."""
 
     allowed: bool = Field(strict=True)
+    accept_unencrypted: bool = Field(default=False, strict=True)
 
 
 class KeepAwakeSettingsRequest(BaseModel):

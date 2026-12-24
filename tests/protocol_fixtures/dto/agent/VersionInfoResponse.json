@@ -174,7 +174,8 @@
           "agent_settings": {
             "keep_awake": true,
             "antigravity_key": true,
-            "previews": true
+            "previews": true,
+            "previews_strict": true
           }
         },
         "latest_agent_version": "0.3.40"
@@ -259,7 +260,8 @@
           "agent_settings": {
             "keep_awake": true,
             "antigravity_key": true,
-            "previews": true
+            "previews": true,
+            "previews_strict": true
           }
         },
         "latest_agent_version": null
@@ -278,7 +280,8 @@
           "agent_settings": {
             "keep_awake": true,
             "antigravity_key": true,
-            "previews": true
+            "previews": true,
+            "previews_strict": true
           }
         }
       }

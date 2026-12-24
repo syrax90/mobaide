@@ -99,7 +99,8 @@ from .git.session_router import router as session_git_router
 from .hooks.router import router as hooks_router
 from .settings.models import AGENT_SETTINGS_CAPABILITIES
 from .settings.router import router as agent_settings_router
-from .settings.service import SETTINGS_FILE_NAME, AgentSettingsService, previews_allowed
+from .settings.service import AgentSettingsService
+from .settings.store import SETTINGS_FILE_NAME, PreviewPermission
 from .install_paths import (
     default_prefix,
     manifest_url_from_relay_server_url,
@@ -1062,13 +1063,13 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
 
     app.state.previews = PreviewService(
         agent_port=config.port,
-        allowed=previews_allowed(settings_file),
+        allowed=PreviewPermission(settings_file).allowed,
         strict_mode=_strict_mode,
         enrolled_devices=_has_enrolled_devices,
         session_pid=_session_pid,
         publish=app.state.event_bus.publish,
     )
-    # Construction does no I/O; start() applies the stored choice.
+    # start() applies the stored keep-awake choice.
     app.state.agent_settings = AgentSettingsService(
         settings_file,
         publish=app.state.event_bus.publish,

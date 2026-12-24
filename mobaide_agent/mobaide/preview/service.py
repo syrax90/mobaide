@@ -1,8 +1,9 @@
 """Preview grants: the user's explicit permission to preview one loopback port.
 
 Grants live in memory, so an agent restart closes them. A grant exists only
-while previews are on: strict mode, the switch turned off, or a relay without
-previews closes every grant. See PROTOCOL.md, "Dev-server preview".
+while previews are on: strict mode without the user's consent, the switch
+turned off, or a relay without previews closes every grant. See PROTOCOL.md,
+"Dev-server preview".
 """
 from __future__ import annotations
 
@@ -111,7 +112,7 @@ class PreviewService:
         self,
         *,
         agent_port: int,
-        allowed: bool = True,
+        allowed: Callable[[bool], bool] = lambda strict: not strict,
         strict_mode: Callable[[], bool] = lambda: False,
         enrolled_devices: Callable[[], bool] = lambda: False,
         session_pid: Callable[[str], Awaitable[int | None]] | None = None,
@@ -128,6 +129,7 @@ class PreviewService:
         self._clock = clock
         self._wall = wall
         self._relay_supported = False
+        self._relay_supports_strict = False
         self._grants: dict[str, Grant] = {}
         self._listeners: list[Callable[[], None]] = []
         self._create_lock = asyncio.Lock()
@@ -136,22 +138,29 @@ class PreviewService:
         self._announced_reason: PreviewsOffReason | None = self.reason()
 
     @property
+    def strict(self) -> bool:
+        """The mode now. One that cannot be read counts as strict."""
+        try:
+            return bool(self._strict_mode())
+        except Exception:
+            logger.exception("preview.mode_read_failed — treating as strict")
+            return True
+
+    @property
     def allowed(self) -> bool:
-        return self._allowed
+        """The stored choice that applies in the mode of now."""
+        return self._allowed(self.strict)
 
     def reason(self) -> PreviewsOffReason | None:
         """Why previews are off now, or None while they are on."""
-        try:
-            strict = bool(self._strict_mode())
-        except Exception:
-            logger.exception("preview.mode_read_failed — treating as strict")
-            strict = True
-        if strict:
-            return "strict_mode"
-        if not self._allowed:
-            return "previews_off"
+        strict = self.strict
+        if not self._allowed(strict):
+            return "strict_mode" if strict else "previews_off"
         if not self._relay_supported:
             return "relay_unsupported"
+        if strict and not self._relay_supports_strict:
+            # This relay refuses the preview socket of a strict agent.
+            return "strict_mode"
         return None
 
     def require_change_path(self, *, secure: bool) -> None:
@@ -213,18 +222,17 @@ class PreviewService:
         self.settle()
         return self.event_payload()
 
-    def set_relay_supported(self, supported: bool) -> None:
-        """From each ``auth_ok`` of the tunnel: does the relay offer previews."""
+    def set_relay_supported(self, supported: bool, *, strict: bool = False) -> None:
+        """From each ``auth_ok`` of the tunnel: does the relay offer previews,
+        and does it offer them for a strict agent too."""
         self._relay_supported = supported
-        self.settle()
-
-    def set_allowed(self, allowed: bool) -> None:
-        self._allowed = allowed
+        self._relay_supports_strict = strict
         self.settle()
 
     def settle(self) -> PreviewsOffReason | None:
         """Close every grant while previews are off, announce a change, and
-        return ``reason()``. Called on each mode change and before answers."""
+        return ``reason()``. Called on each change of the mode or of the stored
+        choice, and before answers."""
         reason = self.reason()
         closed = reason is not None and bool(self._grants)
         if closed:

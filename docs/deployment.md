@@ -713,6 +713,8 @@ Rejections that only happen during processing (such as an expired click, `EVENT_
 
 A preview shows a dev server that runs on the user's computer (`http://localhost:<port>`) in a browser tab, at `https://<label>.<PREVIEW_DOMAIN>/`. The relay passes each request to the user's agent over the agent's preview socket. The wire is in PROTOCOL.md, "Dev-server preview". Previews are **off** until both settings below are set.
 
+A computer in strict mode opens previews only after its user allowed them there (PROTOCOL.md, "Dev-server preview"). The relay cannot turn this on and does not check it. After an update of the relay from a version without `preview_strict`, such a computer offers previews at its next tunnel connect.
+
 #### Settings
 
 | Variable | Default | Meaning |

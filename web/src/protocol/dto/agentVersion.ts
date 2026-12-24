@@ -312,6 +312,14 @@ export function previewsSettingCapability(info: AgentVersionInfo | undefined): b
 }
 
 /**
+ * `capabilities.agent_settings.previews_strict`: the user can allow previews
+ * in strict mode, from an enrolled phone or at the computer. Explicit `true` only.
+ */
+export function previewsStrictCapability(info: AgentVersionInfo | undefined): boolean {
+  return agentSettingsCapability(info, 'previews_strict');
+}
+
+/**
  * `capabilities.preview`: the agent can open dev-server previews
  * (`/api/previews`). Explicit `true` only; an older agent gets the
  * update text in the preview dialog.

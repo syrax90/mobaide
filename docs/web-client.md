@@ -1376,6 +1376,16 @@ the session's computer. Behaviour and texts are in docs/features.md,
   preview whose session is not in the synced session list shows "Session
   closed". The "Agent settings" button of the switched-off state opens that
   dialog in place.
+- **Strict mode.** The state comes from the agent's `reason`, not from
+  `strictMode` of the agent list. `usePreviewsReason` gives the reason of the
+  last `previews.changed` without a read of the list; the chat links and the
+  "Allow previews" checkbox use it. A browser never sends
+  `accept_unencrypted: true`. While the reason is `strict_mode` and the user has
+  not allowed previews, the checkbox is disabled, and the text names an enrolled
+  phone and `mobaide-agent previews allow`. A `browsers_cannot_weaken` refusal
+  shows the same text. An agent without
+  `capabilities.agent_settings.previews_strict` keeps an enabled checkbox and
+  the text that previews are off in this mode.
 
 ## Desktop keyboard & shortcuts (WEB-06)
 

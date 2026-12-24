@@ -3493,16 +3493,25 @@ export interface components {
         /**
          * PreviewsSettingsRequest
          * @description ``PUT /api/agent/settings/previews``: allow dev-server previews on this
-         *     computer, or turn them off and close every open preview.
+         *     computer, or turn them off and close every open preview. In strict mode,
+         *     ``allowed: true`` needs ``accept_unencrypted: true``: the user accepts that
+         *     preview pages pass the relay without end-to-end encryption.
          */
         PreviewsSettingsRequest: {
+            /**
+             * Accept Unencrypted
+             * @default false
+             */
+            accept_unencrypted: boolean;
             /** Allowed */
             allowed: boolean;
         };
         /**
          * PreviewsSettingsStatus
-         * @description The "Allow previews" switch. On by default: each grant still needs
-         *     an explicit user action for its port.
+         * @description The "Allow previews" switch, with the value of the current mode. In
+         *     compatible mode it is on by default: each grant still needs an explicit
+         *     user action for its port. In strict mode it is off until the user accepts
+         *     that preview pages are not end-to-end encrypted.
          */
         PreviewsSettingsStatus: {
             /** Allowed */

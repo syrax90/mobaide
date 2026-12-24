@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 
 import pytest
 
+from mobaide.agent.settings import store
 from mobaide.agent.settings.keep_awake import KeepAwake, KeepAwakeError
 from mobaide.agent.settings.service import (
     EVENT_TYPE,
     AgentSettingsError,
     AgentSettingsService,
 )
+from mobaide.agent.settings.store import PreviewPermission
+from mobaide.secure_channel.store import locked, secure_channel_dir
 
 from .keep_awake_support import FakeBackend
 
@@ -262,6 +266,48 @@ class TestAgentSettingsService:
 
         assert backend.bridges == bridges
         assert not backend.held
+
+
+def test_a_write_waits_for_the_other_process_and_keeps_what_it_wrote(settings_file):
+    """The agent and ``mobaide-agent previews`` both write the file. A write
+    that did not wait would put back the consent that the other one removed."""
+    permission = PreviewPermission(settings_file)
+    permission.store(True, strict=True)
+    writer = threading.Thread(target=lambda: permission.store(False, strict=False))
+
+    with locked(secure_channel_dir(settings_file.parent)):
+        writer.start()
+        writer.join(0.3)
+        settings_file.write_text(json.dumps({"previews_allowed_strict": False}), encoding="utf-8")
+    writer.join(10)
+
+    assert json.loads(settings_file.read_text(encoding="utf-8")) == {
+        "previews_allowed_strict": False, "previews_allowed": False,
+    }
+
+
+def test_a_file_that_cannot_be_read_gives_no_consent_and_loses_no_key(settings_file, monkeypatch):
+    permission = PreviewPermission(settings_file)
+    permission.store(False, strict=False)
+    assert permission.allowed(strict=False) is False
+    permission.store(True, strict=True)
+
+    def refuse(_read):
+        raise PermissionError("in use")
+
+    with monkeypatch.context() as unreadable:
+        unreadable.setattr(store, "retry_while_in_use", refuse)
+
+        assert permission.allowed(strict=True) is False
+        # Compatible mode keeps the last known choice, which was "off".
+        assert permission.allowed(strict=False) is False
+        with pytest.raises(PermissionError):
+            permission.store(True, strict=False)
+
+    assert permission.allowed(strict=True) is True
+    assert json.loads(settings_file.read_text(encoding="utf-8")) == {
+        "previews_allowed": False, "previews_allowed_strict": True,
+    }
 
 
 async def _until(predicate) -> None:

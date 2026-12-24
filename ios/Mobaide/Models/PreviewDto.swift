@@ -53,8 +53,11 @@ struct PreviewsSettings: Codable, Equatable, Sendable {
 }
 
 /// `PUT /api/agent/settings/previews`; answers the full `AgentSettingsResponse`.
+/// In strict mode the agent refuses to allow previews without
+/// `accept_unencrypted`: the user has seen that they are not end-to-end encrypted.
 struct PreviewsSettingsRequest: Codable, Equatable, Sendable {
     let allowed: Bool
+    var accept_unencrypted: Bool?
 }
 
 /// The relay's `POST /api/preview/agents/{agent}/grants/{grant}/launch`; nil `path` opens `/`.

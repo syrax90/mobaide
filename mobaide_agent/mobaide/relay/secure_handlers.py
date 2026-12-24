@@ -30,7 +30,7 @@ from mobaide.secure_channel.connections import (
     SecureConnection,
     parse_json_object,
 )
-from mobaide.secure_channel.orders import is_secure_api_path, run_order
+from mobaide.secure_channel.orders import caller_is_browser, is_secure_api_path, run_order
 from mobaide.secure_channel.store import DeviceRecord
 
 if TYPE_CHECKING:
@@ -601,6 +601,7 @@ class _RequestsHandler:
             "method": method,
             "path": path,
             "_reply": reply,
+            "_is_browser": lambda: secure is None or caller_is_browser(secure, conn),
         }
         if query:
             ctrl["query"] = {str(k): str(v) for k, v in query.items()}

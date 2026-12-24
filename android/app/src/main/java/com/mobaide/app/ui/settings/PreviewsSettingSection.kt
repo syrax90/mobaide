@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -20,11 +22,13 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.mobaide.app.ui.common.pixel.PixelAlertDialog
 import com.mobaide.app.ui.common.pixel.PixelButton
 import com.mobaide.app.ui.common.pixel.PixelButtonStyle
 import com.mobaide.app.ui.common.pixel.PixelCheckboxRow
 import com.mobaide.app.ui.common.pixel.PixelSettingsLabel
 import com.mobaide.app.ui.common.pixel.PixelSettingsSection
+import com.mobaide.app.ui.common.pixel.PixelTextButton
 import com.mobaide.app.ui.preview.PreviewCopy
 import com.mobaide.app.ui.sessions.relativeTime
 import com.mobaide.app.ui.theme.MobaideTheme
@@ -35,6 +39,8 @@ const val PREVIEWS_SETTING_CHECKBOX_TAG = "previews_setting_checkbox"
 const val PREVIEWS_SETTING_ERROR_TAG = "previews_setting_error"
 const val OPEN_PREVIEWS_STATUS_TAG = "open_previews_status"
 const val OPEN_PREVIEWS_ERROR_TAG = "open_previews_error"
+const val PREVIEWS_CONSENT_CONFIRM_TAG = "previews_consent_confirm"
+const val PREVIEWS_CONSENT_CANCEL_TAG = "previews_consent_cancel"
 
 fun openPreviewStopTag(id: String) = "open_preview_stop_$id"
 
@@ -51,6 +57,8 @@ private const val CLOCK_MS = 60_000L
 fun PreviewsSettingSection(
     state: PreviewsSettingUiState,
     onAllowedChange: (Boolean) -> Unit,
+    onConfirmConsent: () -> Unit,
+    onDismissConsent: () -> Unit,
     onStop: (OpenPreviewRow) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -82,6 +90,45 @@ fun PreviewsSettingSection(
             is OpenPreviewsContent.Open -> OpenPreviews(open.rows, state.stoppingId, state.stopError, onStop)
         }
     }
+    if (state.asking) PreviewsConsentDialog(onConfirm = onConfirmConsent, onDismiss = onDismissConsent)
+}
+
+/** Strict mode: previews are the one exception to end-to-end encryption, so the user accepts it first. */
+@Composable
+private fun PreviewsConsentDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    PixelAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(PreviewCopy.CONSENT_TITLE) },
+        text = {
+            Text(text = PreviewCopy.CONSENT, modifier = Modifier.verticalScroll(rememberScrollState()))
+        },
+        confirmButton = {
+            PixelButton(
+                text = PreviewCopy.CONSENT_CONFIRM,
+                onClick = onConfirm,
+                style = PixelButtonStyle.Danger,
+                modifier = Modifier.testTag(PREVIEWS_CONSENT_CONFIRM_TAG),
+            )
+        },
+        dismissButton = {
+            PixelTextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag(PREVIEWS_CONSENT_CANCEL_TAG),
+            ) { Text(PreviewCopy.CANCEL) }
+        },
+    )
+}
+
+@Preview(name = "Preview consent light", showBackground = true)
+@Composable
+private fun PreviewsConsentDialogPreviewLight() {
+    MobaideTheme(darkTheme = false) { PreviewsConsentDialog({}, {}) }
+}
+
+@Preview(name = "Preview consent dark", showBackground = true)
+@Composable
+private fun PreviewsConsentDialogPreviewDark() {
+    MobaideTheme(darkTheme = true) { PreviewsConsentDialog({}, {}) }
 }
 
 @Composable
@@ -184,17 +231,13 @@ private val previewState = PreviewsSettingUiState(
 @Preview(name = "Previews setting light", showBackground = true, backgroundColor = 0xFFF4F4F4)
 @Composable
 private fun PreviewsSettingSectionPreviewLight() {
-    MobaideTheme(darkTheme = false) { PreviewsSettingSection(previewState, onAllowedChange = {}, onStop = {}) }
+    MobaideTheme(darkTheme = false) { PreviewsSettingSection(previewState, {}, {}, {}, {}) }
 }
 
 @Preview(name = "Previews setting dark", showBackground = true, backgroundColor = 0xFF121212)
 @Composable
 private fun PreviewsSettingSectionPreviewDark() {
     MobaideTheme(darkTheme = true) {
-        PreviewsSettingSection(
-            previewState.copy(stopError = PreviewCopy.stopFailed(5173)),
-            onAllowedChange = {},
-            onStop = {},
-        )
+        PreviewsSettingSection(previewState.copy(stopError = PreviewCopy.stopFailed(5173)), {}, {}, {}, {})
     }
 }

@@ -186,6 +186,13 @@ extension VersionInfoResponse {
         return false
     }
 
+    /// `capabilities.agent_settings.previews_strict`: the user can allow
+    /// previews in strict mode. Explicit JSON `true` only.
+    var previewsStrictCapability: Bool {
+        if case .bool(true)? = capabilities["agent_settings"]?["previews_strict"] { return true }
+        return false
+    }
+
     /// `capabilities.preview`: on an agent, `/api/previews` exists; on the
     /// relay, the launch route and the preview hosts are on. Explicit JSON
     /// `true` only.

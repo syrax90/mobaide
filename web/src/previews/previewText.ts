@@ -1,6 +1,7 @@
 /**
  * The texts of dev-server previews. Android `PreviewCopy` and iOS
- * `PreviewCopy` hold the same text.
+ * `PreviewCopy` hold the same text, except `strictOptIn`: a phone can allow
+ * previews in strict mode, and a browser cannot.
  */
 import { previewErrorCode } from '../api/previewRepository';
 import { isApiError } from '../api/errors';
@@ -19,6 +20,8 @@ export const PREVIEW_TEXT = {
   note: 'Preview pages pass the Mobaide relay without end-to-end encryption. Only your account can open them.',
   outdated: 'Update Mobaide on the computer to use previews.',
   strict: 'Previews are off while “Encrypted devices only” is on for this computer.',
+  strictOptIn:
+    'Previews are off: this computer accepts only encrypted connections, and preview pages are not end-to-end encrypted. A browser cannot allow them. Use the agent settings in the Mobaide app on an enrolled phone, or run “mobaide-agent previews allow” on the computer.',
   off: 'Previews are turned off for this computer.',
   offAction: 'Agent settings',
   secureFirstTitle: 'Secure this device first',
@@ -62,6 +65,11 @@ export function isSecureFirst(error: unknown): boolean {
 /** A Stop that failed; null when the preview was closed already, which is what the user asked for. */
 export function previewStopErrorText(error: unknown, port: number): string | null {
   return previewErrorCode(error) === 'grant_not_found' ? null : PREVIEW_TEXT.stopFailed(port);
+}
+
+/** The agent is in strict mode, and only a phone or a person at the computer can allow previews there. */
+export function isBrowserRefused(error: unknown): boolean {
+  return previewErrorCode(error) === 'browsers_cannot_weaken';
 }
 
 /** One short text for each refusal of the agent and the relay; the server's own message otherwise. */

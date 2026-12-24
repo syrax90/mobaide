@@ -9,6 +9,7 @@ import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AgentSettingsRepository
 import com.mobaide.app.data.repository.PreviewRepository
+import com.mobaide.app.data.repository.PreviewsSettingSupport
 import com.mobaide.app.data.repository.SessionRepository
 import com.mobaide.app.ui.preview.PreviewCopy
 import com.mobaide.app.ui.sessions.sessionDialogLabel
@@ -50,8 +51,12 @@ data class PreviewsSettingUiState(
     /** The agent has the switch (`capabilities.agent_settings.previews`) and has sent its value. */
     val visible: Boolean = false,
     val allowed: Boolean = false,
+    /** The switch also works in strict mode, where it has its own value. */
+    val strictOptIn: Boolean = false,
     /** The value being saved: the box shows it until the agent answers. */
     val saving: Boolean? = null,
+    /** The agent is in strict mode: nothing is saved until the user accepts that previews are not encrypted. */
+    val asking: Boolean = false,
     val saveError: PreviewsSaveError = PreviewsSaveError.None,
     val open: OpenPreviewsContent = OpenPreviewsContent.Hidden,
     /** The preview that is closing; every Stop waits for it. */
@@ -66,6 +71,12 @@ private data class StopState(
     val errorId: String? = null,
     val error: String? = null,
     val listFailed: Boolean = false,
+)
+
+private data class Save(
+    val value: Boolean? = null,
+    val asking: Boolean = false,
+    val error: PreviewsSaveError = PreviewsSaveError.None,
 )
 
 /**
@@ -83,9 +94,8 @@ class PreviewsSettingViewModel @Inject constructor(
     tokenStore: TokenStore,
 ) : ViewModel() {
     private val agentKey: String? = tokenStore.getAgentId()
-    private val supported = MutableStateFlow(false)
-    private val saving = MutableStateFlow<Boolean?>(null)
-    private val saveError = MutableStateFlow(PreviewsSaveError.None)
+    private val support = MutableStateFlow(PreviewsSettingSupport(offered = false, strictOptIn = false))
+    private val save = MutableStateFlow(Save())
     private val stop = MutableStateFlow(StopState())
     private var probe: Job? = null
 
@@ -94,19 +104,20 @@ class PreviewsSettingViewModel @Inject constructor(
     }
 
     private val switch: Flow<PreviewsSettingUiState> = combine(
-        supported,
+        support,
         repository.settings,
         agentName,
-        saving,
-        saveError,
-    ) { isSupported, settings, name, pending, error ->
+        save,
+    ) { support, settings, name, pending ->
         val previews = settings?.previews
         PreviewsSettingUiState(
             agentName = name,
-            visible = isSupported && previews != null,
+            visible = support.offered && previews != null,
             allowed = previews?.allowed == true,
-            saving = pending,
-            saveError = error,
+            strictOptIn = support.strictOptIn,
+            saving = pending.value,
+            asking = pending.asking,
+            saveError = pending.error,
         )
     }
 
@@ -123,7 +134,12 @@ class PreviewsSettingViewModel @Inject constructor(
         stop,
     ) { state, previews, sessionList, stopState ->
         state.copy(
-            open = contentOf(previews, sessionList, stopState.listFailed),
+            open = contentOf(
+                previews,
+                sessionList,
+                stopState.listFailed,
+                strictSwitchOff = state.strictOptIn && !state.allowed,
+            ),
             stoppingId = stopState.stoppingId,
             stopError = stopState.error.takeIf { previews?.grants.orEmpty().any { it.id == stopState.errorId } },
         )
@@ -134,22 +150,23 @@ class PreviewsSettingViewModel @Inject constructor(
     }
 
     /**
-     * Asks the agent again until it says it has the switch, then reads the open
-     * previews; the screen calls it each time it comes on screen.
+     * Asks the agent again until it offers everything (an agent update can add
+     * what is missing), then reads the open previews; the screen calls it each
+     * time it comes on screen. A failed probe keeps what is known.
      */
     fun refresh() {
         if (agentKey == null || probe?.isActive == true) return
         probe = viewModelScope.launch {
-            if (!supported.value) {
-                supported.value = try {
-                    repository.previewsSettingSupported()
+            if (!support.value.strictOptIn) {
+                try {
+                    support.value = repository.previewsSettingSupport()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    false
+                    // Asked again the next time.
                 }
             }
-            if (supported.value) loadOpenPreviews()
+            if (support.value.offered) loadOpenPreviews()
         }
     }
 
@@ -177,7 +194,7 @@ class PreviewsSettingViewModel @Inject constructor(
 
     /** This device is encrypted now: a text that asks the user to secure the computer is over. */
     fun onEncrypted() {
-        saveError.update { if (it == PreviewsSaveError.SecureChannelRequired) PreviewsSaveError.None else it }
+        save.update { if (it.error == PreviewsSaveError.SecureChannelRequired) it.copy(error = PreviewsSaveError.None) else it }
         stop.update { if (it.error == PreviewCopy.SECURE_FIRST_SETTING) it.copy(errorId = null, error = null) else it }
     }
 
@@ -197,11 +214,13 @@ class PreviewsSettingViewModel @Inject constructor(
         previews: PreviewsChangedPayload?,
         sessions: List<SessionResponse>?,
         listFailed: Boolean,
+        strictSwitchOff: Boolean,
     ): OpenPreviewsContent = when {
         previews == null -> if (listFailed) OpenPreviewsContent.Unreachable else OpenPreviewsContent.Hidden
         !previews.enabled -> when (previews.reason) {
             PreviewsResponse.REASON_PREVIEWS_OFF -> OpenPreviewsContent.Hidden
-            PreviewsResponse.REASON_STRICT_MODE -> OpenPreviewsContent.Strict
+            PreviewsResponse.REASON_STRICT_MODE ->
+                if (strictSwitchOff) OpenPreviewsContent.Hidden else OpenPreviewsContent.Strict
             else -> OpenPreviewsContent.RelayUnsupported
         }
         else -> OpenPreviewsContent.Open(
@@ -222,22 +241,32 @@ class PreviewsSettingViewModel @Inject constructor(
     }
 
     fun setAllowed(allowed: Boolean) {
-        if (saving.value != null) return
-        saving.value = allowed
-        saveError.value = PreviewsSaveError.None
+        if (save.value.value != null) return
+        send(allowed, acceptUnencrypted = false)
+    }
+
+    fun confirmConsent() {
+        if (save.value.asking) send(allowed = true, acceptUnencrypted = true)
+    }
+
+    fun dismissConsent() {
+        if (save.value.asking) save.value = Save()
+    }
+
+    private fun send(allowed: Boolean, acceptUnencrypted: Boolean) {
+        save.value = Save(value = allowed)
         viewModelScope.launch {
-            try {
-                repository.setPreviewsAllowed(allowed)
+            save.value = try {
+                repository.setPreviewsAllowed(allowed, acceptUnencrypted)
+                Save()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                saveError.value = if (PreviewCopy.isSecureChannelRequired(e)) {
-                    PreviewsSaveError.SecureChannelRequired
-                } else {
-                    PreviewsSaveError.Failed
+                when {
+                    !acceptUnencrypted && PreviewCopy.isConsentRequired(e) -> Save(value = allowed, asking = true)
+                    PreviewCopy.isSecureChannelRequired(e) -> Save(error = PreviewsSaveError.SecureChannelRequired)
+                    else -> Save(error = PreviewsSaveError.Failed)
                 }
-            } finally {
-                saving.value = null
             }
         }
     }

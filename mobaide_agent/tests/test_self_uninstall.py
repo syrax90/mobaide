@@ -31,7 +31,7 @@ from mobaide.agent.self_uninstall import (
     remove_voice_files,
     uninstall,
 )
-from mobaide.agent.settings.service import SETTINGS_FILE_NAME
+from mobaide.agent.settings.store import SETTINGS_FILE_NAME
 from mobaide.core.antigravity_auth import KEY_FILE_NAME, KEY_SETTINGS_FILE_NAME
 from mobaide.core.terminal_size import TERMINAL_SIZE_FILE_NAME
 from mobaide.launcher import __main__ as launcher

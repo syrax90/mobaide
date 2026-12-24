@@ -1,10 +1,12 @@
 """The commands at the computer for the secure channel.
 
 ``mobaide-agent devices`` lists, adds and removes the devices that may talk to
-this agent, ``mobaide-agent key`` shows or replaces the agent key, and
-``mobaide-agent mode`` shows or changes strict mode. A person at the computer
-is the root of trust: these commands change the files that the running agent
-reads, and no message from the relay can do the same.
+this agent, ``mobaide-agent key`` shows or replaces the agent key,
+``mobaide-agent mode`` shows or changes strict mode, and ``mobaide-agent
+previews`` shows or changes whether previews are allowed, which in strict mode
+is an exception to end-to-end encryption. A person at the computer is the root
+of trust: these commands change the files that the running agent reads, and no
+message from the relay can do the same.
 """
 from __future__ import annotations
 
@@ -12,6 +14,7 @@ import argparse
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .store import (
     ADDED_BY_APPROVAL,
@@ -27,6 +30,9 @@ from .store import (
     replace_agent_key,
     secure_channel_dir,
 )
+
+if TYPE_CHECKING:
+    from mobaide.agent.settings.store import PreviewPermission
 
 _PREFIX_HELP = "Override install prefix (default: install_paths.default_prefix())."
 
@@ -119,6 +125,23 @@ def add_parsers(sub) -> None:
         ),
     )
 
+    previews = sub.add_parser(
+        "previews",
+        help=(
+            "Show whether your devices may open previews of dev servers that "
+            "run on this computer; allow or refuse them."
+        ),
+    )
+    previews.add_argument(
+        "choice", nargs="?", choices=("allow", "refuse"),
+        help="Leave out to show the current setting.",
+    )
+    previews.add_argument("--prefix", help=_PREFIX_HELP)
+    previews.add_argument(
+        "--yes", action="store_true",
+        help="Do not ask for confirmation when this computer is in strict mode.",
+    )
+
     key = sub.add_parser(
         "key",
         help="Show the fingerprint of this computer's secure channel key, or replace the key.",
@@ -143,14 +166,19 @@ def add_parsers(sub) -> None:
     )
 
 
-def directory_for(args: argparse.Namespace) -> Path:
-    """The secure channel folder that the running agent uses."""
+def _state_dir(args: argparse.Namespace) -> Path:
+    """The state folder that the running agent uses."""
     prefix = getattr(args, "prefix", None)
     if prefix:
-        return secure_channel_dir(Path(prefix))
+        return Path(prefix)
     from mobaide.agent.install_paths import state_prefix
 
-    return secure_channel_dir(state_prefix())
+    return state_prefix()
+
+
+def directory_for(args: argparse.Namespace) -> Path:
+    """The secure channel folder that the running agent uses."""
+    return secure_channel_dir(_state_dir(args))
 
 
 def run(args: argparse.Namespace, *, restart_service=None) -> int:
@@ -166,6 +194,8 @@ def run(args: argparse.Namespace, *, restart_service=None) -> int:
             return _devices_list(args)
         if args.command == "mode":
             return _mode(args)
+        if args.command == "previews":
+            return _previews(args)
         action = getattr(args, "key_command", None) or "show"
         if action == "replace":
             return _key_replace(args, restart_service)
@@ -173,6 +203,9 @@ def run(args: argparse.Namespace, *, restart_service=None) -> int:
     except SecureStoreError as exc:
         sys.stderr.write(f"mobaide-agent {args.command}: {exc}\n")
         return EXIT_STORE
+    except KeyboardInterrupt:
+        _out("")
+        return EXIT_USAGE
 
 
 def _out(text: str = "") -> None:
@@ -284,6 +317,11 @@ def _mode(args: argparse.Namespace) -> int:
                 "Mobaide server sends, so strict mode does not protect a browser "
                 "connection. Run 'mobaide-agent devices browsers refuse' to refuse them."
             )
+        if _preview_permission(args).allowed(strict=True):
+            _out(
+                f"Previews are allowed. {_PREVIEW_EXPOSURE} "
+                "Run 'mobaide-agent previews refuse' to turn them off."
+            )
     else:
         _out(
             "[mobaide-agent] Compatible mode: this computer also accepts "
@@ -291,6 +329,63 @@ def _mode(args: argparse.Namespace) -> int:
             "them and can send this computer its own requests."
         )
         _out("Run 'mobaide-agent mode strict' to accept only encrypted connections.")
+    if args.choice is not None:
+        _out("[mobaide-agent] The running agent applies the change within a few seconds.")
+    return EXIT_OK
+
+
+_PREVIEW_EXPOSURE = (
+    "Preview pages are not end-to-end encrypted. While a preview is open, the "
+    "Mobaide server can read its pages and send requests to its port. Your "
+    "sessions stay end-to-end encrypted."
+)
+
+
+def _preview_permission(args: argparse.Namespace) -> PreviewPermission:
+    from mobaide.agent.settings.store import SETTINGS_FILE_NAME, PreviewPermission
+
+    return PreviewPermission(_state_dir(args) / SETTINGS_FILE_NAME)
+
+
+def _previews(args: argparse.Namespace) -> int:
+    permission = _preview_permission(args)
+    strict = SecureSettings(directory_for(args)).strict_mode
+    if args.choice is not None:
+        allow = args.choice == "allow"
+        if (
+            allow
+            and strict
+            and not permission.allowed(strict)
+            and not _confirm(
+                f"This computer is in strict mode. {_PREVIEW_EXPOSURE} Allow previews?",
+                args.yes,
+            )
+        ):
+            return EXIT_USAGE
+        try:
+            permission.store(allow, strict=strict)
+        except PermissionError:
+            raise
+        except OSError as exc:
+            sys.stderr.write(
+                f"mobaide-agent previews: cannot write the setting: {exc.strerror or exc}\n"
+            )
+            return EXIT_STORE
+    if not permission.allowed(strict):
+        _out(
+            "[mobaide-agent] Previews are off: this computer is in strict mode, and "
+            "preview pages are not end-to-end encrypted."
+            if strict
+            else "[mobaide-agent] Previews are off."
+        )
+        _out("Run 'mobaide-agent previews allow' to allow them.")
+    else:
+        _out(
+            "[mobaide-agent] Previews are allowed: your devices can open a dev "
+            "server that runs on this computer, one port at a time."
+        )
+        _out(_PREVIEW_EXPOSURE if strict else "Preview pages are not end-to-end encrypted.")
+        _out("Run 'mobaide-agent previews refuse' to turn them off and close every open preview.")
     if args.choice is not None:
         _out("[mobaide-agent] The running agent applies the change within a few seconds.")
     return EXIT_OK
@@ -454,22 +549,16 @@ def _devices_add(args: argparse.Namespace) -> int:
 
     _out("[mobaide-agent] Waiting for the device...")
     devices = DeviceList(directory)
-    try:
-        while time.time() < expires_at:
-            added = [
-                r for r in devices.all() if known.get(r.device_key) != r.added_at
-            ]
-            if added:
-                for record in added:
-                    _out(
-                        f"[mobaide-agent] Enrolled {record.name} ({record.platform}). "
-                        "Its connection to this computer is now encrypted end to end."
-                    )
-                return EXIT_OK
-            time.sleep(_POLL_SECONDS)
-    except KeyboardInterrupt:
-        _out("")
-        return EXIT_USAGE
+    while time.time() < expires_at:
+        added = [r for r in devices.all() if known.get(r.device_key) != r.added_at]
+        if added:
+            for record in added:
+                _out(
+                    f"[mobaide-agent] Enrolled {record.name} ({record.platform}). "
+                    "Its connection to this computer is now encrypted end to end."
+                )
+            return EXIT_OK
+        time.sleep(_POLL_SECONDS)
     sys.stderr.write(
         "mobaide-agent devices add: no device used the code before it expired. "
         "Run the command again.\n"

@@ -768,7 +768,10 @@ same rules.
   previews" switch and the open previews of the computer with **Stop**.
   `KeepAwakeModel.load()` probes `capabilities.agent_settings.previews` with
   the other agent-settings capabilities. A preview whose session is not in the
-  synced session list shows "Session closed".
+  synced session list shows "Session closed". On a computer in strict mode the
+  agent answers `409 unencrypted_consent_required`; the switch then stays on
+  while an alert asks, and the request goes again with `accept_unencrypted`
+  only after **Allow**. **Cancel** puts the switch back, and nothing is stored.
 
 ## Layout
 

@@ -36,6 +36,8 @@ final class PreviewsSettingModel {
 
     /// The value being saved: the switch shows it until the agent answers.
     private(set) var saving: Bool?
+    /// The agent is in strict mode: nothing is saved until the user accepts that previews are not encrypted.
+    private(set) var asking = false
     private(set) var saveError: SaveError?
     /// The preview that is closing; every Stop waits for it.
     private(set) var stoppingId: String?
@@ -80,7 +82,9 @@ final class PreviewsSettingModel {
         guard previews.enabled else {
             switch previews.reason {
             case PreviewsResponse.reasonPreviewsOff: return .hidden
-            case PreviewsResponse.reasonStrictMode: return .strict
+            case PreviewsResponse.reasonStrictMode:
+                // A switch that also works in strict mode says it itself.
+                return repository.previewsStrictOffered && !allowed ? .hidden : .strict
             default: return .relayUnsupported
             }
         }
@@ -103,12 +107,32 @@ final class PreviewsSettingModel {
 
     func setAllowed(_ on: Bool) {
         guard saving == nil else { return }
+        send(on, acceptUnencrypted: false)
+    }
+
+    func confirmConsent() {
+        guard asking else { return }
+        asking = false
+        send(true, acceptUnencrypted: true)
+    }
+
+    func dismissConsent() {
+        guard asking else { return }
+        asking = false
+        saving = nil
+    }
+
+    private func send(_ on: Bool, acceptUnencrypted: Bool) {
         saving = on
         saveError = nil
         Task {
             do {
-                try await repository.setPreviewsAllowed(on)
+                try await repository.setPreviewsAllowed(on, acceptUnencrypted: acceptUnencrypted)
             } catch {
+                if !acceptUnencrypted, PreviewCopy.isConsentRequired(error) {
+                    asking = true
+                    return
+                }
                 saveError = PreviewCopy.isSecureFirst(error) ? .secureChannelRequired : .failed
             }
             saving = nil
@@ -216,6 +240,12 @@ struct PreviewsSettingSection: View {
         .onChange(of: saveErrorText) { _, text in
             if let text { AccessibilityNotification.Announcement(text).post() }
         }
+        .alert(PreviewCopy.consentTitle, isPresented: consentPresented) {
+            Button(PreviewCopy.consentConfirm, role: .destructive) { model.confirmConsent() }
+            Button("Cancel", role: .cancel) { model.dismissConsent() }
+        } message: {
+            Text(PreviewCopy.consent)
+        }
     }
 
     @ViewBuilder
@@ -300,6 +330,11 @@ struct PreviewsSettingSection: View {
         case .secureChannelRequired: PreviewCopy.secureFirstSetting
         case nil: nil
         }
+    }
+
+    // SwiftUI writes this false before a button's action runs: the actions change the model.
+    private var consentPresented: Binding<Bool> {
+        Binding(get: { model.asking }, set: { _ in })
     }
 
     private var binding: Binding<Bool> {

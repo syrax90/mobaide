@@ -1,4 +1,5 @@
-"""The secure channel commands at the computer (``mobaide-agent devices``, ``key``)."""
+"""The secure channel commands at the computer (``mobaide-agent devices``,
+``key``, ``mode``, ``previews``)."""
 from __future__ import annotations
 
 import base64
@@ -14,6 +15,7 @@ import pytest
 
 from mobaide.__main__ import _build_parser, main
 from mobaide.agent.pairing_qr import ENROLMENT_QR_TTL_SECONDS, parse_qr_payload_v2
+from mobaide.agent.settings.store import SETTINGS_FILE_NAME, load_settings
 from mobaide.secure_channel import cli, store
 from mobaide.secure_channel.cli import directory_for, run
 from mobaide.secure_channel.noise import KeyPair
@@ -385,3 +387,56 @@ class TestMode:
         assert _run(tmp_path, "mode", "strict") == 0
 
         assert (_strict(tmp_path), _refuses_browsers(tmp_path), questions) == (True, True, [])
+
+
+class TestPreviews:
+    @pytest.mark.parametrize(
+        ("flags", "terminal", "answer", "code", "allowed"),
+        [
+            ([], True, "y", 0, True),
+            ([], True, "", 2, False),
+            ([], False, "y", 2, False),
+            (["--yes"], False, "", 0, True),
+            ([], True, KeyboardInterrupt, 2, False),
+        ],
+        ids=["yes", "enter", "not a terminal", "--yes", "Ctrl+C"],
+    )
+    def test_allowing_previews_in_strict_mode_shows_the_exposure_and_needs_a_yes(
+        self, tmp_path, monkeypatch, flags, terminal, answer, code, allowed
+    ):
+        SecureSettings(secure_channel_dir(tmp_path)).set_strict_mode(True)
+        questions: list[str] = []
+
+        def ask(question: str) -> str:
+            questions.append(question)
+            if answer is KeyboardInterrupt:
+                raise answer
+            return answer
+
+        monkeypatch.setattr("sys.stdin.isatty", lambda: terminal)
+        monkeypatch.setattr("builtins.input", ask)
+
+        assert _run(tmp_path, "previews", "allow", *flags) == code
+
+        # The choice of compatible mode does not change.
+        stored = {"previews_allowed_strict": True} if allowed else {}
+        assert load_settings(tmp_path / SETTINGS_FILE_NAME) == stored
+        assert len(questions) == (1 if terminal else 0)
+        assert all("not end-to-end encrypted" in question for question in questions)
+
+    def test_the_command_changes_the_mode_of_now_and_shows_the_state(self, tmp_path, capsys):
+        def shown(*argv: str) -> str:
+            assert _run(tmp_path, "previews", *argv) == 0
+            return capsys.readouterr().out
+
+        assert "Previews are allowed" in shown()
+        assert "Previews are off" in shown("refuse")
+
+        SecureSettings(secure_channel_dir(tmp_path)).set_strict_mode(True)
+        assert "Previews are off" in shown()
+        assert "Previews are allowed" in shown("allow", "--yes")
+        assert "Previews are off" in shown("refuse")
+
+        assert load_settings(tmp_path / SETTINGS_FILE_NAME) == {
+            "previews_allowed": False, "previews_allowed_strict": False,
+        }

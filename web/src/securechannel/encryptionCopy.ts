@@ -133,6 +133,8 @@ export const DEVICE_LIST_COPY = {
   /** PROTOCOL.md "Secure channel strict mode". */
   strictMode: 'Encrypted devices only',
   strictModeHint: 'This computer refuses every connection that is not encrypted end to end.',
+  strictModeHintWithPreviews:
+    'This computer refuses every connection that is not encrypted end to end, except the previews that you allowed.',
   /** A browser can turn strict mode on, but not off. */
   strictModeOffWeb:
     'To turn it off, use a phone that this computer accepts, or run mobaide-agent mode compatible on the computer.',
