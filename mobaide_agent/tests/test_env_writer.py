@@ -203,6 +203,25 @@ class TestAtomicWrite:
         assert leftovers == []
 
 
+def test_atomic_write_gives_up_at_once_in_a_folder_it_cannot_write_to(tmp_path, monkeypatch):
+    """On Windows ``tempfile.mkstemp`` retried this refusal without end, so
+    ``mobaide-agent previews allow`` from a normal terminal hung with the
+    secure channel lock held."""
+    attempts = []
+
+    def refuse(file, *_args, **_kwargs):
+        attempts.append(file)
+        if len(attempts) > 3:
+            pytest.fail("the write was tried again")
+        raise PermissionError(13, "Permission denied", str(file))
+
+    monkeypatch.setattr(os, "open", refuse)
+    with pytest.raises(PermissionError):
+        atomic_write(tmp_path / "agent_settings.json", "{}")
+
+    assert len(attempts) == 1
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission semantics only")
 class TestRestrictPermsPosix:
     def test_chmods_to_0o600(self, tmp_path):
