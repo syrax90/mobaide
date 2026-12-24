@@ -8,6 +8,9 @@ Cross-platform (Windows / macOS / Linux). Reuses the automated harness recipe
   email sink, verification off) so a phone on the same LAN can reach it;
 * mobaide agent in REAL mode (real PTY; claude/codex/antigravity/opencode/copilot/cursor/junie/pi sessions work) with
   all state isolated under a throwaway MOBAIDE_AGENT_PREFIX;
+* the agent in STRICT mode: it accepts only end-to-end encrypted connections
+  from enrolled devices (`devices add` enrols one; `up --compatible` also
+  accepts connections that are not encrypted);
 * a persisted account + agent (state.json) so the phone stays logged in across
   restarts;
 * client side: syncs ONLY gitignored files -- Android's local.properties
@@ -1223,6 +1226,28 @@ def wait_for_pending_pairing(prefix: Path, child: "ChildProcess", timeout: float
         f"(no {pending}); see the log lines above")
 
 
+def wants_strict_mode(args: argparse.Namespace) -> bool:
+    """Whether this run's agents accept only encrypted connections.
+
+    An app that reads only version 1 pairing codes has no secure channel, so
+    ``--pairing-qr-v1`` implies compatible mode.
+    """
+    return not (args.compatible or args.pairing_qr_v1)
+
+
+def set_agent_mode(prefix: Path, *, strict: bool, allow_previews: bool) -> None:
+    """Store the mode in ``prefix`` before its agent boots, so the agent never
+    accepts a plaintext connection first. The browser setting stays as it is."""
+    from mobaide.agent.settings.store import SETTINGS_FILE_NAME, PreviewPermission
+    from mobaide.secure_channel.store import SecureSettings, secure_channel_dir
+
+    settings = SecureSettings(secure_channel_dir(prefix))
+    if settings.strict_mode != strict:
+        settings.set_strict_mode(strict)
+    if strict and allow_previews:
+        PreviewPermission(prefix / SETTINGS_FILE_NAME).store(True, strict=True)
+
+
 @contextlib.contextmanager
 def agent_identity_file(state: dict, agent_dir: Path):
     """The env file that `mobaide-agent devices add` reads the agent's identity
@@ -1258,10 +1283,21 @@ def cmd_devices(args: argparse.Namespace) -> int:
     `devices add` shows an enrolment code: an app that is signed in to the
     stack's account scans it and then talks to the agent on the secure channel.
     While `up --unpaired` runs, it acts on that agent once a scan paired it.
+    With ``--wsl`` it acts on the WSL agent of a running `up --wsl`.
     """
     state_dir = args.state_dir
     state = _read_state(state_dir)
-    unpaired_prefix = ((state or {}).get("runtime") or {}).get("unpaired_prefix")
+    runtime = (state or {}).get("runtime") or {}
+    if args.wsl:
+        target = runtime.get("wsl_agent")
+        if not state or not target:
+            die("no WSL agent is running; start one with `up --wsl`")
+        return subprocess.call(
+            wsl_command(target["distro"], target.get("user") or "", "bash", "-c",
+                        _WSL_DEVICES_SCRIPT, "_", target["work"], *args.devices_args),
+            env=build_wsl_devices_env(state, state_dir),
+        )
+    unpaired_prefix = runtime.get("unpaired_prefix")
     if unpaired_prefix:
         prefix = Path(unpaired_prefix)
         if unpaired_agent_id(prefix) is None:
@@ -1270,6 +1306,7 @@ def cmd_devices(args: argparse.Namespace) -> int:
         load_deps(auto_install=False)
         env = base_child_env()
         env["MOBAIDE_AGENT_PREFIX"] = str(prefix)
+        env.update(pair_web_origin_env(runtime))
         command = [sys.executable, "-m", "mobaide", "devices", *args.devices_args,
                    "--prefix", str(prefix)]
         return subprocess.call(command, env=env, cwd=state_dir)
@@ -1280,10 +1317,18 @@ def cmd_devices(args: argparse.Namespace) -> int:
     env = base_child_env()
     env["MOBAIDE_AGENT_PREFIX"] = str(agent_dir)
     env["MOBAIDE_AGENT_TRUST_KEY"] = stack_trust_key(state_dir)
+    env.update(pair_web_origin_env(runtime))
     command = [sys.executable, "-m", "mobaide", "devices", *args.devices_args,
                "--prefix", str(agent_dir)]
     with agent_identity_file(state, agent_dir):
         return subprocess.call(command, env=env, cwd=state_dir)
+
+
+def pair_web_origin_env(runtime: dict) -> dict:
+    """Makes the printed ``/pair#`` link open this stack's web client, if any."""
+    if not runtime.get("web_port"):
+        return {}
+    return {"MOBAIDE_AGENT_PAIR_WEB_ORIGIN": f"http://localhost:{runtime['web_port']}"}
 
 
 def cmd_show_qr(args: argparse.Namespace) -> int:
@@ -1302,9 +1347,7 @@ def cmd_show_qr(args: argparse.Namespace) -> int:
     env["MOBAIDE_AGENT_PREFIX"] = prefix
     if runtime.get("pairing_qr_version"):
         env["MOBAIDE_AGENT_PAIRING_QR_VERSION"] = str(runtime["pairing_qr_version"])
-    if runtime.get("web_port"):
-        # The printed link then opens this stack's web client.
-        env["MOBAIDE_AGENT_PAIR_WEB_ORIGIN"] = f"http://localhost:{runtime['web_port']}"
+    env.update(pair_web_origin_env(runtime))
     command = [sys.executable, "-m", "mobaide", "show-qr", "--require-pending",
                "--prefix", prefix]
     return subprocess.call(command, env=env, cwd=args.state_dir)
@@ -1382,7 +1425,47 @@ def ensure_agent(client, state: dict, save, prefix: str = "") -> None:
     log(f"created agent '{name}' ({agent_id[:8]}...)")
 
 
-def run_smoke(deps, client, state: dict) -> None:
+def smoke_enrolment_code(state_dir: Path, state: dict) -> str:
+    """A fresh `devices add` code of the stack agent. Never logged."""
+    agent_dir = state_dir / "agent"
+    env = base_child_env()
+    env["MOBAIDE_AGENT_PREFIX"] = str(agent_dir)
+    env["MOBAIDE_AGENT_TRUST_KEY"] = stack_trust_key(state_dir)
+    with agent_identity_file(state, agent_dir):
+        result = subprocess.run(
+            [sys.executable, "-m", "mobaide", "devices", "add", "--no-wait",
+             "--prefix", str(agent_dir)],
+            env=env, cwd=state_dir, capture_output=True, text=True,
+            encoding="utf-8", timeout=60,
+        )
+    for line in result.stdout.splitlines():
+        if line.startswith("MOBA2|"):
+            return line
+    die(f"smoke: `devices add` gave no code (exit {result.returncode}): {result.stderr}")
+
+
+async def secure_smoke(deps, client, state: dict, state_dir: Path, marker: bytes) -> bytes:
+    """The smoke session of an enrolled device, on the secure channel only."""
+    from mobaide.secure_channel.store import DeviceList, secure_channel_dir
+
+    agent_id = state["agent_id"]
+    device = deps.mmc.MockDevice(name="manual-stack-smoke")
+    token = client.mint_mobile_token(agent_id, device=device)
+    await client.enrol(device, smoke_enrolment_code(state_dir, state), mobile_token=token)
+    try:
+        created = await client.secure_request(
+            device, agent_id, token, "POST", "/api/sessions", {})
+        if not 200 <= created.status < 300:
+            die(f"smoke: session create failed ({created.status}: {created.body})")
+        return await client.secure_drive_session(
+            device, agent_id, created.body["session_id"], token,
+            frame=deps.mmc.FRAME_INPUT + marker, expect=marker)
+    finally:
+        DeviceList(secure_channel_dir(state_dir / "agent")).remove(
+            device.key.public_key.hex())
+
+
+def run_smoke(deps, client, state: dict, state_dir: Path, *, strict: bool) -> None:
     """Deterministic echo round-trip through server + agent (fake PTY only)."""
     import asyncio
 
@@ -1390,6 +1473,10 @@ def run_smoke(deps, client, state: dict) -> None:
         # websockets' asyncio client hangs under the Proactor loop (see conftest).
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     marker = f"manual-stack-smoke-{secrets.token_hex(4)}".encode()
+    if strict:
+        output = asyncio.run(secure_smoke(deps, client, state, state_dir, marker))
+        log(f"smoke PASS: marker echoed through the secure channel ({len(output)} bytes)")
+        return
     mobile_token = client.mint_mobile_token(
         state["agent_id"], device_name="manual-stack-smoke"
     )
@@ -1436,6 +1523,20 @@ _WSL_AGENT_STOP_SCRIPT = (
     'kill -TERM "$p" 2>/dev/null || exit 0; '
     'for _ in $(seq 50); do kill -0 "$p" 2>/dev/null || exit 0; sleep 0.2; done; '
     'kill -KILL "$p" 2>/dev/null || true'
+)
+# $1 work dir, then the `mobaide` arguments.
+_WSL_AGENT_CLI_SCRIPT = (
+    'set -eu; work="$1"; shift; mkdir -p "$work/agent"; cd "$work/agent"; '
+    'exec "$work/venv/bin/python" -m mobaide "$@" --prefix "$work/agent"'
+)
+# $1 work dir, then the `devices` arguments. The env file is the same
+# short-lived one that agent_identity_file writes for the Windows agent.
+_WSL_DEVICES_SCRIPT = (
+    'set -eu; umask 077; work="$1"; shift; cd "$work/agent"; mkdir -p mobaide_agent; '
+    "trap 'rm -f mobaide_agent/.env; rmdir mobaide_agent 2>/dev/null || true' EXIT; "
+    'printf "%s\\n" "RELAY_SERVER_URL=$RELAY_SERVER_URL" "RELAY_AGENT_ID=$RELAY_AGENT_ID" '
+    '"RELAY_AGENT_TOKEN=$RELAY_AGENT_TOKEN" > mobaide_agent/.env; '
+    '"$work/venv/bin/python" -m mobaide devices "$@" --prefix "$work/agent"'
 )
 _WSL_SYNC_SOURCE_SCRIPT = (
     'set -eu; d="$1"; rm -rf "$d.new"; mkdir -p "$d.new"; tar -x -C "$d.new"; '
@@ -1984,6 +2085,10 @@ def build_wsl_agent_env(
         "PYTHONUNBUFFERED": "1",
         "PYTHONIOENCODING": "utf-8",
     }
+    return _wslenv_forwarding(agent_vars)
+
+
+def _wslenv_forwarding(agent_vars: dict) -> dict:
     env = dict(os.environ)
     for var in SANITIZED_ENV_VARS:
         env.pop(var, None)
@@ -1993,6 +2098,31 @@ def build_wsl_agent_env(
     env["WSLENV"] = ":".join(inherited + [f"{name}/u" for name in agent_vars])
     env["WSL_UTF8"] = "1"
     return env
+
+
+def build_wsl_devices_env(state: dict, state_dir: Path) -> dict:
+    """Env for `devices --wsl`. The code names the relay as the Windows agent's
+    codes do, so an app sees one server for both agents."""
+    return _wslenv_forwarding({
+        "RELAY_SERVER_URL":
+            f"ws://{local_probe_host(state['server_host'])}:{state['server_port']}",
+        "RELAY_AGENT_ID": state["wsl_agent_id"],
+        "RELAY_AGENT_TOKEN": state["wsl_agent_token"],
+        "MOBAIDE_AGENT_TRUST_KEY": stack_trust_key(state_dir),
+        "PYTHONIOENCODING": "utf-8",
+        **pair_web_origin_env(state.get("runtime") or {}),
+    })
+
+
+def set_wsl_agent_mode(target: dict, *, strict: bool, allow_previews: bool) -> None:
+    """``set_agent_mode`` for the WSL agent, through its own commands."""
+    commands = [["mode", "strict", "--keep-browsers", "--yes"] if strict
+                else ["mode", "compatible"]]
+    if strict and allow_previews:
+        commands.append(["previews", "allow", "--yes"])
+    for command in commands:
+        _wsl_check(run_wsl(target, _WSL_AGENT_CLI_SCRIPT, target["work"], *command),
+                   f"`mobaide-agent {' '.join(command)}`")
 
 
 def stop_wsl_agent(target: dict) -> None:
@@ -3231,6 +3361,21 @@ def print_ready_banner(
     else:
         lines.append(f"  Agent:              {state['agent_name']} (online, id "
                      f"{state['agent_id'][:8]}...)")
+    if wants_strict_mode(args):
+        lines.append("  Encryption:         end to end, required (strict mode): enrol each "
+                     "app and browser once:")
+        if getattr(args, "unpaired", False):
+            lines.append("      the pairing scan enrols the first one; for more: "
+                         "python tests/e2e/manual_stack.py devices add")
+        else:
+            lines.append("      python tests/e2e/manual_stack.py devices add   (QR, code "
+                         "line and link; iOS simulator: `ios --pairing-code CODE`)")
+        if wsl_distro:
+            lines.append("      python tests/e2e/manual_stack.py devices --wsl add   "
+                         "(the WSL agent)")
+    else:
+        lines.append("  Encryption:         optional (compatible mode): the agents also accept "
+                     "connections that are not encrypted")
     if wsl_distro:
         lines.append(f"  WSL agent:          {state['wsl_agent_name']} (online in WSL "
                      f"'{wsl_distro}', id {state['wsl_agent_id'][:8]}...; log "
@@ -3588,6 +3733,11 @@ def cmd_up(args: argparse.Namespace) -> int:
                 state["runtime"]["pairing_qr_version"] = 1
             save()
 
+        strict = wants_strict_mode(args)
+        set_agent_mode(agent_prefix, strict=strict, allow_previews=args.preview)
+        log("agent mode: strict (only encrypted connections from enrolled devices)"
+            if strict else
+            "agent mode: compatible (also accepts connections that are not encrypted)")
         agent_port = free_loopback_port()
         mode = "fake echo PTY (test mode)" if args.fake_pty else "real PTY (production mode)"
         log(f"starting {'an unpaired ' if args.unpaired else ''}mobaide agent with {mode}")
@@ -3632,6 +3782,7 @@ def cmd_up(args: argparse.Namespace) -> int:
             # then still reaped by the next up/stop/clean.
             state["runtime"]["wsl_agent"] = wsl_target
             save()
+            set_wsl_agent_mode(wsl_target, strict=strict, allow_previews=args.preview)
             log(f"starting WSL agent in '{wsl_cfg.distro}' "
                 f"(relay ws://{relay_host}:{relay_port})")
             wsl_agent = WslAgentProcess(
@@ -3650,7 +3801,7 @@ def cmd_up(args: argparse.Namespace) -> int:
 
         if args.smoke:
             if args.fake_pty:
-                run_smoke(deps, client, state)
+                run_smoke(deps, client, state, state_dir, strict=strict)
             else:
                 log("--smoke needs --fake-pty (deterministic echo backend); skipping")
 
@@ -4147,7 +4298,12 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--pairing-qr-v1", action="store_true",
                     help="the agent shows version 1 pairing codes (MOBA1), as for "
                          "an app from before the secure channel: sets "
-                         "MOBAIDE_AGENT_PAIRING_QR_VERSION=1 for it")
+                         "MOBAIDE_AGENT_PAIRING_QR_VERSION=1 for it; implies "
+                         "--compatible")
+    up.add_argument("--compatible", action="store_true",
+                    help="boot the agents in compatible mode, which also accepts "
+                         "connections that are not encrypted (default: strict "
+                         "mode, so each app must be enrolled with `devices add`)")
     up.add_argument("--fake-voice", action="store_true",
                     help="run voice input with MOBAIDE_VOICE_FAKE=1: a tiny "
                          "generated model and a deterministic transcript, so "
@@ -4165,7 +4321,8 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--preview", action="store_true",
                     help="turn on dev-server previews: preview hosts are "
                          "<label>.<ip-dashes>.sslip.io on the relay port, over "
-                         "plain HTTP (PREVIEW_INSECURE_HTTP=true)")
+                         "plain HTTP (PREVIEW_INSECURE_HTTP=true). Also allows "
+                         "previews on the agents, which strict mode refuses by default")
     up.add_argument("--fresh", action="store_true",
                     help="wipe the state dir first: new secret, account, agent, DB")
     up.add_argument("--email", default=None, help=f"account email (default {DEFAULT_EMAIL})")
@@ -4256,6 +4413,9 @@ def build_parser() -> argparse.ArgumentParser:
              "enrolled devices, `devices remove <n> --yes` removes one",
     )
     _add_common_args(devices)
+    devices.add_argument("--wsl", action="store_true",
+                         help="act on the WSL agent of a running `up --wsl` (put it "
+                              "before the command: `devices --wsl add`)")
     devices.add_argument("devices_args", nargs=argparse.REMAINDER,
                          help="passed on to `mobaide-agent devices`")
     devices.set_defaults(func=cmd_devices)
