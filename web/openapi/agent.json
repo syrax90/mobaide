@@ -2,12 +2,22 @@
   "components": {
     "schemas": {
       "AgentSettingsResponse": {
-        "description": "``GET /api/agent/settings``, every settings write, and the\n``agent_settings.changed`` event payload. ``antigravity`` is null on\nan agent without the key store, ``previews`` on an agent without\ndev-server previews.",
+        "description": "``GET /api/agent/settings``, every settings write, and the\n``agent_settings.changed`` event payload. ``antigravity`` is null on\nan agent without the key store, ``previews`` on an agent without\ndev-server previews, ``continue_interrupted_chats`` on an agent that does\nnot reopen chats (``RESTORE_CHAT_SESSIONS=false``).",
         "properties": {
           "antigravity": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/AntigravityKeyStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "continue_interrupted_chats": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContinueInterruptedChatsStatus"
               },
               {
                 "type": "null"
@@ -59,6 +69,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/AntigravityKeyStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "continue_interrupted_chats": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContinueInterruptedChatsStatus"
               },
               {
                 "type": "null"
@@ -1530,6 +1550,34 @@
           }
         },
         "title": "CodexScanOptionsModel",
+        "type": "object"
+      },
+      "ContinueInterruptedChatsRequest": {
+        "description": "``PUT /api/agent/settings/continue_interrupted_chats``: after a short\nrestart of the agent, a chat whose turn was cut sends one message to\ncontinue it, or waits for the user.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "ContinueInterruptedChatsRequest",
+        "type": "object"
+      },
+      "ContinueInterruptedChatsStatus": {
+        "description": "The \"Continue interrupted chats after a restart\" switch. Off by default:\na continue uses tokens, and a command that was cut can run again.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "ContinueInterruptedChatsStatus",
         "type": "object"
       },
       "CopilotOptionsModel": {
@@ -5946,6 +5994,47 @@
           }
         },
         "summary": "Put Antigravity Use For",
+        "tags": [
+          "agent-settings"
+        ]
+      }
+    },
+    "/api/agent/settings/continue_interrupted_chats": {
+      "put": {
+        "operationId": "put_continue_interrupted_chats_api_agent_settings_continue_interrupted_chats_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContinueInterruptedChatsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSettingsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Continue Interrupted Chats",
         "tags": [
           "agent-settings"
         ]

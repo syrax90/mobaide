@@ -199,6 +199,7 @@ class TestWsEventsLiveForwarding:
                     "keep_awake": {"enabled": True, "state": "active", "message": None},
                     "antigravity": None,
                     "previews": None,
+                    "continue_interrupted_chats": None,
                 },
             }
 

@@ -104,14 +104,22 @@ data class ChatUiState(
 
     /**
      * The agent's predicted next prompt, while the chat can take it now: ready,
-     * live, not restarting, with no request card, no queued message and no picked image.
+     * live, not restarting, with no request card, no picked image and no queued message,
+     * except those that wait for the user after a restart.
      */
     val promptSuggestion: String?
         get() = state.promptSuggestions.firstOrNull()?.takeIf {
             live && !sessionClosed && !restarting && !startingNew && state.status == ChatStatus.READY &&
                 state.requests.isEmpty() &&
-                state.queue.isEmpty() && images.isEmpty() && !imagesLoading
+                (state.queue.isEmpty() || state.queueHeld) && images.isEmpty() && !imagesLoading
         }
+
+    /**
+     * "Send now" on a queued message: into the running turn, or at once when the queue
+     * waits for the user after a restart.
+     */
+    val canSendQueuedNow: Boolean
+        get() = if (running) state.steering else state.queueHeld && !sessionClosed && state.status == ChatStatus.READY
 
     /** Whether a draft of [text] (plus the picked images) can go out now. */
     fun canSend(text: String): Boolean = canAct && !imagesLoading && (text.isNotBlank() || images.isNotEmpty())

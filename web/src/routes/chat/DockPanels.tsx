@@ -88,7 +88,7 @@ export function QueueList({
   model: ChatSessionModel;
   queue: readonly ChatQueued[];
   live: boolean;
-  /** The agent takes a message during the running turn ("Send now"). */
+  /** The agent takes a queued message now ("Send now"): into the running turn, or because the queue is held. */
   canSteer: boolean;
   /** The queued continue that waits for a usage limit to reset. */
   limitWait?: ChatLimitWait | null;
@@ -139,7 +139,7 @@ export function QueueList({
               type="button"
               className="chat-icon-button"
               aria-label="Send now"
-              title="Send now, into the running turn"
+              title="Send now"
               disabled={!live || busy.has(entry.id)}
               onClick={() => {
                 run(entry.id, model.steer(entry.id), 'Could not send the message now');

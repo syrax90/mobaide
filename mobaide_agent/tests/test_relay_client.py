@@ -4631,6 +4631,8 @@ class TestHandleCreateSessionChat:
             await _create_settled(client, json.dumps(ctrl).encode(), ws)
 
         assert [(c.ui, c.chat_resume_id) for c in captured] == [("chat", "0b4e7c2a-11f0:main.v2")]
+        # A chat the user makes comes back after a restart of the agent.
+        assert captured[0].restorable is True
         resp = json.loads(decode(ws.send.call_args[0][0])[2])
         assert resp["type"] == "session_created"
 

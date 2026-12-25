@@ -136,6 +136,7 @@
             }
           ],
           "queue": [{ "id": "q:14", "text": "Also update the README", "images": 0 }],
+          "queue_held": false,
           "prompt_caps": { "image": true, "mentions": true },
           "turn_started_at": "2026-11-07T12:00:05+00:00",
           "cancelling": false,
@@ -282,6 +283,37 @@
         "seq": 51,
         "events": [
           { "type": "state", "seq": 51, "patch": { "status": "running", "turn_started_at": "2026-11-07T12:05:00+00:00", "cancelling": false, "background": null } }
+        ]
+      }
+    },
+    {
+      "name": "events_queue_held",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 53,
+        "events": [
+          { "type": "state", "seq": 52, "patch": { "queue": [{ "id": "q:1", "text": "Also update the README", "images": 0 }], "queue_held": true } },
+          {
+            "type": "state",
+            "seq": 53,
+            "patch": {
+              "status": "ready",
+              "turn_started_at": null,
+              "prompt_suggestions": [{ "text": "Continue from where you stopped. The PC agent restarted during your last turn." }]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "events_queue_held_cleared",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 54,
+        "events": [
+          { "type": "state", "seq": 54, "patch": { "queue_held": false, "prompt_suggestions": [], "status": "running", "turn_started_at": "2026-11-07T12:05:00+00:00" } }
         ]
       }
     },
@@ -468,6 +500,40 @@
         "seq": 64,
         "events": [
           { "type": "state", "seq": 64, "patch": { "retry": null } }
+        ]
+      }
+    },
+    {
+      "name": "events_plan_usage",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 65,
+        "events": [
+          {
+            "type": "state",
+            "seq": 65,
+            "patch": {
+              "plan_usage": {
+                "meters": [
+                  { "label": "5-hour limit", "percent": 91, "window_minutes": 300, "level": "warning", "resets_at": "2026-11-07T17:00:00+00:00" },
+                  { "label": "Weekly limit", "percent": 64, "window_minutes": 10080, "level": "ok", "resets_at": "2026-11-10T09:00:00+00:00" },
+                  { "label": "Opus weekly", "percent": 0, "window_minutes": 10080, "level": "ok" }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "events_plan_usage_cleared",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 66,
+        "events": [
+          { "type": "state", "seq": 66, "patch": { "plan_usage": null } }
         ]
       }
     },

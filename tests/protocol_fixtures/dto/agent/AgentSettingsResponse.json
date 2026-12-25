@@ -10,7 +10,8 @@
           "message": null
         },
         "antigravity": null,
-        "previews": null
+        "previews": null,
+        "continue_interrupted_chats": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -28,7 +29,8 @@
           "message": null
         },
         "antigravity": null,
-        "previews": null
+        "previews": null,
+        "continue_interrupted_chats": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -46,7 +48,8 @@
           "message": "systemd-inhibit: Failed to inhibit: Access denied"
         },
         "antigravity": null,
-        "previews": null
+        "previews": null,
+        "continue_interrupted_chats": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -65,7 +68,8 @@
           "message": "This agent runs inside WSL, and Windows decides when the computer sleeps. Turn this on for a Mobaide agent installed on Windows itself."
         },
         "antigravity": null,
-        "previews": null
+        "previews": null,
+        "continue_interrupted_chats": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -84,7 +88,8 @@
           "message": null
         },
         "antigravity": null,
-        "previews": null
+        "previews": null,
+        "continue_interrupted_chats": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -108,7 +113,8 @@
             "auto_scan"
           ]
         },
-        "previews": null
+        "previews": null,
+        "continue_interrupted_chats": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -136,7 +142,8 @@
           "key_saved": false,
           "use_for": []
         },
-        "previews": null
+        "previews": null,
+        "continue_interrupted_chats": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -160,7 +167,8 @@
         "antigravity": null,
         "previews": {
           "allowed": true
-        }
+        },
+        "continue_interrupted_chats": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -183,7 +191,8 @@
         "antigravity": null,
         "previews": {
           "allowed": false
-        }
+        },
+        "continue_interrupted_chats": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -192,6 +201,54 @@
         },
         "previews": {
           "allowed": false
+        }
+      }
+    },
+    {
+      "name": "continue_interrupted_chats_on",
+      "wire": {
+        "keep_awake": {
+          "enabled": false,
+          "state": "off",
+          "message": null
+        },
+        "antigravity": null,
+        "previews": null,
+        "continue_interrupted_chats": {
+          "enabled": true
+        }
+      },
+      "decoded_canonical": {
+        "keep_awake": {
+          "enabled": false,
+          "state": "off"
+        },
+        "continue_interrupted_chats": {
+          "enabled": true
+        }
+      }
+    },
+    {
+      "name": "continue_interrupted_chats_off",
+      "wire": {
+        "keep_awake": {
+          "enabled": false,
+          "state": "off",
+          "message": null
+        },
+        "antigravity": null,
+        "previews": null,
+        "continue_interrupted_chats": {
+          "enabled": false
+        }
+      },
+      "decoded_canonical": {
+        "keep_awake": {
+          "enabled": false,
+          "state": "off"
+        },
+        "continue_interrupted_chats": {
+          "enabled": false
         }
       }
     }

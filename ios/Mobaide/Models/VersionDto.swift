@@ -186,6 +186,14 @@ extension VersionInfoResponse {
         return false
     }
 
+    /// `capabilities.agent_settings.continue_interrupted_chats`: the agent has
+    /// the "Continue interrupted chats after a restart" switch. Explicit JSON
+    /// `true` only.
+    var continueInterruptedChatsCapability: Bool {
+        if case .bool(true)? = capabilities["agent_settings"]?["continue_interrupted_chats"] { return true }
+        return false
+    }
+
     /// `capabilities.agent_settings.previews_strict`: the user can allow
     /// previews in strict mode. Explicit JSON `true` only.
     var previewsStrictCapability: Bool {

@@ -14,6 +14,7 @@ from .models import (
     AntigravityKeyRequest,
     AntigravityKeySaveResponse,
     AntigravityUseForRequest,
+    ContinueInterruptedChatsRequest,
     KeepAwakeSettingsRequest,
     PreviewsSettingsRequest,
 )
@@ -47,6 +48,16 @@ async def put_keep_awake(
 ) -> AgentSettingsResponse:
     try:
         return await _service(request).set_keep_awake(body.enabled)
+    except AgentSettingsError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail()) from exc
+
+
+@router.put("/continue_interrupted_chats", response_model=AgentSettingsResponse)
+async def put_continue_interrupted_chats(
+    body: ContinueInterruptedChatsRequest, request: Request
+) -> AgentSettingsResponse:
+    try:
+        return await _service(request).set_continue_interrupted_chats(body.enabled)
     except AgentSettingsError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail()) from exc
 

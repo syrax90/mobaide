@@ -901,12 +901,14 @@ class TestCodexPrepare:
         assert plan.env["LAUNCHER"] == "1"
         assert plan.env["CODEX_PATH"] == "/opt/codex/bin/codex"
         assert plan.env["PATH"].split(os.pathsep)[0] == "/opt/codex/bin"
+        assert plan.env["INITIAL_AGENT_MODE"] == "read-only"
         assert plan.initial_config == [
             ConfigIntent("read-only", category="mode", required=True),
             ConfigIntent("gpt-5.6-terra", category="model"),
             ConfigIntent("low", category="thought_level"),
         ]
         assert plan.initial_prompt == "Run the tests"
+        assert set(plan.error_hints) == {"Codex turn failed."}
         assert plan.shared_host is False
         assert isinstance(plan.trust, CodexFolderTrust)
         assert plan.trust.is_trusted() is True

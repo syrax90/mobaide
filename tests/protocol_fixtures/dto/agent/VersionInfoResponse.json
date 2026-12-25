@@ -175,7 +175,8 @@
             "keep_awake": true,
             "antigravity_key": true,
             "previews": true,
-            "previews_strict": true
+            "previews_strict": true,
+            "continue_interrupted_chats": true
           }
         },
         "latest_agent_version": "0.3.40"
@@ -266,7 +267,8 @@
             "keep_awake": true,
             "antigravity_key": true,
             "previews": true,
-            "previews_strict": true
+            "previews_strict": true,
+            "continue_interrupted_chats": true
           }
         },
         "latest_agent_version": null
@@ -286,7 +288,8 @@
             "keep_awake": true,
             "antigravity_key": true,
             "previews": true,
-            "previews_strict": true
+            "previews_strict": true,
+            "continue_interrupted_chats": true
           }
         }
       }

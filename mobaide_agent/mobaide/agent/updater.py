@@ -34,10 +34,11 @@ State machine
   GCs releases older than the retained set (current + rollback target) on
   its next boot (``mobaide.launcher._prune_old_releases``).
 * Activity-awareness: the updater queries ``SessionManager.list_sessions()``
-  and defers when any session is non-stopped. A deferred release is kept and
-  tried again once the agent has stayed idle for
-  ``IDLE_RECHECK_SECONDS * IDLE_CHECKS_BEFORE_RETRY``, so closing the last
-  session installs it without waiting for the next manifest delivery.
+  and defers while a session blocks it (``SessionInfo.blocks_update``; an idle
+  chat that comes back after the restart does not). A deferred release is kept
+  and tried again once the agent has stayed idle for
+  ``IDLE_RECHECK_SECONDS * IDLE_CHECKS_BEFORE_RETRY``, so the end of the last
+  blocking session installs it without waiting for the next manifest delivery.
 * Signature verification is fail-closed: a malformed or invalid signature
   rejects the manifest and the agent stays on the current version.
 * Forward-only: the version inside the signed body must be higher than the
@@ -579,6 +580,9 @@ class StagedBinaryUpdater:
         # graceful shutdown after asking for the restart, and a manifest that
         # arrives in that window must not stage the same release again.
         self._staged_version: str | None = None
+        # Signature of the manifest whose release is installed but not switched
+        # to: a session got busy during the install. The next try only switches.
+        self._built_for: str | None = None
         # Signature of the last manifest whose trust data was recorded, so a
         # manifest that arrives again at every tunnel sign-in costs no file I/O.
         self._trust_recorded_for: str | None = None
@@ -720,17 +724,30 @@ class StagedBinaryUpdater:
                 self._note_deferred()
                 self._keep_pending(manifest_body, signature_b64, latest_version)
                 return "deferred"
+
+            release_dir = self._layout.releases_dir / target_version
+            if signature_b64 != self._built_for or not is_release_complete(release_dir):
+                self._built_for = None
+                try:
+                    release_dir = await asyncio.to_thread(
+                        self._stage_release, manifest_body, target_version
+                    )
+                except Exception as exc:
+                    logger.error("updater.stage_failed version=%s: %s", target_version, exc)
+                    self._first_deferred_at = None
+                    self._note_stage_failure(signature_b64)
+                    return "signature_failed"
+                self._built_for = signature_b64
+            if not force and not self._is_idle():
+                # The install took a minute or more, and an idle chat was open:
+                # the user went on in it meanwhile.
+                logger.info("updater.deferred_after_install version=%s", target_version)
+                self._note_deferred()
+                self._keep_pending(manifest_body, signature_b64, latest_version)
+                return "deferred"
             self._first_deferred_at = None
 
-            try:
-                release_dir = await asyncio.to_thread(
-                    self._stage_release, manifest_body, target_version
-                )
-            except Exception as exc:
-                logger.error("updater.stage_failed version=%s: %s", target_version, exc)
-                self._note_stage_failure(signature_b64)
-                return "signature_failed"
-
+            self._built_for = None
             try:
                 await asyncio.to_thread(self._swap_pointer, target_version)
             except Exception as exc:
@@ -864,7 +881,10 @@ class StagedBinaryUpdater:
             sessions = list(self._session_manager.list_sessions())
         except Exception:
             return True
-        return all(self._session_is_stopped(s) for s in sessions)
+        return all(
+            self._session_is_stopped(s) or getattr(s, "blocks_update", True) is False
+            for s in sessions
+        )
 
     @staticmethod
     def _session_is_stopped(session: Any) -> bool:

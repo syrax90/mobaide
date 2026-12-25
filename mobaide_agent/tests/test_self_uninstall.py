@@ -21,6 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from mobaide.acp.restore import ChatRecord, ChatRecordStore
 from mobaide.agent import self_uninstall
 from mobaide.agent._env_writer import parse_env_file
 from mobaide.agent.self_uninstall import (
@@ -1167,6 +1168,37 @@ class TestHandleUninstallRequest:
         )
 
         assert RecordingHelper.stops == 1
+        assert _remaining(prefix) == set(_FOREIGN)
+
+    async def test_the_open_chats_are_not_saved_again_after_their_file_is_deleted(
+        self, prefix, monkeypatch
+    ):
+        """They hold what the user wrote. The agent still stops its sessions
+        after the uninstall, and each change of a chat saves the file."""
+        chat = ChatRecord(session_id="c1", kind="claude", cwd=str(prefix), created_at=1.0)
+        records = ChatRecordStore(prefix, port=18123, agent_version="1.0.0")
+        await records.open(lambda: [chat])
+        records.changed()
+        await records.flush()
+        assert (prefix / "chat_sessions" / "18123.json").exists()
+        real_uninstall = self_uninstall.uninstall
+        monkeypatch.setattr(
+            self_uninstall,
+            "uninstall",
+            lambda p, voice_root=None: real_uninstall(
+                p, platform="freebsd", voice_root=voice_root
+            ),
+        )
+
+        await handle_uninstall_request(
+            prefix, installed=True, chat_records=records, exit_func=lambda _: None
+        )
+        chat.title = "Fix the login"
+        records.changed()
+        await records.flush()
+        await records.freeze()
+        await records.close()
+
         assert _remaining(prefix) == set(_FOREIGN)
 
     async def test_failed_uninstall_still_exits_zero(self, prefix, monkeypatch):

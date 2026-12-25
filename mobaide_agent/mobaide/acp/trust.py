@@ -223,19 +223,35 @@ def _main_worktree_root(root: Path) -> Path | None:
 
 
 def _codex_trust_candidates(cwd: str) -> list[str]:
-    """The keys Codex looks up, in its order: the folder (real path, then as
-    given), then its git repository root, then the main checkout of a linked
+    """The folders Codex looks up, in its order: the folder (real path, then
+    as given), then its git repository root, then the main checkout of a linked
     worktree. No other parent folder counts."""
     folder = Path(os.path.realpath(cwd))
-    keys = [*_spellings(str(folder)), *_spellings(os.path.abspath(cwd))]
+    folders = [str(folder), os.path.abspath(cwd)]
     root = _repo_root(folder)
     if root is not None:
-        if root != folder:
-            keys.extend(_spellings(str(root)))
+        folders.append(str(root))
         main = _main_worktree_root(root)
         if main is not None:
-            keys.extend(_spellings(str(main)))
-    return list(dict.fromkeys(keys))
+            folders.append(str(main))
+    return list(dict.fromkeys(folders))
+
+
+def _codex_folder_key(folder: str) -> str:
+    """``folder`` as Codex compares it. On Windows it ignores the case of ASCII
+    letters, and its own records are in lower case."""
+    if sys.platform != "win32":
+        return folder
+    # ``bytes.lower`` changes only ASCII letters.
+    return folder.encode("utf-8", "surrogatepass").lower().decode("utf-8", "surrogatepass")
+
+
+def _codex_recorded_key(projects: Mapping[str, Any], folder: str) -> str | None:
+    """The key of the record that Codex reads for ``folder``, or None."""
+    wanted = _codex_folder_key(folder)
+    if wanted in projects:
+        return wanted
+    return min((key for key in projects if _codex_folder_key(key) == wanted), default=None)
 
 
 class CodexFolderTrust:
@@ -266,6 +282,13 @@ class CodexFolderTrust:
 
     @property
     def prompt_text(self) -> str:
+        if self._recorded_level() == "untrusted":
+            return (
+                "Codex's config.toml on your PC marks this folder as untrusted. Codex then "
+                "skips the folder's settings, hooks and MCP servers, also after you trust it "
+                "here. To use them, change trust_level for this folder in that file. "
+                "Only trust a folder whose files you know."
+            )
         text = (
             "Codex will use this folder's settings, hooks and MCP servers. "
             "They can run commands on your PC. Only trust a folder whose files you know."
@@ -280,25 +303,29 @@ class CodexFolderTrust:
         except (OSError, ValueError):
             return {}
 
-    def is_trusted(self) -> bool:
+    def _recorded_level(self) -> Any:
         projects = self._load().get("projects")
         if not isinstance(projects, dict):
-            return False
+            return None
         for folder in _codex_trust_candidates(self._cwd):
-            if folder in projects:
-                entry = projects[folder]
-                return isinstance(entry, dict) and entry.get("trust_level") == "trusted"
-        return False
+            key = _codex_recorded_key(projects, folder)
+            if key is not None:
+                entry = projects[key]
+                return entry.get("trust_level") if isinstance(entry, dict) else None
+        return None
+
+    def is_trusted(self) -> bool:
+        return self._recorded_level() == "trusted"
 
     def grant(self) -> bool:
         """Append the trust record (atomic rewrite).
 
         Returns False, and writes nothing, for a folder too broad to record
         or one the file already lists: an edit of an existing table could
-        break the user's own formatting, so that trust lasts for the session.
+        break the user's own formatting. Codex keeps an "untrusted" record.
         """
         folder = self._record_folder()
-        if too_broad_to_record(folder):
+        if too_broad_to_record(folder) or self._recorded_level() == "untrusted":
             return False
         with _config_lock(self._config_path):
             return self._grant_locked(folder)
@@ -311,11 +338,14 @@ class CodexFolderTrust:
         projects = before.get("projects", {})
         if not isinstance(projects, dict):
             raise ValueError(f"{path}: projects is not a table")
-        if folder in projects:
+        if _codex_recorded_key(projects, folder) is not None:
             return False
         # A record Codex would read first for this folder (an explicit
         # "untrusted" on the main checkout) is the user's choice: keep it.
-        if self._exact and any(key in projects for key in _codex_trust_candidates(self._cwd)):
+        if self._exact and any(
+            _codex_recorded_key(projects, candidate) is not None
+            for candidate in _codex_trust_candidates(self._cwd)
+        ):
             return False
         updated = _append_codex_trust(text, folder)
         expected = {**before, "projects": {**projects, folder: {"trust_level": "trusted"}}}

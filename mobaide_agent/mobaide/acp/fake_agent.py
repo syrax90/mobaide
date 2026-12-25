@@ -54,7 +54,7 @@ prompt text picks the scenario:
   runs a command for ``MOBAIDE_FAKE_ACP_SUBAGENT_DELAY`` seconds after the
   prompt's answer (default 3); ``session/cancel`` with its id stops it. The
   Claude flavor sends the foreground answer as a ``session_message``. The
-  Codex flavor does too, as codex-acp 2.13.0: it also links the two views of
+  Codex flavor does too, as codex-acp ≥ 2.13: it also links the two views of
   the task with a message that has no ``content``, sends a follow-up to the
   running subagent and a progress message before the answer. With
   ``MOBAIDE_FAKE_ACP_CODEX_LAST_MESSAGE=1`` it answers only with the
@@ -76,10 +76,21 @@ prompt text picks the scenario:
   ``-32003`` error of codex-acp ≥ 2.14, or the ``provider.quota`` data of
   OpenCode ≥ 2.5.1; ``weeklylimit`` does the same for a limit that resets in
   7 days;
+* ``quota 92 [70]`` — the Claude and Codex flavors set the used percent of the
+  5-hour limit (and the weekly one) and push it with
+  ``quota/status_update``; ``quota none`` reports no limits, as for an API
+  key. Both advertise ``agentCapabilities.quota`` and answer
+  ``quota/status`` in the shape of their adapter (claude-agent-acp ≥ 0.118,
+  codex-acp ≥ 2.15), first with 42 and 64. The 5-hour limit resets
+  ``MOBAIDE_FAKE_ACP_QUOTA_RESET`` seconds after the process starts
+  (default 7200). ``MOBAIDE_FAKE_ACP_NO_QUOTA=1`` stands in for an older
+  adapter;
 * ``suggest`` — the Claude flavor, when the client declares
   ``clientCapabilities.session.promptSuggestions``, sends a predicted next
   prompt (``prompt_suggestions_update``) a moment after the reply. The next
   prompt withdraws it (an empty list) before its turn starts;
+* ``fail`` — the turn fails (the Codex flavor first streams the provider's
+  reason as text, then fails the prompt, as codex-acp ≥ 2.16);
 * ``crash`` — the process exits;
 * anything else — a short echo with a thought.
 
@@ -164,6 +175,11 @@ CODEX_MODELS = [
     {"value": "gpt-6.1-sol", "name": "6.1 Sol"},
 ]
 CODEX_EFFORTS = [{"value": v, "name": v.capitalize()} for v in ("low", "medium", "high", "xhigh")]
+CODEX_SPEEDS = [
+    {"value": "off", "name": "Standard", "description": "Default speed, normal usage"},
+    {"value": "fast", "name": "Fast", "description": "1.5x speed, increased usage"},
+    {"value": "ultrafast", "name": "Ultrafast", "description": "The fastest available responses for latency-sensitive work."},
+]
 
 AGY_MODES = [
     {"value": "default", "name": "Default", "description": "Ask before edits and commands, per your permission settings."},
@@ -238,6 +254,8 @@ STORE_ENV = "MOBAIDE_FAKE_ACP_STORE"
 # The stored sessions ``session/list`` returns (the Antigravity flavor adds one).
 STORED_SESSION_IDS = frozenset({"external-1111", "external-2222", "external-3333"})
 LIMIT_RESET_ENV = "MOBAIDE_FAKE_ACP_LIMIT_RESET"
+QUOTA_RESET_ENV = "MOBAIDE_FAKE_ACP_QUOTA_RESET"
+NO_QUOTA_ENV = "MOBAIDE_FAKE_ACP_NO_QUOTA"
 AUTH_REQUIRED = -32000
 QUOTA_EXCEEDED = -32003
 
@@ -387,6 +405,10 @@ class FakeAgent:
         self.history: dict[str, list[dict[str, Any]]] = {}
         # Codex: the locks of the threads this process opened.
         self.writers: dict[str, Any] = {}
+        self.reports_quota = flavor in ("claude", "codex") and os.environ.get(NO_QUOTA_ENV) != "1"
+        # Used percent of the 5-hour and the weekly limit; None: no plan.
+        self.quota_used: tuple[int, int] | None = (42, 64)
+        self.quota_resets_at = time.time() + float(os.environ.get(QUOTA_RESET_ENV) or 7200)
 
     def hold_writer(self, sid: str) -> None:
         """Codex: the app-server that opens a thread stays its only writer
@@ -538,7 +560,7 @@ class FakeAgent:
                 {"id": "collaboration_mode", "name": "Collaboration mode", "category": "collaboration_mode", "type": "select", "currentValue": s["collaboration_mode"], "options": CODEX_COLLABORATION},
                 {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": s["model"], "options": CODEX_MODELS},
                 {"id": "reasoning_effort", "name": "Reasoning effort", "category": "thought_level", "type": "select", "currentValue": s["reasoning_effort"], "options": CODEX_EFFORTS},
-                {"id": "fast-mode", "name": "Fast mode", "category": "model_config", "type": "boolean", "currentValue": s["fast-mode"]},
+                {"id": "fast-mode", "name": "Speed", "description": "Response speed and usage", "category": "speed", "type": "select", "currentValue": s["fast-mode"], "options": CODEX_SPEEDS},
             ]
         return [
             {"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": s["mode"], "options": MODES},
@@ -561,7 +583,7 @@ class FakeAgent:
         if self.codex:
             self.sessions[sid].update(
                 {"mode": "agent", "collaboration_mode": "default", "model": "gpt-5.6-terra",
-                 "reasoning_effort": "medium", "fast-mode": False}
+                 "reasoning_effort": "medium", "fast-mode": "off"}
             )
         if self.agy:
             self.sessions[sid].update({"model": "gemini-3.8-flash", "thought_level": "high"})
@@ -814,11 +836,14 @@ class FakeAgent:
                     "loadSession": True,
                     "promptCapabilities": {"image": True, "embeddedContext": True},
                     "sessionCapabilities": {"list": {}, "close": {}, "delete": {}, "fork": {}, "resume": {}, "systemPrompt": {}},
+                    **({"quota": {}} if self.reports_quota else {}),
                 },
                 "agentInfo": info,
                 "authMethods": [],
                 "_meta": {"steering": {"supported": True}},
             }
+        if method == "quota/status" and self.reports_quota:
+            return self.quota()
         if method == "session/new":
             # agy works in its own working directory, whatever ``cwd`` says.
             sid = self.new_session(os.getcwd() if self.agy else params.get("cwd") or os.getcwd())
@@ -888,6 +913,9 @@ class FakeAgent:
             config_id = params.get("configId")
             if config_id not in self.config_ids():
                 raise _RpcError(-32602, "Unknown config option")
+            if config_id == "fast-mode" and params.get("value") not in {v["value"] for v in CODEX_SPEEDS}:
+                # As codex-acp: the values of the former toggle are refused too.
+                raise _RpcError(-32602, "Invalid params")
             s[config_id] = params.get("value")
             return {"configOptions": self.config(sid)}
         if method == "session/set_mode":
@@ -1122,7 +1150,7 @@ class FakeAgent:
         self.update(sid, {"sessionUpdate": "subagent_update", "sessionId": child, "state": state, **extra})
 
     def subagent_task(self, sid: str, child: str, message_id: str, text: str) -> None:
-        """A task as claude-agent-acp and codex-acp 2.13.0 send it: the
+        """A task as claude-agent-acp and codex-acp ≥ 2.13 send it: the
         parent's outgoing view and the child's incoming one, linked."""
         content = [{"type": "text", "text": text}]
         self.update(sid, {"sessionUpdate": "session_message", "messageId": message_id, "senderSessionId": sid,
@@ -1153,7 +1181,7 @@ class FakeAgent:
         self.subagent_task(sid, child, launch, "Find where the login handler checks the user.")
         codex_messages = self.codex and not CODEX_LAST_MESSAGE_ANSWER
         if codex_messages:
-            # codex-acp 2.13.0 links the two views of a message with no content.
+            # codex-acp ≥ 2.13 links the two views of a message with no content.
             self.update(sid, {"sessionUpdate": "session_message", "messageId": launch, "senderSessionId": sid,
                               "recipientSessionId": child, "recipientMessageId": launch})
         read = self.tool_id("read")
@@ -1319,12 +1347,18 @@ class FakeAgent:
             os._exit(3)
         if "fail" in lower:
             await asyncio.sleep(0.2)
-            raise _RpcError(-32603, "The model request failed (fake error)")
+            reason = "The model request failed (fake error)"
+            if self.codex:
+                self.update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"{reason}\n\n"}})
+                raise _RpcError(-32603, "Internal error", {"message": "Codex turn failed.", "codexErrorInfo": "serverOverloaded"})
+            raise _RpcError(-32603, reason)
         if not (self.agy or self.copilot or self.cursor or self.junie or self.pi):
-            await self.usage_limit(s, lower)
+            await self.usage_limit(sid, s, lower)
         if signed_out() and not self.key_auth:
             await asyncio.sleep(0.2)
             raise _RpcError(AUTH_REQUIRED, "Authentication required")
+        if self.reports_quota and "quota" in lower.split():
+            self.set_quota(lower)
         if self.junie and "nomodel" in lower:
             raise _RpcError(-32002, "No models are currently available for submission", {"reason": "model_not_available"})
         ok = True
@@ -1395,7 +1429,7 @@ class FakeAgent:
         self.update(sid, {"sessionUpdate": "usage_update", "used": s["used"], "size": 200000, "cost": {"amount": round(s["used"] / 1e6, 4), "currency": "USD"}})
         return {"stopReason": "end_turn" if ok else "cancelled"}
 
-    async def usage_limit(self, s: dict[str, Any], lower: str) -> None:
+    async def usage_limit(self, sid: str, s: dict[str, Any], lower: str) -> None:
         """Refuse the prompt for a usage limit, with the error of the flavor's adapter."""
         words = lower.split()
         if "weeklylimit" in words:
@@ -1414,9 +1448,11 @@ class FakeAgent:
         when = datetime.fromtimestamp(resets_at, UTC).strftime("%H:%M UTC")
         await asyncio.sleep(0.2)
         if self.codex:
+            reason = f"You've hit your usage limit. Try again at {when}."
+            self.update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"{reason}\n\n"}})
             raise _RpcError(
                 QUOTA_EXCEEDED,
-                f"You've hit your usage limit. Try again at {when}.",
+                reason,
                 {
                     "poolId": "codex",
                     "meterId": "secondary" if weekly else "primary",
@@ -1438,6 +1474,47 @@ class FakeAgent:
                 "rateLimit": {"status": "rejected", "rateLimitType": s["limit_type"], "resetsAt": resets_at},
             },
         )
+
+    def quota(self) -> dict[str, Any]:
+        """The ``quota/status`` snapshot, in the shape of the flavor's adapter."""
+        if self.quota_used is None:
+            return {"pools": []}
+        ids = ("primary", "secondary") if self.codex else ("five_hour", "seven_day")
+        labels = ("5h limit", "Weekly limit") if self.codex else ("5-hour limit", "Weekly limit")
+        resets = (self.quota_resets_at, self.quota_resets_at + 3 * 86400)
+        meters: list[dict[str, Any]] = []
+        for meter_id, label, used, window, resets_at in zip(ids, labels, self.quota_used, ("PT5H", "P7D"), resets):
+            meter = {
+                "meterId": meter_id, "label": label, "usedPercent": used, "window": window,
+                "resetsAt": datetime.fromtimestamp(resets_at, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            }
+            if used >= 100:
+                meter["status"] = "exceeded"
+            elif not self.codex:
+                meter["status"] = "warning" if used >= 80 else "ok"
+            meters.append(meter)
+        if self.codex:
+            return {"pools": [
+                {"poolId": "codex", "state": "available", "meters": meters},
+                {"poolId": "credits", "label": "Credits", "state": "exhausted",
+                 "meters": [{"meterId": "balance", "remaining": 0, "unit": "credits", "status": "exceeded"}]},
+            ]}
+        return {"pools": [
+            {"poolId": "plan", "label": "Plan usage", "url": "https://claude.ai/settings/usage", "state": "available", "meters": meters},
+            {"poolId": "seven_day_opus", "label": "Opus weekly", "state": "available",
+             "meters": [{"meterId": "seven_day", "label": "Weekly limit", "usedPercent": 12.4, "window": "P7D", "resetsAt": meters[1]["resetsAt"]}]},
+            {"poolId": "extra_usage", "label": "Extra usage", "state": "unavailable", "meters": []},
+        ]}
+
+    def set_quota(self, prompt: str) -> None:
+        words = prompt.split()
+        numbers = [int(w) for w in words[words.index("quota") + 1:] if w.isdigit()]
+        if "none" in words:
+            self.quota_used = None
+        elif numbers:
+            weekly = self.quota_used[1] if self.quota_used is not None else 64
+            self.quota_used = (numbers[0], numbers[1] if len(numbers) > 1 else weekly)
+        self.send({"jsonrpc": "2.0", "method": "quota/status_update", "params": self.quota()})
 
     def thread_status(self, sid: str, kind: str) -> None:
         status: dict[str, Any] = {"type": kind}

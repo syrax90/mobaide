@@ -24,6 +24,8 @@ from central_server.marketing.agent_pages import (
     AGENT_PAGES,
     AUTO_SCAN_CLIPS,
     AUTO_SCAN_SLUG,
+    LOCALHOST_PREVIEW_CLIPS,
+    LOCALHOST_PREVIEW_SLUG,
     DemoClip,
 )
 from central_server.marketing.loader import (
@@ -67,8 +69,8 @@ HARDENING_HEADERS = (
 
 # Every path the marketing router owns.
 MARKETING_PATHS = (
-    "/", "/voice-input", "/auto-scan", "/robots.txt", "/sitemap.xml",
-    "/favicon.ico", *(page.path for page in AGENT_PAGES),
+    "/", "/voice-input", "/auto-scan", "/localhost-preview", "/robots.txt",
+    "/sitemap.xml", "/favicon.ico", *(page.path for page in AGENT_PAGES),
 )
 
 # Byte-identical to ``security_headers._SITE_CSP``: the voice page carries no
@@ -323,6 +325,7 @@ class TestCrawlerFiles:
         assert f"{config.site_base_url}/" in locs
         assert f"{config.site_base_url}/voice-input" in locs
         assert f"{config.site_base_url}/auto-scan" in locs
+        assert f"{config.site_base_url}/localhost-preview" in locs
         for page in AGENT_PAGES:
             assert f"{config.site_base_url}{page.path}" in locs
 
@@ -660,17 +663,19 @@ class DemoPage:
     clips: tuple[DemoClip, ...]
 
 
-# Every page with the demo clip switch: one per built-in agent, plus Auto Scan.
+# Every page with the demo clip switch: one per built-in agent, plus Auto Scan
+# and the localhost preview.
 DEMO_PAGES = (
     *(DemoPage(page.path, page.slug, page.clips) for page in AGENT_PAGES),
     DemoPage("/auto-scan", AUTO_SCAN_SLUG, AUTO_SCAN_CLIPS),
+    DemoPage("/localhost-preview", LOCALHOST_PREVIEW_SLUG, LOCALHOST_PREVIEW_CLIPS),
 )
 
 
 @pytest.mark.parametrize("page", DEMO_PAGES, ids=lambda page: page.slug)
 class TestDemoPages:
-    """``/agents/<slug>`` and ``/auto-scan``: each the target of searches for
-    its agent or feature, so it must index cleanly."""
+    """``/agents/<slug>``, ``/auto-scan`` and ``/localhost-preview``: each the
+    target of searches for its agent or feature, so it must index cleanly."""
 
     async def test_takes_the_strict_policy_without_a_google_tag(
         self, client, page

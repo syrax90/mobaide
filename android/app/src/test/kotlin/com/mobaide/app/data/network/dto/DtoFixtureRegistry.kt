@@ -69,6 +69,7 @@ internal object DtoFixtureRegistry {
         "GitStatusResponse" to GitStatusResponse.serializer(),
         "JunieOptionsModel" to JunieOptionsModel.serializer(),
         "KeepAwakeSettingsRequest" to KeepAwakeSettingsRequest.serializer(),
+        "ContinueInterruptedChatsRequest" to ContinueInterruptedChatsRequest.serializer(),
         "LinearLabelDto" to LinearLabelDto.serializer(),
         "LinearStateDto" to LinearStateDto.serializer(),
         "OpenCodeOptionsModel" to OpenCodeOptionsModel.serializer(),

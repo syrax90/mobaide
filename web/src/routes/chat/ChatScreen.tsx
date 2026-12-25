@@ -47,6 +47,7 @@ import { RequestDock } from './RequestCard';
 import { ForkDialog } from './ForkDialog';
 import { NewConversationDialog } from './NewConversationDialog';
 import { SessionInfoDialog } from './SessionInfoDialog';
+import { useNow } from './useNow';
 import { PreviewLinkContext } from '../../previews/previewLinkContext';
 import { usePreviewEntry } from '../preview/usePreviewEntry';
 
@@ -105,22 +106,6 @@ function ChatRoute({ agentId, sessionId }: { agentId: string; sessionId: string 
       worktreeShared={session !== undefined && worktreeInUse(session, sessionRows)}
     />
   );
-}
-
-/** Ticks once a second while `active`, for the running turn's elapsed time. */
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const id = setInterval(() => {
-      setNow(Date.now());
-    }, 1000);
-    return () => {
-      clearInterval(id);
-    };
-  }, [active]);
-  return now;
 }
 
 function dotTone(line: StatusLine, state: ChatState, live: boolean, closed: boolean): string {
@@ -244,7 +229,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
     !startingNew &&
     state.status === 'ready' &&
     state.requests.length === 0 &&
-    state.queue.length === 0
+    (state.queue.length === 0 || state.queue_held)
       ? (state.prompt_suggestions[0]?.text ?? null)
       : null;
   const focusView = useChatPrefsStore((prefs) => prefs.focusView);
@@ -484,7 +469,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
             reconnecting={block !== null && block.message !== '' ? block.message : undefined}
           />
           <span className="terminal-bar-spacer" />
-          <UsageIndicator usage={state.usage} />
+          <UsageIndicator usage={state.usage} planUsage={state.plan_usage} />
           {fullscreen.supported && (
             <button
               type="button"
@@ -555,7 +540,11 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
               model={model}
               queue={state.queue}
               live={live}
-              canSteer={state.steering && state.status === 'running'}
+              canSteer={
+                state.status === 'running'
+                  ? state.steering
+                  : state.queue_held && state.status === 'ready'
+              }
               limitWait={state.limit_wait}
             />
             <ConfigChips
