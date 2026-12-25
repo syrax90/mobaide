@@ -403,6 +403,14 @@ class SessionManager:
     def start_restored_chats(self) -> None:
         self._restore_gate.set()
 
+    def hold_chats(self) -> None:
+        """The agent got a stop signal. Call it at once: a service stop signals
+        the coding agents too, and they end their turns within milliseconds."""
+        if self._chat_records is None:
+            return
+        for chat in self._saved_chats():
+            chat.hold()
+
     async def save_chats(self) -> None:
         """The agent stops: open no more chats, start no more turns, and save
         what is open. Call it before anything else of the shutdown, which can
@@ -413,8 +421,7 @@ class SessionManager:
         await asyncio.gather(*restores, return_exceptions=True)
         if self._chat_records is None:
             return
-        for chat in self._saved_chats():
-            chat.hold()
+        self.hold_chats()
         await self._chat_records.flush()
 
     def _run_restore(self, work: Coroutine[Any, Any, None], session_id: str) -> asyncio.Task[None]:

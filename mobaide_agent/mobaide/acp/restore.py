@@ -298,9 +298,10 @@ class ChatRecordStore:
     async def discard(self) -> None:
         """Restoring is off: forget the chats an earlier run saved."""
         def remove() -> None:
-            if not self._path.exists() or not self._lock.try_acquire():
+            if not self._dir.is_dir() or not self._lock.try_acquire():
                 return
             try:
+                self._remove_unfinished()
                 retry_while_in_use(lambda: self._path.unlink(missing_ok=True))
             finally:
                 self._lock.release()
@@ -331,10 +332,20 @@ class ChatRecordStore:
             if time.monotonic() >= give_up:
                 return None
             time.sleep(0.1)
+        self._remove_unfinished()
         try:
             return retry_while_in_use(self._path.read_bytes)
         except FileNotFoundError:
             return b""
+
+    def _remove_unfinished(self) -> None:
+        """A write that a crash cut leaves its temp file, with the messages in
+        it. Only for the holder of the lock: nobody else writes here."""
+        for left in self._dir.glob(f"{self._path.name}.*.tmp"):
+            try:
+                left.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("chat.records_not_removed path=%s: %s", left, exc)
 
     def _parse(self, body: bytes) -> list[ChatRecord]:
         if not body:

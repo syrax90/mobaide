@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import os
 import platform
 import shlex
@@ -43,6 +44,7 @@ import urllib.error as urllib_error
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from types import FrameType
 
 import uvicorn
 
@@ -431,7 +433,18 @@ def _run_agent() -> None:
         # line ("WebSocket /path?token=…" [accepted]) is one of them.
         log_config=None,
     )
-    server = uvicorn.Server(config)
+
+    class _Server(uvicorn.Server):
+        def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+            super().handle_exit(sig, frame)
+            # uvicorn starts the shutdown up to 0.1 s later and first closes
+            # the connections: too late for the chats.
+            with contextlib.suppress(RuntimeError):  # no loop runs (any more)
+                asyncio.get_running_loop().call_soon_threadsafe(
+                    app.state.session_manager.hold_chats
+                )
+
+    server = _Server(config)
     # A staged update stops this server through ``request_restart`` and the
     # process then exits with the requested code. uvicorn turns a raw
     # ``sys.exit(75)`` during startup into its own exit code 3, which the

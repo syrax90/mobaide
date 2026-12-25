@@ -491,6 +491,7 @@ class ChatSession:
         self._restarts_timer: asyncio.TimerHandle | None = None
         # What a restart cut (see ``ChatRecord.interrupted``), until the chat goes on.
         self._interrupted: str | None = None
+        self._interruption_id: str | None = None
         # The queue waits for the user's next message: a restart cut the turn
         # it was queued behind, and the messages may no longer fit.
         self._queue_held = False
@@ -619,7 +620,8 @@ class ChatSession:
     def to_record(self) -> rs.ChatRecord:
         """This chat as the next agent process needs it to open it again."""
         if self._exit_record is not None:
-            return self._exit_record
+            # A message can still join the queue of a chat on hold.
+            return replace(self._exit_record, queue=self._saved_queue())
         pid, started = self._adapter or self._leftover or (None, None)
         if self._restored is not None:
             # Not open again yet: what it was cut from still holds.
@@ -786,6 +788,12 @@ class ChatSession:
             # The process ended in that same stop.
             self._exit_record_timer.cancel()
             self._exit_record_timer = None
+        elif self._exit_record is None and self._records is not None:
+            # The stop can reach the coding agent too, which then ends its
+            # turn as cancelled or failed: only a real end drops this.
+            record = self.to_record()
+            if record.running:
+                self._exit_record = record
 
     def _waits_for_start(self) -> bool:
         # The user can stop the chat, or start a new conversation in it, first.
@@ -1422,9 +1430,10 @@ class ChatSession:
             text += " Mobaide asks the agent to continue."
         elif self._queue_held:
             text += " Your queued messages wait. They go out after your next message."
+        self._interruption_id = self._next_id("n")
         self._timeline.upsert(
             {
-                "id": self._next_id("n"),
+                "id": self._interruption_id,
                 "type": "notice",
                 "severity": "warning",
                 "title": title,
@@ -2048,6 +2057,8 @@ class ChatSession:
             self._has_turns = True
             if stop_reason != "cancelled":
                 self._restarts = 0
+            if self._holding and (stop_reason != "cancelled" or tl.state.get("cancelling")):
+                self._drop_exit_record()
         if stop_reason is not None and not auth_failed:
             self._sign_in.withdraw()
         if not auth_failed and not self._resume_pending:
@@ -3232,6 +3243,7 @@ class ChatSession:
             return
         if isinstance(update, dict):
             self._note_wake_update(update)
+            self._note_resumed_update(update)
             self._apply_update(update)
 
     def _apply_update(self, update: dict[str, Any]) -> None:
@@ -3379,6 +3391,8 @@ class ChatSession:
             resumed, self._resumed_turn = self._resumed_turn, False
             if resumed and finished:
                 self._restarts = 0
+            if self._holding and (finished or stopped):
+                self._drop_exit_record()
             self._external_floor_id = None
             self._external_turn = False
             self._disarm_cancel_watchdog()
@@ -3410,6 +3424,27 @@ class ChatSession:
             self._wake_tools.add(tool_id)
         self._wake_last_update = time.monotonic()
         self._arm_wake_timer()
+
+    def _note_resumed_update(self, update: dict[str, Any]) -> None:
+        """Codex does not report on load that a turn still runs in its shared
+        app-server. Its output shows it: the restart cut nothing after all."""
+        if (
+            self._interrupted != "unsure"
+            or update.get("sessionUpdate") not in wk.CONTENT_UPDATES
+            or not self._ready.is_set()
+            or self._stopping
+            or self._own_turn_running()
+            or self._external_turn
+        ):
+            return
+        self._interrupted = None
+        if self._interruption_id is not None:
+            self._timeline.remove(self._interruption_id)
+        if self._attention in ("turn_finished", "turn_failed"):
+            self._clear_attention()
+        self._queue_held = False
+        self._resumed_turn = True
+        self._on_agent_busy(True)
 
     def _start_self_turn(self) -> bool:
         if (
@@ -4456,8 +4491,14 @@ class ChatSession:
     def _keep_exit_record(self) -> None:
         if self._records is None:
             return
-        self._drop_exit_record()
-        self._exit_record = self.to_record()
+        record = self._exit_record if self._holding else None
+        if record is None:
+            self._drop_exit_record()
+            record = self.to_record()
+        if self._plan.shared_host:
+            # Nobody can stop its turn in the host now, as after a crash.
+            record = replace(record, crashed=True)
+        self._exit_record = record
         if not self._holding:
             self._exit_record_timer = asyncio.get_running_loop().call_later(
                 EXIT_RECORD_SECONDS, self._drop_exit_record

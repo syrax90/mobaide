@@ -100,7 +100,8 @@ for line in sys.stdin:
 
 # Codex's shared app-server: a turn runs in it when the thread is loaded, until
 # the file named by argv[1] exists. ``session/cancel`` leaves argv[1].cancelled
-# and ends the turn.
+# and ends the turn. With argv[2] only its output shows that it runs, as with
+# the Codex adapter.
 BUSY_HOST_AGENT = r"""
 import json, os, sys, threading, time
 lock = threading.Lock()
@@ -114,9 +115,15 @@ def thread_status(kind):
     send({"method": "session/update", "params": {"sessionId": "shared", "update": {
         "sessionUpdate": "session_info_update", "_meta": {"codex": {"threadStatus": {"type": kind}}}}}})
 
+def say(text):
+    send({"method": "session/update", "params": {"sessionId": "shared", "update": {
+        "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+
 def end_when_released():
     while not os.path.exists(sys.argv[1]):
         time.sleep(0.02)
+        if sys.argv[2:]:
+            say(".")
     thread_status("idle")
 
 for line in sys.stdin:
@@ -131,7 +138,8 @@ for line in sys.stdin:
         result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
     elif method == "session/load":
         if not os.path.exists(sys.argv[1]):
-            thread_status("active")
+            if not sys.argv[2:]:
+                thread_status("active")
             threading.Thread(target=end_when_released, daemon=True).start()
         result = {}
     elif method == "session/new":
@@ -140,8 +148,7 @@ for line in sys.stdin:
         text = " ".join(block.get("text", "") for block in msg["params"]["prompt"])
         if text == "hang":
             continue
-        send({"method": "session/update", "params": {"sessionId": "shared", "update": {
-            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "echo " + text}}}})
+        say("echo " + text)
         result = {"stopReason": "end_turn"}
     else:
         send({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
@@ -335,10 +342,12 @@ async def _in_a_turn(computer: Computer, *queued: str) -> ChatSession:
     return chat
 
 
-async def _in_a_shared_host(computer: Computer, release: Path, *, turn: bool = True) -> ChatSession:
+async def _in_a_shared_host(
+    computer: Computer, release: Path, *, turn: bool = True, silent: bool = False
+) -> ChatSession:
     """A Codex chat on a host that outlives the agent, during a turn of its own."""
     spec = computer.specs["codex"]
-    spec.argv = [sys.executable, "-c", BUSY_HOST_AGENT, str(release)]
+    spec.argv = [sys.executable, "-c", BUSY_HOST_AGENT, str(release), *(["silent"] if silent else [])]
     spec.plan_fields = {"shared_host": True}
     chat = await computer.open(kind="codex")
     await _send(chat, "prompt", text="first")
@@ -543,6 +552,23 @@ class TestCutTurn:
         assert _notices(back) == ["The PC agent restarted during this turn"]
         assert _queue(back) == ["queued one"]
 
+    async def test_a_turn_that_the_stop_signal_ended_counts_as_cut(self, computer):
+        """A service stop signals the coding agent too, and Claude Code then
+        answers that the turn was cancelled. The queue must not go out to it."""
+        chat = await _in_a_turn(computer, "queued one")
+        computer.manager.hold_chats()
+        chat._conn.notify("session/cancel", {"sessionId": chat._acp_session_id})
+        await _until(lambda: _state(chat)["status"] == "ready")
+        psutil.Process(chat.pid).kill()
+        await _until(lambda: _state(chat)["status"] == "error")
+
+        back = await computer.reboot()
+
+        assert _notices(back) == ["The PC agent restarted during this turn"]
+        assert _state(back)["prompt_suggestions"] == [{"text": RESTART_CONTINUE_PROMPT}]
+        assert (_queue(back), _state(back)["queue_held"]) == (["queued one"], True)
+        assert "queued one" not in _texts(back, "user")
+
     async def test_a_turn_the_user_stopped_is_not_cut(self, computer, monkeypatch):
         chat = await _in_a_turn(computer)
         monkeypatch.setattr(session_mod, "CANCEL_GRACE", 60.0)
@@ -596,14 +622,26 @@ class TestCutTurn:
         await _send(back, "prompt", text="again")
         await _until(lambda: "echo again" in _texts(back, "agent"))
 
-    async def test_a_turn_that_went_on_in_a_shared_host_is_not_cut(self, computer, tmp_path):
+    @pytest.mark.parametrize(
+        ("silent", "service_stop"),
+        [(False, False), (True, False), (True, True)],
+        ids=["reported", "shown-by-its-output", "service-stop"],
+    )
+    async def test_a_turn_that_went_on_in_a_shared_host_is_not_cut(
+        self, computer, tmp_path, silent, service_stop
+    ):
         """Codex's app-server outlives the agent: its turn still runs, so the
-        chat follows it, and the queue goes out behind it."""
+        chat follows it, and the queue goes out behind it. A service stop ends
+        the adapter before anybody can cancel the turn."""
         release = tmp_path / "release"
-        chat = await _in_a_shared_host(computer, release)
+        chat = await _in_a_shared_host(computer, release, silent=silent)
         await _send(chat, "prompt", text="queued one")
+        if service_stop:
+            computer.manager.hold_chats()
+            psutil.Process(chat.pid).kill()
+            await _until(lambda: _state(chat)["status"] == "error")
 
-        back = await computer.reboot(crash=True)
+        back = await computer.reboot(crash=not service_stop)
         await _until(lambda: _state(back)["status"] == "running")
 
         assert (_queue(back), _state(back)["queue_held"]) == (["queued one"], False)
@@ -979,6 +1017,23 @@ class TestRecordFile:
         await second.close()
 
         assert computer.file.read_bytes() == before
+
+    @pytest.mark.parametrize("restoring", [True, False], ids=["on", "off"])
+    async def test_a_write_that_a_crash_cut_leaves_no_copy(self, computer, restoring):
+        """Its temp file holds the messages of the chats, and has a random name."""
+        await computer.quit()
+        left = computer.file.with_name(f"{computer.file.name}.0123456789abcdef.tmp")
+        other = computer.file.with_name(f"{PORT + 1}.json.0123456789abcdef.tmp")
+        left.write_text("{", encoding="utf-8")
+        other.write_text("{", encoding="utf-8")
+
+        if restoring:
+            await computer.boot()
+        else:
+            await ChatRecordStore(computer.state, port=PORT, agent_version="1.0.0").discard()
+
+        assert not left.exists()
+        assert other.exists()
 
     async def test_images_too_large_for_the_file_leave_a_note(self, computer, monkeypatch):
         monkeypatch.setattr(rs, "QUEUE_IMAGES_B64_MAX", 12)
