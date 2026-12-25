@@ -1204,6 +1204,31 @@ No version change and no wire change between the clients and the agent. Only wha
 | ``background: "waiting"`` (an attached shell holds the prompt) | ``injected``. Copilot answers the message at once. The shell keeps running, and the prompt is not cancelled. |
 | A turn Copilot started by itself | ``_session/steering`` would answer ``promptRequired``, so the message goes out as a ``session/prompt``. Copilot then cancels the command that runs, says "Info: Operation cancelled by user", and goes on with the message. |
 
+### Delta 2026-12-24: plan usage in chat
+
+No version change: one additive chat state key. ``central_server`` is untouched.
+
+| Where | Change |
+|-------|--------|
+| State key ``plan_usage`` | ``{"meters": [{label, percent, window_minutes, level, resets_at?}]}``: the usage limits of the account's plan (the 5-hour and the weekly limit of a Claude or ChatGPT subscription), shortest window first, at most 12. The key is absent while there is nothing to show, and ``null`` when limits that were shown are gone. |
+
+| Meter field | Value |
+|---|---|
+| ``label`` | Text for the user, at most 60 characters: "5-hour limit", "Weekly limit", or the name of a separate allowance ("Opus weekly"). |
+| ``percent`` | Integer 0-100: the part that is **used**. |
+| ``window_minutes`` | Integer ≥ 1: the length of the window (300, 10080). A month counts as 30 days. |
+| ``level`` | ``ok``, ``warning`` or ``danger``. Clients read any other value as ``ok``. |
+| ``resets_at`` | ISO 8601 UTC. Left out when the agent sent no valid time. |
+
+* Source: the draft ACP RFD [Quotas and limits](https://github.com/agentclientprotocol/agent-client-protocol/blob/main/docs/rfds/quotas-and-limits.mdx), for an adapter that advertises ``agentCapabilities.quota`` (``claude-agent-acp`` 0.117.0 or later, ``codex-acp`` 2.14.0 or later). Without the capability the agent asks nothing and the key stays absent.
+* The agent sends ``quota/status`` once when the chat is ready, beside the session: a slow or failed answer (10 s limit) changes nothing. It asks again at the end of each turn, and it applies each ``quota/status_update``. The updates are not enough: Claude Code sends one only when the status of a limit changes (measured on ``claude-agent-acp`` 0.119.2). There is no timer.
+* The adapter's snapshot is read as untrusted data and never forwarded. A meter without a percent or a time window (a credit balance, a spend cap) is left out. A malformed snapshot changes nothing.
+* ``label`` comes from the length of the window, not from the adapter's meter id: the ``primary`` meter of Codex can be the weekly limit. A meter of the second or a later pool also carries the name of its pool, and a pool name that says the window itself ("Opus weekly") is the label.
+* ``level`` is ``warning`` from 80 percent and ``danger`` from 95. The adapter's own meter ``status`` can only raise it (``warning``, ``exceeded`` → ``danger``): a provider can warn earlier when the pace is fast. Claude sends no status before the first turn, so an ``ok`` does not lower the level.
+* The data belongs to the account, not to the conversation: ``new_conversation`` and ``restart`` keep it until the new process reports. Two chats of one account can differ for a short time. It is in no session row, push notification or log line.
+* Clients list the meters under "Plan usage" in the popover of the context bar, with the reset time in local time. A chip at the bar ("5h 91%") shows the fullest meter with ``level`` ``warning`` or ``danger``; there is no chip otherwise. Clients hide a meter once ``resets_at`` has passed. Older clients ignore the key.
+* Golden fixtures: ``events_plan_usage`` and ``events_plan_usage_cleared`` in ``tests/protocol_fixtures/frames/chat_frames.json``.
+
 ## proto-v7 (superseded by proto-v8)
 
 ### Version constants and rollout order
@@ -2195,7 +2220,7 @@ Chat sessions use the same `/ws/session/{id}` and `CH_SESSION_IO` channel. Two f
 | `events` | `epoch`, `seq`, `events[]` with own `seq` | Apply in order: `item` (upsert by `id`), `append` (add `text` to an item), `remove` (drop the item with that `id`; an unknown `id` is a no-op), `state` (shallow-merge `patch`). Skip an unknown event type but count its `seq`. On a gap or another epoch, send `sync`. |
 | `result` | `id`, `ok`, `data?`, `error?` | Resolve the command with that `id`; ignore others. |
 
-* State keys: `status`, `error`, `agent`, `title`, `cwd`, `acp_session_id`, `config`, `commands`, `usage`, `plan`, `requests`, `queue`, `prompt_caps`, `turn_started_at`, `cancelling`, `steering` (Delta 2026-11-08), `background` (Delta 2026-11-16), `new_conversation` (Delta 2026-11-18), `limit_wait` (Delta 2026-11-21), `prompt_suggestions` (Delta 2026-11-27), `fork` (Delta 2026-11-27 "fork a chat"), `retry` (Delta 2026-12-08 "chat retry status").
+* State keys: `status`, `error`, `agent`, `title`, `cwd`, `acp_session_id`, `config`, `commands`, `usage`, `plan`, `requests`, `queue`, `prompt_caps`, `turn_started_at`, `cancelling`, `steering` (Delta 2026-11-08), `background` (Delta 2026-11-16), `new_conversation` (Delta 2026-11-18), `limit_wait` (Delta 2026-11-21), `prompt_suggestions` (Delta 2026-11-27), `fork` (Delta 2026-11-27 "fork a chat"), `retry` (Delta 2026-12-08 "chat retry status"), `plan_usage` (Delta 2026-12-24 "plan usage in chat").
 * Item types: `user`, `agent` (`fork_point`: Delta 2026-11-27 "fork a chat"), `thought`, `tool`, `notice`, `compaction`, `turn_end`, `error`, `subagent` (Delta 2026-11-25). Tool content parts: `text`, `diff` (a unified diff the agent computes), `image`, `link`, `resource`, `terminal`.
 * Bounds: text parts 32 KB, message texts 256 KB, diffs 48 KB / 1 200 lines, a snapshot ~2 MB (`truncated` marks dropped older items).
 * Attention works as for terminal sessions: a pending request raises `awaiting_permission`, a finished turn `turn_finished`, an agent exit `ended` (`exit_reason: process_exited`). A Claude chat raises `turn_finished` from Claude Code hooks (Delta 2026-11-15). An RPC error on the user's own prompt raises `turn_failed` (not after Stop, not on process death, not when a queued prompt starts next, not when a usage-limit wait is armed (Delta 2026-11-21)).

@@ -79,6 +79,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobaide.app.data.chat.ChatConfigOption
+import com.mobaide.app.data.chat.ChatPlanMeter
 import com.mobaide.app.data.chat.ChatRequest
 import com.mobaide.app.data.chat.ChatUsage
 import com.mobaide.app.data.chat.ChatStatus
@@ -348,6 +349,7 @@ fun ChatScreen(
                     statusLine = statusLine,
                     dotColor = chatDotColor(ui),
                     usage = ui.state.usage,
+                    planUsage = ui.state.planUsage,
                     onBack = onBack,
                     onOpenSessions = openDrawer,
                     menu = {
@@ -861,6 +863,7 @@ private fun ChatTopBar(
     statusLine: ChatStatusLine,
     dotColor: Color,
     usage: ChatUsage?,
+    planUsage: List<ChatPlanMeter>,
     onBack: () -> Unit,
     onOpenSessions: () -> Unit,
     menu: @Composable () -> Unit,
@@ -910,7 +913,7 @@ private fun ChatTopBar(
             }
         },
         actions = {
-            if (usage != null) ChatUsageIndicator(usage)
+            ChatUsageIndicator(usage, planUsage = planUsage)
             menu()
         },
     )

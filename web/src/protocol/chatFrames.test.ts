@@ -467,6 +467,42 @@ describe('chat frame golden fixtures', () => {
     expect(cleared.state.retry).toBeNull();
   });
 
+  it('shows the plan limits until a patch clears them', () => {
+    const loaded = applySnapshot(INITIAL_CHAT_TIMELINE, decodeServer('snapshot_full') as SnapshotFrame).timeline;
+    expect(loaded.state.plan_usage).toEqual([]);
+    const before = { ...loaded, seq: 64 };
+
+    const shown = applyEvents(before, decodeServer('events_plan_usage') as EventsFrame);
+
+    expect(shown.sync).toBeUndefined();
+    expect(shown.timeline.seq).toBe(65);
+    expect(shown.timeline.state.plan_usage).toEqual([
+      {
+        label: '5-hour limit',
+        percent: 91,
+        window_minutes: 300,
+        level: 'warning',
+        resets_at: '2026-11-07T17:00:00+00:00',
+      },
+      {
+        label: 'Weekly limit',
+        percent: 64,
+        window_minutes: 10080,
+        level: 'ok',
+        resets_at: '2026-11-10T09:00:00+00:00',
+      },
+      { label: 'Opus weekly', percent: 0, window_minutes: 10080, level: 'ok', resets_at: null },
+    ]);
+
+    const { timeline: cleared } = applyEvents(
+      shown.timeline,
+      decodeServer('events_plan_usage_cleared') as EventsFrame,
+    );
+
+    expect(cleared.seq).toBe(66);
+    expect(cleared.state.plan_usage).toEqual([]);
+  });
+
   it('reads an agent that does not say mentions as one without them', () => {
     // An agent from before `@` mentions has no files route and ignores `mentions`.
     const patch = normalizeStatePatch({ prompt_caps: { image: true } });

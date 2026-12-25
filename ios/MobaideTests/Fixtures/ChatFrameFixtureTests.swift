@@ -483,6 +483,42 @@ final class ChatFrameFixtureTests: XCTestCase {
         XCTAssertNil(timeline.state.retry)
     }
 
+    func testPlanUsageStaysUntilAPatchClearsIt() throws {
+        var timeline = try loaded()
+        for name in [
+            "events_batch", "events_remove", "events_sign_in", "events_background_cleared",
+            "events_limit_wait", "events_limit_wait_cleared", "events_subagent_running", "events_subagent_done",
+            "events_prompt_suggestions", "events_fork", "events_retry", "events_retry_cleared",
+        ] {
+            _ = timeline.apply(try server(name))
+        }
+        XCTAssertEqual(timeline.state.planUsage, [])
+
+        let result = timeline.apply(try server("events_plan_usage"))
+
+        XCTAssertNil(result.sync)
+        XCTAssertEqual(timeline.seq, 65)
+        XCTAssertEqual(
+            timeline.state.planUsage,
+            [
+                ChatPlanMeter(
+                    label: "5-hour limit", percent: 91, windowMinutes: 300, level: .warning,
+                    resetsAt: "2026-11-07T17:00:00+00:00"
+                ),
+                ChatPlanMeter(
+                    label: "Weekly limit", percent: 64, windowMinutes: 10080, level: .ok,
+                    resetsAt: "2026-11-10T09:00:00+00:00"
+                ),
+                ChatPlanMeter(label: "Opus weekly", percent: 0, windowMinutes: 10080, level: .ok, resetsAt: nil),
+            ]
+        )
+
+        _ = timeline.apply(try server("events_plan_usage_cleared"))
+
+        XCTAssertEqual(timeline.seq, 66)
+        XCTAssertEqual(timeline.state.planUsage, [])
+    }
+
     func testResultsDecode() throws {
         guard case .result(let ok) = try server("result_ok") else { return XCTFail("result_ok is not a result") }
         XCTAssertEqual(ok, ChatResultFrame(

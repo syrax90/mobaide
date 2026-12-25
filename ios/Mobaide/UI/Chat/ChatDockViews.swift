@@ -530,53 +530,98 @@ struct ChatSettingsSheet: View {
     }
 }
 
-/// Context-window use as a small bar and a percent; tap for the numbers.
+/// Context-window use as a small bar and a percent, with a chip under it
+/// while a plan limit is close; tap for the numbers and every plan limit.
 struct ChatUsageIndicator: View {
-    let usage: ChatUsage
+    let usage: ChatUsage?
+    /// The plan limits that have not reset yet.
+    let planMeters: [ChatPlanMeter]
+    /// True until the popover has left the screen. The bar must keep this view
+    /// that long: SwiftUI crashes when the view leaves with its popover open
+    /// and a new one comes back.
+    @Binding var detailsOnScreen: Bool
 
     @Environment(\.mobaideColors) private var colors
     @State private var showingDetails = false
 
-    private var fraction: Double { usage.fraction ?? 0 }
-
-    private var percent: Int { Int((fraction * 100).rounded()) }
+    private var fraction: Double? { usage?.fraction }
 
     private var tone: PixelTone {
+        guard let fraction else { return .accent }
         if fraction >= 0.95 { return .danger }
         if fraction >= 0.8 { return .warning }
         return .accent
     }
 
+    static func hasContent(usage: ChatUsage?, planMeters: [ChatPlanMeter]) -> Bool {
+        usage?.fraction != nil || ChatPlanLimits.alert(planMeters) != nil
+    }
+
     var body: some View {
+        let alert = ChatPlanLimits.alert(planMeters)
         Button {
             showingDetails = true
+            detailsOnScreen = true
         } label: {
-            HStack(spacing: 4) {
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(colors.surface2)
-                    Rectangle()
-                        .fill(colors.color(tone))
-                        .frame(width: 26 * fraction)
+            // Side by side they are so wide that iOS drops the title from the bar.
+            VStack(spacing: 3) {
+                if let fraction {
+                    HStack(spacing: 4) {
+                        ChatUsageBar(fraction: fraction, tone: tone)
+                            .frame(width: 26)
+                        chromeNumber("\(Self.percent(fraction))%")
+                            .foregroundStyle(colors.text)
+                    }
                 }
-                .frame(width: 26, height: 8)
-                .pixelRing(colors.gray, width: 1)
-                Text("\(percent)%")
-                    .font(.caption2.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(colors.text)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                if let alert {
+                    let tone = ChatPlanLimits.tone(alert.level)
+                    chromeNumber("\(ChatPlanLimits.shortWindow(alert.windowMinutes)) \(alert.percent)%")
+                        .foregroundStyle(colors.color(tone))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .pixelRing(colors.color(tone), width: 1)
+                }
             }
             .padding(.horizontal, 4)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Context used")
-        .accessibilityValue("\(percent) percent")
+        .accessibilityLabel(fraction == nil ? "Plan usage" : "Context used")
+        .accessibilityValue(spokenValue(alert))
         .popover(isPresented: $showingDetails) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("\(Self.tokens(usage.used)) of \(Self.tokens(usage.size)) tokens (\(percent) %)")
+            ViewThatFits(in: .vertical) {
+                details
+                ScrollView { details }
+            }
+            .onDisappear { detailsOnScreen = false }
+            .presentationCompactAdaptation(.popover)
+            .presentationBackground(colors.bg2)
+        }
+        .onChange(of: Self.hasContent(usage: usage, planMeters: planMeters)) { _, hasContent in
+            if !hasContent { showingDetails = false }
+        }
+    }
+
+    private func chromeNumber(_ text: String) -> some View {
+        Text(text)
+            .font(.caption2.monospacedDigit().weight(.semibold))
+            .lineLimit(1)
+            .fixedSize()
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    }
+
+    private func spokenValue(_ alert: ChatPlanMeter?) -> String {
+        [
+            fraction.map { "\(Self.percent($0)) percent" },
+            alert.map { "\($0.label): \($0.percent) percent used" },
+        ].compactMap(\.self).joined(separator: ". ")
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let usage, let fraction {
+                Text("\(Self.tokens(usage.used)) of \(Self.tokens(usage.size)) tokens (\(Self.percent(fraction)) %)")
                     .font(.footnote)
                     .foregroundStyle(colors.text)
                 if let amount = usage.costAmount {
@@ -585,11 +630,49 @@ struct ChatUsageIndicator: View {
                         .foregroundStyle(colors.textMuted)
                 }
             }
-            .padding(14)
-            .presentationCompactAdaptation(.popover)
-            .presentationBackground(colors.bg2)
+            if !planMeters.isEmpty {
+                Text("Plan usage")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(colors.textMuted)
+                    .padding(.top, fraction == nil ? 0 : 6)
+                ForEach(Array(planMeters.enumerated()), id: \.offset) { _, meter in
+                    planRow(meter)
+                }
+            }
         }
+        .padding(14)
     }
+
+    private func planRow(_ meter: ChatPlanMeter) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(meter.label)
+                    Spacer(minLength: 0)
+                    Text("\(meter.percent)% used")
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(meter.label)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("\(meter.percent)% used")
+                }
+            }
+            .monospacedDigit()
+            .font(.footnote)
+            .foregroundStyle(colors.text)
+            ChatUsageBar(fraction: Double(meter.percent) / 100, tone: ChatPlanLimits.tone(meter.level))
+            if let reset = ChatPlanLimits.resetText(meter, now: Date()) {
+                Text(reset)
+                    .font(.caption)
+                    .foregroundStyle(colors.textMuted)
+            }
+        }
+        .frame(idealWidth: 240, maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    private static func percent(_ fraction: Double) -> Int { Int((fraction * 100).rounded()) }
 
     static func tokens(_ value: Double) -> String {
         Int(value).formatted(.number.grouping(.automatic))
@@ -601,5 +684,68 @@ struct ChatUsageIndicator: View {
             return String(format: "$%.2f", amount)
         }
         return amount.formatted(.currency(code: code))
+    }
+}
+
+/// A filled bar as wide as it is offered.
+private struct ChatUsageBar: View {
+    let fraction: Double
+    let tone: PixelTone
+
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        Rectangle()
+            .fill(colors.surface2)
+            .overlay(alignment: .leading) {
+                GeometryReader { proxy in
+                    Rectangle()
+                        .fill(colors.color(tone))
+                        .frame(width: proxy.size.width * fraction)
+                }
+            }
+            .frame(height: 8)
+            .pixelRing(colors.gray, width: 1)
+            .accessibilityHidden(true)
+    }
+}
+
+/// What the chat shows of the account's plan limits.
+enum ChatPlanLimits {
+    /// The limits that have not reset yet: after its reset, a used percent is out of date.
+    static func current(_ meters: [ChatPlanMeter], now: Date) -> [ChatPlanMeter] {
+        meters.filter { meter in
+            guard let reset = resetDate(meter) else { return true }
+            return reset > now
+        }
+    }
+
+    static func resetDate(_ meter: ChatPlanMeter) -> Date? {
+        meter.resetsAt.flatMap(ChatDates.parse)
+    }
+
+    /// The limit the top bar warns about: the fullest one at warning level.
+    static func alert(_ meters: [ChatPlanMeter]) -> ChatPlanMeter? {
+        meters.filter { $0.level != .ok }.max { $0.percent < $1.percent }
+    }
+
+    /// "5h", "7d".
+    static func shortWindow(_ minutes: Int) -> String {
+        if minutes % 1440 == 0 { return "\(minutes / 1440)d" }
+        if minutes % 60 == 0 { return "\(minutes / 60)h" }
+        return "\(minutes)m"
+    }
+
+    /// "Resets 5:30 PM", with the date first when it is not today.
+    static func resetText(_ meter: ChatPlanMeter, now: Date) -> String? {
+        resetDate(meter).map { "Resets \(ChatDates.clock($0, now: now))" }
+    }
+
+    static func tone(_ level: ChatPlanLevel) -> PixelTone {
+        switch level {
+        case .ok: .accent
+        case .warning: .warning
+        case .danger: .danger
+        }
     }
 }
