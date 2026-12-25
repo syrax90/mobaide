@@ -504,6 +504,40 @@
       }
     },
     {
+      "name": "events_plan_usage",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 65,
+        "events": [
+          {
+            "type": "state",
+            "seq": 65,
+            "patch": {
+              "plan_usage": {
+                "meters": [
+                  { "label": "5-hour limit", "percent": 91, "window_minutes": 300, "level": "warning", "resets_at": "2026-11-07T17:00:00+00:00" },
+                  { "label": "Weekly limit", "percent": 64, "window_minutes": 10080, "level": "ok", "resets_at": "2026-11-10T09:00:00+00:00" },
+                  { "label": "Opus weekly", "percent": 0, "window_minutes": 10080, "level": "ok" }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "events_plan_usage_cleared",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 66,
+        "events": [
+          { "type": "state", "seq": 66, "patch": { "plan_usage": null } }
+        ]
+      }
+    },
+    {
       "name": "result_fork",
       "frame": {
         "t": "result",

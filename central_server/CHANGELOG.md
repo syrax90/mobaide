@@ -1,5 +1,12 @@
 # central_server Changelog
 
+## [0.2.50](https://github.com/syrax90/mobaide/compare/server-v0.2.49...server-v0.2.50) (2026-12-24)
+
+
+### Features
+
+* **server:** add the localhost preview page to the website ([#1260](https://github.com/syrax90/mobaide/issues/1260)) ([f44b82e](https://github.com/syrax90/mobaide/commit/f44b82ec947a883d091939e91c425cbd32564eff))
+
 ## [0.2.49](https://github.com/syrax90/mobaide/compare/server-v0.2.48...server-v0.2.49) (2026-12-24)
 
 

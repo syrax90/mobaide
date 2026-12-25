@@ -6803,7 +6803,8 @@ body:has(dialog[open]) {
   overflow-y: auto;
 }
 
-.chat-usage {
+.chat-usage,
+.chat-usage-context {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
@@ -6841,6 +6842,7 @@ body:has(dialog[open]) {
   border: 0;
   padding: 0.6rem 0.8rem;
   max-width: min(20rem, calc(100vw - 16px));
+  overflow-y: auto;
   color: var(--text);
   background: var(--bg-2);
   box-shadow: inset 0 0 0 2px var(--surface-2), var(--px) var(--px) 0 0 var(--modal-shadow);
@@ -6849,6 +6851,60 @@ body:has(dialog[open]) {
 
 .chat-popover-muted {
   color: var(--text-muted);
+}
+
+.chat-quota-chip {
+  padding: 0.05rem 0.35rem;
+  color: var(--warning);
+  box-shadow: inset 0 0 0 2px var(--warning);
+  text-transform: none;
+  white-space: nowrap;
+}
+
+.chat-quota-chip-danger {
+  color: var(--danger);
+  box-shadow: inset 0 0 0 2px var(--danger);
+}
+
+.chat-quota {
+  width: 15rem;
+  max-width: 100%;
+}
+
+* + .chat-quota {
+  margin-top: 0.7rem;
+}
+
+.chat-quota ul {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  margin: 0.4rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-quota li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  color: var(--text);
+}
+
+.chat-quota .chat-usage-meter {
+  width: 100%;
+}
+
+.chat-quota-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.chat-quota-percent {
+  flex: none;
+  white-space: nowrap;
 }
 
 /* ---- composer ---- */
@@ -7856,6 +7912,19 @@ body:has(dialog[open]) {
   .chat-bar {
     gap: 0.5rem;
     padding: 0.5rem 0.75rem;
+  }
+
+  /* The chip goes under the context use, so the bar gets no wider with it. */
+  .chat-bar .chat-usage:has(.chat-usage-context + .chat-quota-chip) {
+    flex-direction: column;
+    gap: 2px;
+    padding-block: 4px;
+    line-height: 1;
+  }
+
+  .chat-bar .chat-usage-context + .chat-quota-chip {
+    padding: 0;
+    box-shadow: none;
   }
 
   .chat-bar .terminal-back {

@@ -92,11 +92,12 @@
          width="227" height="40" alt="Mobaide">
   </a>
   <nav class="site-nav" aria-label="Site">
-    <a href="#how">How it works</a>
+    <a class="nav-wide" href="#how">How it works</a>
     <a href="#features">Features</a>
     <a href="#agents">Agents</a>
     <a href="/voice-input">Voice input</a>
     <a href="/auto-scan">Auto Scan</a>
+    <a href="/localhost-preview">Preview</a>
     <a href="#faq">FAQ</a>
     <a class="btn btn-ghost" href="{{ app_origin }}/login">Sign in</a>
     <a class="nav-gh" href="https://github.com/syrax90/mobaide" rel="noopener" aria-label="Mobaide source code on GitHub" title="Source code on GitHub">
@@ -303,6 +304,42 @@
           until you send it. Opt-in, and the audio is never stored.
         </p>
         <p><a class="card-link" href="/voice-input">How voice input works <span aria-hidden="true">→</span></a></p>
+      </article>
+
+      {# The short mention; /localhost-preview carries the full story and the
+         limits. The pictures are demo sites made for it. #}
+      <article class="card card-feature card-wide notch">
+        <div class="card-wide-text">
+          <div class="card-head">
+            <span class="card-ico">
+              <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M2 3h20v18H2zM4 8v11h16V8zM4 5v1h2V5zM8 5v1h2V5z"/><rect x="11" y="10" width="2" height="5"/><rect x="9" y="13" width="6" height="2"/><rect x="11" y="15" width="2" height="2"/></svg>
+            </span>
+            <span class="chip chip-brand chip-sm">New</span>
+          </div>
+          <h3>Open localhost on your phone</h3>
+          <p>
+            The agent starts the dev server on your computer. Tap its
+            <code>localhost</code> link in the chat, and the page opens on your
+            phone, on any network. When the code changes, hot reload updates
+            the page in your hand.
+          </p>
+          <p>
+            It works with Vite, Next.js, Astro and other dev servers. It opens
+            for your account only, until you stop it.
+          </p>
+          <p><a class="card-link" href="/localhost-preview">How the localhost preview works <span aria-hidden="true">→</span></a></p>
+        </div>
+        <div class="card-wide-shots">
+          <img src="/static/site/img/demo-ferry-phone.webp?v={{ asset_version }}"
+               width="540" height="1062" loading="lazy"
+               alt="A ferry timetable from a Next.js dev server, open on a phone.">
+          <img src="/static/site/img/demo-gelato-phone.webp?v={{ asset_version }}"
+               width="540" height="1062" loading="lazy"
+               alt="A gelato shop from a Vite dev server, open on a phone.">
+          <img src="/static/site/img/demo-drums-phone.webp?v={{ asset_version }}"
+               width="540" height="1062" loading="lazy"
+               alt="A drum machine from an Astro dev server, open on a phone.">
+        </div>
       </article>
 
       <article class="card notch">

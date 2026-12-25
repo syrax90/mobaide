@@ -1,0 +1,780 @@
+{#
+  Dev-server preview feature page (/localhost-preview). Rendered once at
+  startup by marketing/loader.py, like the landing page, and held to the same
+  two hard constraints (central_server/tests/test_marketing.py enforces both):
+
+  1. NO inline `style="..."`, NO inline <script>, NO `on...=` handler. The page
+     takes the strict site CSP (`default-src 'self'`), so it carries no consent
+     banner, and every picture and clip is a same-origin file under static/site.
+  2. Every claim is checked against the code: docs/features.md, Dev-server
+     Preview; PROTOCOL.md, Dev-server preview; the app texts in
+     web/src/previews/previewText.ts. Never write "end-to-end" and never
+     describe a direct/LAN mode. "What we see" says in plain words what the
+     relay can read: keep that row.
+
+  The title, the description and the clip texts are reused inside the JSON-LD
+  block, so they must not contain a double quote or a backslash.
+#}{% import "_demo_switch.html" as demo with context %}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{% set page_url = site_origin ~ "/localhost-preview" %}
+{% set title = "Open localhost on your phone: dev server preview | Mobaide" %}
+{% set description = "Tap a localhost link in your AI agent's chat and test the page on your iPhone or Android. Vite, Next.js and Astro, with hot reload, on any network. Free." %}
+{% set og_alt = "Open localhost on your phone: a gelato shop, a ferry timetable and a drum machine, each on a dev server, shown on phones with Mobaide" %}
+<title>{{ title }}</title>
+<meta name="description" content="{{ description }}">
+<link rel="canonical" href="{{ page_url }}">
+<meta name="theme-color" content="#121212">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Mobaide">
+<meta property="og:url" content="{{ page_url }}">
+<meta property="og:title" content="{{ title }}">
+<meta property="og:description" content="{{ description }}">
+<meta property="og:image" content="{{ site_origin }}/static/site/img/og-localhost-preview.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{{ og_alt }}">
+<meta property="og:locale" content="en_US">
+
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{{ title }}">
+<meta name="twitter:description" content="{{ description }}">
+<meta name="twitter:image" content="{{ site_origin }}/static/site/img/og-localhost-preview.png">
+
+<link rel="icon" href="/static/site/img/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="apple-touch-icon" href="/static/site/img/apple-touch-icon.png?v={{ asset_version }}">
+{# Byte-identical to the landing page's preload and the @font-face url() —
+   see the note there on why the font carries no `?v=`. #}
+<link rel="preload" href="/static/site/fonts/DepartureMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/site/site.css?v={{ asset_version }}">
+{# Not deferred, for the same reason as on the landing page: its first
+   statement sets the `js` class the reveal start states key on. #}
+<script src="/static/site/site.js?v={{ asset_version }}"></script>
+
+{# A data block, not executable script — CSP's script-src does not apply.
+   The clip and poster URLs carry no `?v=`: crawlers key a video on its URL,
+   and the files answer without the query. #}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebPage",
+      "@id": "{{ page_url }}#page",
+      "url": "{{ page_url }}",
+      "name": "{{ title }}",
+      "description": "{{ description }}",
+      "inLanguage": "en",
+      "isPartOf": {"@type": "WebSite", "name": "Mobaide", "url": "{{ site_origin }}/"},
+      "breadcrumb": {"@id": "{{ page_url }}#breadcrumb"},
+      "about": {"@id": "{{ page_url }}#app"},
+      "primaryImageOfPage": "{{ site_origin }}/static/site/video/{{ slug }}-web.webp",
+      "video": [{% for clip in clips %}{"@id": "{{ page_url }}#video-{{ clip.platform }}"}{% if not loop.last %}, {% endif %}{% endfor %}]
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "{{ page_url }}#breadcrumb",
+      "itemListElement": [
+        {"@type": "ListItem", "position": 1, "name": "Mobaide", "item": "{{ site_origin }}/"},
+        {"@type": "ListItem", "position": 2, "name": "Dev server preview", "item": "{{ page_url }}"}
+      ]
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "{{ page_url }}#app",
+      "name": "Mobaide",
+      "url": "{{ site_origin }}/",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "Android, iOS, Web",
+      "description": "Mobaide runs AI coding agents on your own Windows, macOS or Linux computer and puts them on your phone and in your browser. Its preview opens a dev server from localhost on your phone, with hot reload.",
+      "downloadUrl": [
+        "https://play.google.com/store/apps/details?id=com.mobaide.app",
+        "https://apps.apple.com/app/id6797191741"
+      ],
+      "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}
+    }{% for clip in clips %},
+    {
+      "@type": "VideoObject",
+      "@id": "{{ page_url }}#video-{{ clip.platform }}",
+      "name": "Open a localhost page {{ clip.where }} with Mobaide",
+      "description": "In a chat {{ clip.where }}, Claude Code builds a gelato shop and starts its dev server. A tap on the localhost link opens the page, and three scoops land on the cone.",
+      "thumbnailUrl": "{{ site_origin }}/static/site/video/{{ slug }}-{{ clip.platform }}.webp",
+      "contentUrl": "{{ site_origin }}/static/site/video/{{ slug }}-{{ clip.platform }}.mp4",
+      "uploadDate": "{{ demo_upload_date }}",
+      "duration": "{{ clip.iso_duration }}",
+      "width": {{ clip.width }},
+      "height": {{ clip.height }}
+    }{% endfor %}
+  ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-head">
+  <a class="brand" href="/" aria-label="Mobaide home">
+    <img class="brand-mark" src="/static/site/img/wordmark.png?v={{ asset_version }}"
+         width="227" height="40" alt="Mobaide">
+  </a>
+  <nav class="site-nav" aria-label="Site">
+    <a href="#demo">Demo</a>
+    <a href="#how">How it works</a>
+    <a href="#stop">Stop a preview</a>
+    <a href="#faq">FAQ</a>
+    <a class="btn btn-ghost" href="{{ app_origin }}/login">Sign in</a>
+    <a class="nav-gh" href="https://github.com/syrax90/mobaide" rel="noopener" aria-label="Mobaide source code on GitHub" title="Source code on GitHub">
+      <svg width="20" height="20" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+    </a>
+  </nav>
+</header>
+
+<main id="main">
+
+  <section class="hero hero-agent">
+    <nav class="crumbs" aria-label="Breadcrumb">
+      <ol>
+        <li><a href="/">Mobaide</a></li>
+        <li aria-current="page">Dev server preview</li>
+      </ol>
+    </nav>
+    <p class="hero-kicker"><span class="chip chip-brand chip-sm">Preview</span> Localhost · iPhone · Android · Web</p>
+    <h1>Open localhost on your phone.</h1>
+    <p class="lede">
+      Your AI agent builds a page and starts the dev server on your computer.
+      Tap the <code>localhost</code> link in the chat, and the page opens on
+      the phone in your hand. Scroll it, tap it, break it, then tell the agent
+      what to fix. You need no deploy, no cable and no shared Wi-Fi.
+    </p>
+    {# Unmodified official badges — see docs/website.md, Store badge rules. #}
+    <div class="cta">
+      <a class="badge-link" href="https://play.google.com/store/apps/details?id=com.mobaide.app" rel="noopener">
+        <img src="/static/site/img/google-play-badge.png?v={{ asset_version }}"
+             width="323" height="125" alt="Get it on Google Play">
+      </a>
+      <a class="badge-link badge-apple" href="https://apps.apple.com/app/id6797191741" rel="noopener">
+        <img src="/static/site/img/app-store-badge.svg?v={{ asset_version }}"
+             width="120" height="40" alt="Download on the App Store">
+      </a>
+      <a class="btn" href="{{ app_origin }}/">Open the web app</a>
+    </div>
+  </section>
+
+  {{ demo.demo_switch(slug, clips, "Watch a localhost page open in the web app, on Android and on iPhone", "a localhost page", "Claude Code builds a gelato shop and starts its dev server, the localhost link in the chat opens the page, and three scoops land on the cone") }}
+
+  <section class="strip" aria-label="At a glance">
+    <ul class="strip-list">
+      <li><span class="px-bullet"></span>Works on <strong>any network</strong></li>
+      <li><span class="px-bullet"></span><strong>Hot reload</strong> works</li>
+      <li><span class="px-bullet"></span><strong>Finds the port</strong> for you</li>
+      <li><span class="px-bullet"></span>For <strong>your account only</strong></li>
+      <li><span class="px-bullet"></span><strong>Stop it</strong> with one tap</li>
+    </ul>
+  </section>
+
+  <section id="open" class="section" data-reveal>
+    <h2 class="h-pixel">Three taps from the chat to the page</h2>
+    <p class="section-lede">
+      Ask your agent to start the dev server. When it answers with a
+      <code>localhost</code> link, that link works on your phone too.
+    </p>
+    <ol class="scan-phones tap-steps">
+      <li class="shot">
+        <div class="device">
+          <img src="/static/site/img/shot-ios-preview-chat.webp?v={{ asset_version }}"
+               width="540" height="852" loading="lazy"
+               alt="A Claude Code chat in Mobaide for iPhone: the agent added a cone builder to the gelato shop, and says The dev server is running, with the link http://localhost:5173.">
+        </div>
+        <p class="tap-text"><span class="step-n">01</span><span>Tap the <strong>localhost link</strong> in the chat.</span></p>
+      </li>
+      <li class="shot">
+        <div class="device">
+          <img src="/static/site/img/shot-ios-preview-link.webp?v={{ asset_version }}"
+               width="540" height="852" loading="lazy"
+               alt="The question Open this link? over the chat. It points at port 5173 on the computer. The buttons are Open preview, Open link and Cancel.">
+        </div>
+        <p class="tap-text"><span class="step-n">02</span><span>Choose <strong>Open preview</strong>.</span></p>
+      </li>
+      <li class="shot">
+        <div class="device">
+          <img src="/static/site/img/shot-ios-preview-page.webp?v={{ asset_version }}"
+               width="540" height="852" loading="lazy"
+               alt="The gelato shop on the iPhone, served by the dev server on the computer: the cone builder with three scoops and the Order button.">
+        </div>
+        <p class="tap-text"><span class="step-n">03</span><span>Check the computer and the port, tap <strong>Open preview</strong> again, and use the page.</span></p>
+      </li>
+    </ol>
+  </section>
+
+  <section id="ports" class="section" data-reveal>
+    <div class="scan-step">
+      <div class="scan-step-text">
+        <h2 class="h-pixel">No link? It finds the port.</h2>
+        <p>
+          Choose <strong>Preview…</strong> in the ⋯ menu of any chat or
+          terminal. Mobaide lists the ports that the programs of this session
+          listen on, so you do not have to remember which one was 3000 and
+          which one was 5173.
+        </p>
+        <p>
+          Keep up to 8 previews open on one computer: the site, the admin
+          panel, the component library. Each one has its own
+          <strong>Stop</strong> button, and there are
+          <a href="#stop">more ways to stop a preview</a>.
+        </p>
+        <p>
+          Did you start the server yourself, in another window? Then use the
+          <strong>Another port…</strong> field.
+        </p>
+      </div>
+      <figure class="scan-shot">
+        <div class="scan-shot-frame">
+          <img src="/static/site/img/shot-web-preview-ports.webp?v={{ asset_version }}"
+               width="1124" height="929" loading="lazy"
+               alt="The Preview dialog: port 5173, node, detected in this session with an Open button; open previews on the ports 5173, 3000 and 4321, each with Open and Stop; and a field for another port.">
+        </div>
+      </figure>
+    </div>
+  </section>
+
+  <section id="hot-reload" class="section" data-reveal>
+    <h2 class="h-pixel">The code changes. So does your phone.</h2>
+    <p class="section-lede">
+      The preview carries the live connection of the dev server too. The agent
+      saves a file, and the open page on your phone updates by itself.
+    </p>
+    <div class="reload">
+      <div class="reload-text">
+        <div class="term px-frame">
+          <div class="term-bar"><span class="term-dot"></span>gelato-shop/src/shop.css</div>
+          <pre class="term-body"><code><span class="t-line c-dim">:root {</span>
+<span class="t-line diff-del">-  --shop: #ff9ebb;</span>
+<span class="t-line diff-add">+  --shop: #bfdc83;</span>
+<span class="t-line">   --cherry: #7a0c2e;</span></code></pre>
+        </div>
+        <p>
+          One line in the stylesheet, and the shop turns from pink to pistachio.
+          The scoops you picked stay on the cone, because the page did not
+          reload.
+        </p>
+        <p>
+          That is the whole loop: look at the page, go back to the chat, say
+          what is wrong, look again. With
+          <a href="/voice-input">voice input</a>, you do not even type it.
+        </p>
+      </div>
+      <div class="reload-phones">
+        <figure class="shot">
+          <div class="device">
+            <img src="/static/site/img/shot-ios-preview-pink.webp?v={{ asset_version }}"
+                 width="540" height="852" loading="lazy"
+                 alt="The gelato shop on an iPhone: a pink page, and a cone with lemon, blueberry and blood orange.">
+          </div>
+          <figcaption>Before the edit</figcaption>
+        </figure>
+        <figure class="shot">
+          <div class="device">
+            <img src="/static/site/img/shot-ios-preview-green.webp?v={{ asset_version }}"
+                 width="540" height="852" loading="lazy"
+                 alt="The same page a moment later: now pistachio green, with the same lemon, blueberry and blood orange on the cone.">
+          </div>
+          <figcaption>A moment later, not reloaded</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="how" class="section" data-reveal>
+    <h2 class="h-pixel">How the preview works</h2>
+    <p class="section-lede">
+      The dev server stays on your computer and answers there. You need no
+      public IP address and no port forwarding.
+    </p>
+    <ol class="flow">
+      <li class="flow-node">
+        <span class="flow-ico">
+          <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M2 3h20v8H2zM4 5v4h16V5z"/><path fill-rule="evenodd" d="M2 13h20v8H2zM4 15v4h16v-4z"/><rect x="6" y="6" width="2" height="2"/><rect x="6" y="16" width="2" height="2"/><rect x="10" y="6" width="6" height="2"/><rect x="10" y="16" width="6" height="2"/></svg>
+        </span>
+        <span class="step-n">01</span>
+        <h3>Your dev server</h3>
+        <p>
+          It listens on <code>localhost</code>, as always. To the server, each
+          request looks like a browser on the same computer, so the host checks
+          of Vite and Next.js pass and you change no settings.
+        </p>
+      </li>
+      <li class="flow-node">
+        <span class="flow-ico">
+          <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="8" y="2" width="4" height="2"/><rect x="6" y="4" width="2" height="4"/><rect x="12" y="4" width="2" height="4"/><rect x="9" y="6" width="2" height="9"/><rect x="11" y="11" width="8" height="2"/><rect x="17" y="13" width="2" height="7"/><rect x="5" y="13" width="4" height="2"/><rect x="7" y="15" width="2" height="4"/><rect x="9" y="19" width="8" height="2"/></svg>
+        </span>
+        <span class="step-n">02</span>
+        <h3>The Mobaide agent</h3>
+        <p>
+          It runs on the same computer. When you tap
+          <strong>Open</strong>, it connects to that one port, and to no
+          other.
+        </p>
+      </li>
+      <li class="flow-node">
+        <span class="flow-ico">
+          <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="2" y="7" width="14" height="2"/><rect x="12" y="3" width="2" height="4"/><rect x="14" y="5" width="2" height="6"/><rect x="16" y="7" width="2" height="2"/><rect x="12" y="9" width="2" height="4"/><rect x="8" y="15" width="14" height="2"/><rect x="10" y="11" width="2" height="4"/><rect x="8" y="13" width="2" height="6"/><rect x="6" y="15" width="2" height="2"/><rect x="10" y="17" width="2" height="4"/></svg>
+        </span>
+        <span class="step-n">03</span>
+        <h3>The relay</h3>
+        <p>
+          It gives the preview a web address of its own and passes each request
+          on. It does not store or log your pages.
+        </p>
+      </li>
+      <li class="flow-node">
+        <span class="flow-ico">
+          <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M6 1h12v22H6zM8 3v15h8V3z"/><rect x="11" y="19" width="2" height="2"/></svg>
+        </span>
+        <span class="step-n">04</span>
+        <h3>Your phone</h3>
+        <p>
+          The page opens in a browser tab: your touch, your keyboard, your
+          screen size.
+        </p>
+      </li>
+    </ol>
+  </section>
+
+  <section id="web-work" class="section" data-reveal>
+    <h2 class="h-pixel">Made for web work</h2>
+    <div class="grid grid-3 grid-compact scan-cards">
+
+      <article class="card notch">
+        <div class="card-head">
+          <span class="card-ico">
+            <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M6 1h12v22H6zM8 3v15h8V3z"/><rect x="11" y="19" width="2" height="2"/></svg>
+          </span>
+          <h3>The phone, not a simulation</h3>
+        </div>
+        <p>
+          A narrow desktop window does not show how a button feels under a
+          thumb, or what the keyboard hides. Test on the iPhone and the Android
+          phone you own.
+        </p>
+      </article>
+
+      <article class="card notch">
+        <div class="card-head">
+          <span class="card-ico">
+            <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M2 3h20v18H2zM4 5v14h16V5z"/><rect x="6" y="8" width="2" height="2"/><rect x="8" y="10" width="2" height="2"/><rect x="6" y="12" width="2" height="2"/><rect x="11" y="14" width="6" height="2"/></svg>
+          </span>
+          <h3>Any agent, or none</h3>
+        </div>
+        <p>
+          It works in the sessions of Claude Code, Codex CLI, Antigravity CLI,
+          OpenCode, GitHub Copilot CLI, Cursor CLI, Junie CLI and Pi, in your own
+          agent types, and in a plain terminal.
+        </p>
+      </article>
+
+      <article class="card notch">
+        <div class="card-head">
+          <span class="card-ico">
+            <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="2" y="10" width="4" height="4"/><rect x="6" y="11" width="5" height="2"/><rect x="11" y="5" width="2" height="14"/><rect x="13" y="5" width="5" height="2"/><rect x="13" y="17" width="5" height="2"/><rect x="18" y="4" width="4" height="4"/><rect x="18" y="16" width="4" height="4"/></svg>
+          </span>
+          <h3>Straight to the right page</h3>
+        </div>
+        <p>
+          A link such as <code>localhost:3000/cart?step=2</code> opens at that
+          path. The agent can send you to the exact screen it changed.
+        </p>
+      </article>
+
+      <article class="card notch">
+        <div class="card-head">
+          <span class="card-ico">
+            <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M2 3h20v14H2zM4 5v10h16V5z"/><rect x="10" y="17" width="4" height="3"/><rect x="7" y="20" width="10" height="2"/></svg>
+          </span>
+          <h3>On another computer too</h3>
+        </div>
+        <p>
+          In the web app, a preview opens in a new browser tab. Look at the
+          desktop layout on your laptop while the code runs on the machine at
+          home.
+        </p>
+      </article>
+
+      <article class="card notch">
+        <div class="card-head">
+          <span class="card-ico">
+            <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M2 3h20v13H2zM4 5v9h16V5z"/><rect x="5" y="16" width="4" height="2"/><rect x="5" y="18" width="2" height="2"/><rect x="7" y="7" width="10" height="2"/><rect x="7" y="10" width="6" height="2"/></svg>
+          </span>
+          <h3>Fix it where you saw it</h3>
+        </div>
+        <p>
+          The page and the chat are on the same phone. Send a screenshot of the
+          broken part, and the agent works on it at once.
+        </p>
+      </article>
+
+      <article class="card notch">
+        <div class="card-head">
+          <span class="card-ico">
+            <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M6 2h12v2h2v2h2v12h-2v2h-2v2H6v-2H4v-2H2V6h2V4h2zM6 6v2H4v8h2v2h2v2h8v-2h2v-2h2V8h-2V6h-2V4H8v2z"/><rect x="11" y="7" width="2" height="6"/><rect x="13" y="13" width="3" height="2"/></svg>
+          </span>
+          <h3>It closes by itself</h3>
+        </div>
+        <p>
+          Did you forget a preview? It closes after 2 hours without traffic,
+          and after 24 hours in any case. When you are done sooner,
+          <a href="#stop">stop it yourself</a>.
+        </p>
+      </article>
+
+    </div>
+  </section>
+
+  <section id="stop" class="section" data-reveal>
+    <h2 class="h-pixel">Stop sharing a port at any time</h2>
+    <p class="section-lede">
+      A port is open only while its preview is open. Stop the preview in a
+      session or in the settings of the computer. Your dev server keeps running
+      in both cases.
+    </p>
+    <ul class="stop-ways">
+      <li class="stop-way">
+        <div class="device">
+          <img src="/static/site/img/shot-ios-preview-stop.webp?v={{ asset_version }}"
+               width="540" height="852" loading="lazy"
+               alt="The Preview sheet over a chat on an iPhone. Under Open previews, the ports 4321, 3000 and 5173 each have an Open and a Stop button.">
+        </div>
+        <div class="stop-way-text">
+          <h3>In a session</h3>
+          <ol>
+            <li>Open the ⋯ menu of the chat or terminal.</li>
+            <li>Choose <strong>Preview…</strong></li>
+            <li>Tap <strong>Stop</strong> beside the port.</li>
+          </ol>
+          <p>
+            The list shows every open preview of the computer, also those from
+            your other sessions.
+          </p>
+        </div>
+      </li>
+      <li class="stop-way">
+        <div class="device">
+          <img src="/static/site/img/shot-android-preview-settings.webp?v={{ asset_version }}"
+               width="540" height="852" loading="lazy"
+               alt="The settings of a computer named MacBook Pro on Android. Under Previews: Allow previews is on, and the ports 4321, 3000 and 5173 each have a Stop button. The session of port 3000 is closed.">
+        </div>
+        <div class="stop-way-text">
+          <h3>In the settings of the computer</h3>
+          <ol>
+            <li>In the list of agents, open the ⋯ menu of the computer.</li>
+            <li>Choose <strong>Settings</strong>.</li>
+            <li>Under <strong>Previews</strong>, tap <strong>Stop</strong> beside the port.</li>
+          </ol>
+          <p>
+            A preview can stay open after its session closed. Here you find it
+            and stop it, without a new session.
+          </p>
+        </div>
+      </li>
+    </ul>
+
+    <h3 class="h-pixel spec-title">Every way to close a port</h3>
+    <dl class="spec">
+      <div class="spec-row">
+        <dt>One port</dt>
+        <dd>Tap <strong>Stop</strong> beside it, in a session or in the settings of the computer.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>All ports</dt>
+        <dd>Turn off <a href="#allow"><strong>Allow previews</strong></a> in the settings of the computer. Every open preview closes, and nobody can open a new one.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>At the computer</dt>
+        <dd>Run <code class="code-long">mobaide-agent previews refuse</code> in a terminal. It does the same as the switch, within a few seconds.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>By itself</dt>
+        <dd>A preview closes after 2 hours without traffic, and 24 hours after you opened it. A restart of the Mobaide agent closes every preview too.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>What does not close it</dt>
+        <dd>Closing the browser tab or the session. Use <strong>Stop</strong> when you want the port closed at once.</dd>
+      </div>
+    </dl>
+  </section>
+
+  <section id="allow" class="section" data-reveal>
+    <h2 class="h-pixel">Allow previews on your computer</h2>
+    <p class="section-lede">
+      <strong>Allow previews</strong> decides if a computer can share its ports
+      at all. Each computer has its own switch, and the switch counts for all
+      your devices.
+    </p>
+    <div class="scan-step">
+      <div class="scan-step-text">
+        <ol class="allow-steps">
+          <li>In the list of agents, open the <strong>Settings</strong> of the
+            computer: from its ⋯ menu in the phone apps, from its card in the
+            web app.</li>
+          <li>Under <strong>Previews</strong>, turn
+            <strong>Allow previews</strong> on or off.</li>
+        </ol>
+        <p>
+          A shorter way: when previews are off, <strong>Preview…</strong> in a
+          session says so, and its <strong>Agent settings</strong> button brings
+          you to the switch.
+        </p>
+      </div>
+      <div class="allow-shots">
+        <figure class="scan-shot">
+          <div class="scan-shot-frame">
+            <img src="/static/site/img/shot-web-preview-off.webp?v={{ asset_version }}"
+                 width="1012" height="304" loading="lazy"
+                 alt="The Preview dialog of a session: Previews are turned off for this computer, with an Agent settings button.">
+          </div>
+          <figcaption class="tap-text"><span class="step-n">01</span><span>Previews are off. Tap <strong>Agent settings</strong>.</span></figcaption>
+        </figure>
+        <figure class="scan-shot">
+          <div class="scan-shot-frame">
+            <img src="/static/site/img/shot-web-preview-allow.webp?v={{ asset_version }}"
+                 width="1052" height="348" loading="lazy"
+                 alt="The Previews section in the settings of the computer: Allow previews is on, and no previews are open.">
+          </div>
+          <figcaption class="tap-text"><span class="step-n">02</span><span>Turn on <strong>Allow previews</strong>. Now you can open a port.</span></figcaption>
+        </figure>
+      </div>
+    </div>
+
+    <div class="reload allow-more">
+      <dl class="spec">
+        <div class="spec-row">
+          <dt>“Encrypted devices only” is off</dt>
+          <dd>Previews are allowed from the start. You have nothing to set up.</dd>
+        </div>
+        <div class="spec-row">
+          <dt>“Encrypted devices only” is on</dt>
+          <dd>This setting of the computer refuses every device that is not encrypted. Previews are then off until you allow them, because our relay can read a preview page. Turn the switch on in the phone app and confirm, or use the command. A browser can turn it off there, but not on.</dd>
+        </div>
+      </dl>
+      <div class="term px-frame">
+        <div class="term-bar"><span class="term-dot"></span>Terminal on the computer</div>
+        <pre class="term-body"><code><span class="t-line c-dim"># Is it on or off?</span>
+<span class="t-line">mobaide-agent previews</span>
+<span class="t-line c-dim"># Turn previews on</span>
+<span class="t-line">mobaide-agent previews allow</span>
+<span class="t-line c-dim"># Turn them off and close every port</span>
+<span class="t-line">mobaide-agent previews refuse</span></code></pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="privacy" class="section" data-reveal>
+    <h2 class="h-pixel">Who can see your page</h2>
+    <dl class="spec">
+      <div class="spec-row">
+        <dt>Who can open it</dt>
+        <dd>Only your own Mobaide account. Another person who gets the address cannot see the page.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>What is open</dt>
+        <dd>Only the ports that you open, with one tap for each. A preview cannot reach the other ports of your computer.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>What we see</dt>
+        <dd>The page passes the Mobaide relay and Cloudflare, and both can read it on its way to you. The relay does not store or log it. Do not preview pages that show passwords or keys.</dd>
+      </div>
+    </dl>
+  </section>
+
+  <section id="requirements" class="section" data-reveal>
+    <h2 class="h-pixel">What it needs</h2>
+    <dl class="spec">
+      <div class="spec-row">
+        <dt>Your computer</dt>
+        <dd>The Mobaide agent on Windows, macOS or Linux, paired with your phone or browser. The computer must be on.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>Your phone</dt>
+        <dd>Mobaide for Android or iPhone. On another computer, the web app at app.mobaide.com.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>Versions</dt>
+        <dd>Android 3.7.26, iPhone 1.1.25 and Mobaide agent 0.3.52, or newer.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>The dev server</dt>
+        <dd>Plain HTTP on a <code>localhost</code> port from 1024 to 65535, for example Vite, Next.js or Astro.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>Traffic</dt>
+        <dd>2 GB a day for each account, and 512 MB while the account is newer than 7 days or its e-mail address is not verified. One response can have 50 MB, one upload 10 MB.</dd>
+      </div>
+    </dl>
+  </section>
+
+  <section id="faq" class="section" data-reveal>
+    <h2 class="h-pixel">Questions</h2>
+    <div class="faq">
+
+      <details>
+        <summary>How do I open localhost on my iPhone or Android phone?</summary>
+        <p>
+          Install the Mobaide agent on your computer and pair the app with one QR
+          scan. Start your dev server in a Mobaide session. Then tap its
+          <code>localhost</code> link in the chat, or choose
+          <strong>Preview…</strong> in the ⋯ menu, and tap <strong>Open</strong>
+          beside the port.
+        </p>
+      </details>
+
+      <details>
+        <summary>Does my phone have to be on the same Wi-Fi?</summary>
+        <p>
+          No. The page travels through the Mobaide relay, so your phone can use
+          mobile data, a hotel network or another office. You also do not have to
+          start the server with <code>--host</code>.
+        </p>
+      </details>
+
+      <details>
+        <summary>Does hot reload work?</summary>
+        <p>
+          Yes, over the same path as the page. The exception is a dev server that
+          sends its hot reload traffic to a port of its own, for example with
+          <code class="code-long">server.hmr.clientPort</code> in Vite.
+        </p>
+      </details>
+
+      <details>
+        <summary>How do I stop sharing a port?</summary>
+        <p>
+          Tap <strong>Stop</strong> beside the port: in a session under
+          ⋯ → <strong>Preview…</strong>, or in the settings of the computer
+          under <strong>Previews</strong>. To close every port, turn off
+          <strong>Allow previews</strong> there, or run
+          <code class="code-long">mobaide-agent previews refuse</code> at the
+          computer.
+        </p>
+      </details>
+
+      <details>
+        <summary>Does Stop also stop my dev server?</summary>
+        <p>
+          No. It closes only the way from your phone to the port. The dev server
+          keeps running on your computer, and you can open a new preview of it
+          at any time.
+        </p>
+      </details>
+
+      <details>
+        <summary>Why are previews off on my computer?</summary>
+        <p>
+          <strong>Allow previews</strong> is off in the settings of that
+          computer, or the computer accepts encrypted devices only and you did
+          not allow previews there yet. In both cases, open the settings of the
+          computer in the phone app and turn on <strong>Allow previews</strong>.
+        </p>
+      </details>
+
+      <details>
+        <summary>Why does the app ask me to secure this device first?</summary>
+        <p>
+          The computer already has an encrypted device. From then on, only
+          encrypted devices can open and stop its previews. Follow the steps
+          under <strong>Secure this computer</strong>, then try again.
+        </p>
+      </details>
+
+      <details>
+        <summary>Why is there no Preview… in my menu?</summary>
+        <p>
+          Your app is older than this feature. Update Mobaide in Google Play or
+          the App Store. If the app then asks you to update Mobaide on the
+          computer, do that too.
+        </p>
+      </details>
+
+      <details>
+        <summary>Can I send the preview to a client or a teammate?</summary>
+        <p>
+          No. A preview opens only for your own account. It is there to test your
+          work, not to publish it. To show it to others, put the site on a
+          staging server.
+        </p>
+      </details>
+
+      <details>
+        <summary>Why is my port not in the list?</summary>
+        <p>
+          The list shows the ports of programs that this session started. A
+          server from another window, or one that moved itself to the background,
+          can be missing. Type its port into the
+          <strong>Another port…</strong> field.
+        </p>
+      </details>
+
+      <details>
+        <summary>What does not work?</summary>
+        <p>
+          A dev server that uses HTTPS. A sign-in that sends you back to
+          <code>localhost</code>, as many OAuth setups do. And links or images
+          that your page loads from a full
+          <code class="code-long">http://localhost</code> address: use relative
+          addresses, such as <code>/api/cart</code>.
+        </p>
+      </details>
+
+      <details>
+        <summary>Is it free?</summary>
+        <p>
+          Yes. Previews are part of Mobaide, which has no subscription and no
+          paywalled features. The daily traffic limit above is the same for
+          everyone.
+        </p>
+      </details>
+
+    </div>
+  </section>
+
+  <section class="section section-tight" data-reveal>
+    <h2 class="chips-title">More from Mobaide</h2>
+    <ul class="chips" aria-label="More from Mobaide">
+      <li><a class="chip chip-link" href="/auto-scan">Auto Scan</a></li>
+      <li><a class="chip chip-link" href="/voice-input">Voice input</a></li>
+      <li><a class="chip chip-link" href="/agents/claude-code">Claude Code</a></li>
+      <li><a class="chip chip-link" href="/agents/codex">Codex CLI</a></li>
+      <li><a class="chip chip-link" href="/">All features</a></li>
+    </ul>
+  </section>
+
+  <section class="section" data-reveal>
+    <div class="cta-panel notch">
+      <h2 class="h-pixel">Hold your next page in your hand</h2>
+      <p class="section-lede">
+        Install the agent on your computer, pair your phone with one QR scan,
+        and tap your first localhost link.
+      </p>
+      <div class="cta">
+        <a class="badge-link" href="https://play.google.com/store/apps/details?id=com.mobaide.app" rel="noopener">
+          <img src="/static/site/img/google-play-badge.png?v={{ asset_version }}"
+               width="323" height="125" alt="Get it on Google Play" loading="lazy">
+        </a>
+        <a class="badge-link badge-apple" href="https://apps.apple.com/app/id6797191741" rel="noopener">
+          <img src="/static/site/img/app-store-badge.svg?v={{ asset_version }}"
+               width="120" height="40" alt="Download on the App Store" loading="lazy">
+        </a>
+      </div>
+      <div class="cta">
+        <a class="btn" href="{{ app_origin }}/">Open the web app</a>
+        <a class="btn btn-ghost" href="/#how">Install the agent</a>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+{% include "_site_foot.html" %}
+</body>
+</html>
