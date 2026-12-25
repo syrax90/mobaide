@@ -94,7 +94,7 @@ CLAUDE_ADAPTER = NpmAdapter(
     "@agentclientprotocol/claude-agent-acp", "0.110.1", "claude-agent-acp", "2026-11-24T00:00:00Z"
 )
 CODEX_ADAPTER = NpmAdapter(
-    "@agentclientprotocol/codex-acp", "2.13.0", "codex-acp", "2026-12-03T00:00:00Z"
+    "@agentclientprotocol/codex-acp", "2.16.1", "codex-acp", "2026-12-17T00:00:00Z"
 )
 CLAUDE_ACP_PACKAGE = CLAUDE_ADAPTER.spec
 CLAUDE_ACP_BIN = CLAUDE_ADAPTER.bin_name
@@ -160,6 +160,9 @@ JUNIE_SIGN_IN_HINT = (
     "and turn on Terminal UI. Sign in on Junie's welcome screen, then come back "
     "and tap Restart, or start a new Junie session with Terminal UI off."
 )
+# codex-acp streams the provider's reason as text, then fails the prompt with
+# "Internal error" and this ``data.message``.
+CODEX_ERROR_HINTS = {"Codex turn failed.": "The Codex turn failed."}
 # What ``junie --acp=true`` answers a prompt with when no model can take it.
 JUNIE_ERROR_HINTS = {
     "model_not_available": (
@@ -298,7 +301,7 @@ class ChatLaunchPlan:
     # The agent writes its tool titles in Markdown (code spans).
     markdown_titles: bool = False
     # What to tell the user instead of an agent error, by the error's
-    # ``data.reason``.
+    # ``data.reason`` or ``data.message``.
     error_hints: Mapping[str, str] = field(default_factory=dict)
     # Tool call id prefixes of permission requests that are the user's own
     # decision (a plan to accept): never accepted by ``auto_approve``, and
@@ -1141,6 +1144,10 @@ class CodexChatSpec(_AdapterSpec):
         spec = await self._launcher.build(target, options, session_id=None, require_auth=False)
         codex_bin = self._codex_bin()
         env = self._adapter_env(spec.env, codex_bin)
+        # Without it the adapter reports the mode nearest to the thread's own
+        # permissions and, until a mode is set, keeps their approval policy and
+        # reviewer: a required mode that looks applied already would not be.
+        env["INITIAL_AGENT_MODE"] = codex_mode(options)
         shared = False
         if codex_bin:
             bridge = await asyncio.get_running_loop().run_in_executor(
@@ -1168,6 +1175,7 @@ class CodexChatSpec(_AdapterSpec):
             subagents=True,
             fork_at_answer=True,
             fork_aside=True,
+            error_hints=CODEX_ERROR_HINTS,
         )
 
     def _shared_codex_path(

@@ -404,6 +404,48 @@ class TestCodexIsTrusted:
         config.write_text(_codex_entries({repo: "untrusted", src: "trusted"}), encoding="utf-8")
         assert _codex_trust(src, config).is_trusted() is True
 
+    @pytest.mark.parametrize(
+        ("records", "level"),
+        [
+            ({"lower": "trusted"}, "trusted"),
+            ({"lower": "untrusted", "as-is": "trusted"}, "untrusted"),
+            ({"as-is": "trusted", "upper": "untrusted"}, "untrusted"),
+            ({}, None),
+        ],
+        ids=["written-by-codex", "lower-case-first", "then-sorted", "none"],
+    )
+    def test_on_windows_the_ascii_case_of_a_recorded_folder_does_not_count(
+        self, tmp_path, monkeypatch, records, level
+    ):
+        """Codex 0.173 on Windows records folders in lower case. A missed
+        "untrusted" record got a "trusted" one beside it."""
+        monkeypatch.setattr("mobaide.acp.trust.sys.platform", "win32")
+        project = _project(tmp_path, "Ä App")
+        folder = os.path.realpath(project)
+        as_bytes = folder.encode()
+        spelled = {
+            "as-is": folder,
+            "lower": as_bytes.lower().decode(),
+            "upper": as_bytes.upper().decode(),
+        }
+        config = tmp_path / "config.toml"
+        config.write_text(
+            "".join(
+                f"[projects.{json.dumps(spelled[name], ensure_ascii=False)}]\n"
+                f"trust_level = {json.dumps(recorded)}\n\n"
+                for name, recorded in records.items()
+            ),
+            encoding="utf-8",
+        )
+        before = config.read_bytes()
+        trust = _codex_trust(project, config)
+
+        assert trust.is_trusted() is (level == "trusted")
+        assert ("marks this folder as untrusted" in trust.prompt_text) is (level == "untrusted")
+        if level is not None:
+            assert trust.grant() is False
+            assert config.read_bytes() == before
+
     def test_an_entry_without_a_trust_level_stops_the_lookup(self, tmp_path):
         repo = _repo(_project(tmp_path, "cloned"))
         src = repo / "src"
@@ -530,14 +572,27 @@ class TestCodexGrant:
 
     @pytest.mark.parametrize("level", ["trusted", "untrusted"])
     def test_a_folder_already_listed_is_left_alone(self, tmp_path, level):
-        """Editing the user's own table could break their formatting: the
-        trust then lasts for this session only."""
+        """Editing the user's own table could break their formatting."""
         project = _project(tmp_path)
         config = tmp_path / "config.toml"
         config.write_text(_codex_entries({project: level}), encoding="utf-8")
         before = config.read_text(encoding="utf-8")
 
         assert _codex_trust(project, config).grant() is False
+
+        assert config.read_text(encoding="utf-8") == before
+
+    def test_an_untrusted_subfolder_does_not_get_its_repository_trusted(self, tmp_path):
+        """The record goes to the repository root, but Codex reads the
+        subfolder's own record first: a new one would trust only the rest."""
+        repo = _repo(_project(tmp_path, "cloned"))
+        src = repo / "src"
+        src.mkdir()
+        config = tmp_path / "config.toml"
+        config.write_text(_codex_entries({src: "untrusted"}), encoding="utf-8")
+        before = config.read_text(encoding="utf-8")
+
+        assert _codex_trust(src, config).grant() is False
 
         assert config.read_text(encoding="utf-8") == before
 
