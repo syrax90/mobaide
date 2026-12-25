@@ -1478,7 +1478,7 @@ if cd -P -- "\$PREFIX" 2>/dev/null && [ "\$(pwd -P)" = "\$PREFIX" ]; then
         custom_agent_types.json custom_agent_types.json.bak \\
         agent_settings.json terminal_size.json \\
         antigravity-gemini-key antigravity-key-settings.json \\
-        secure_channel voice voice-fake voice-cleanup voice-cleanup-cursor python
+        chat_sessions secure_channel voice voice-fake voice-cleanup voice-cleanup-cursor python
     cd /
     rmdir -- "\$PREFIX" 2>/dev/null || true
 fi
