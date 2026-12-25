@@ -195,6 +195,29 @@ struct CopilotSandboxRows: View {
     }
 }
 
+/// The Copilot Fusion tier (Copilot step only, not Auto Scan); nil is Off.
+struct CopilotFusionRows: View {
+    let tier: Binding<String?>
+
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        Picker("Copilot Fusion", selection: tier) {
+            Text("Off").tag(String?.none)
+            ForEach(CreateSessionModel.copilotFusionTiers, id: \.self) {
+                Text($0.capitalized).tag(String?.some($0))
+            }
+        }
+        Text(
+            "Copilot picks the model for each task. High and Max can use more than one model and "
+                + "more AI credits, and need a Copilot plan that includes them. Off uses the model "
+                + "set in Copilot. Needs Copilot 1.0.124+."
+        )
+        .font(.footnote)
+        .foregroundStyle(colors.textMuted)
+    }
+}
+
 struct CursorOptionRows: View {
     let force: Binding<Bool>
 

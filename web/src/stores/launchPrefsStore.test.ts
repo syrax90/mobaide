@@ -43,7 +43,12 @@ const ANTIGRAVITY_BLOB = {
   terminalUi: true,
 };
 
-const COPILOT_BLOB = { allowAll: true, sandbox: true, terminalUi: true };
+const COPILOT_BLOB = {
+  allowAll: true,
+  sandbox: true,
+  fusionTier: 'high',
+  terminalUi: true,
+} as const;
 
 const CURSOR_BLOB = { force: true, terminalUi: true };
 
@@ -231,11 +236,14 @@ describe('hydration', () => {
     expect((await rehydrateWith({ copilot: { allowAll: true } })).copilot).toEqual({
       allowAll: true,
       sandbox: false,
+      fusionTier: null,
       terminalUi: false,
     });
     // A hand-edited value must never turn "allow all" on.
     expect((await rehydrateWith({ copilot: { ...COPILOT_BLOB, allowAll: 'yes' } })).copilot).toBeNull();
     expect((await rehydrateWith({ copilot: { ...COPILOT_BLOB, sandbox: 'yes' } })).copilot).toBeNull();
+    // The agent refuses a launch with a tier it does not know.
+    expect((await rehydrateWith({ copilot: { ...COPILOT_BLOB, fusionTier: 'ultra' } })).copilot).toBeNull();
     expect((await rehydrateWith({ copilot: [COPILOT_BLOB] })).copilot).toBeNull();
     expect((await rehydrateWith({ claude: CLAUDE_BLOB })).copilot).toBeNull();
   });

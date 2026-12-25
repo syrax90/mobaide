@@ -522,6 +522,36 @@ class TestCliVersion:
         assert cli_version(cli) == (1, 0, 0)
         assert runs.read_text().count("run") == 2
 
+    @pytest.mark.parametrize(
+        ("now", "refused_with"),
+        [('echo "1.0.124"', None), ('echo "1.0.101"', "1.0.101"), ("exit 1", "1.0.100")],
+        ids=["updated", "still-too-old", "second-read-fails"],
+    )
+    async def test_a_refusal_reads_the_version_again_past_the_cache(
+        self, tmp_path, now, refused_with
+    ):
+        """An npm Copilot updates itself behind a loader file that never
+        changes: the cached old version must not refuse the new one until the
+        agent restarts."""
+        package = tmp_path / "package"
+        package.write_text('echo "1.0.100"\n', encoding="utf-8")
+        cli = _fake_cli(tmp_path / "cli", f'. "{package}"\n')
+        assert cli_version(cli) == (1, 0, 100)
+        package.write_text(f"{now}\n", encoding="utf-8")
+
+        # The second launch must not pass on what the first one left in the cache.
+        for _launch in range(2):
+            check = cli_launcher.require_feature_version(
+                cli, dict(os.environ), (1, 0, 124),
+                feature="Copilot Fusion", product="GitHub Copilot CLI",
+                update_command="copilot update", alternative="set Copilot Fusion to Off",
+            )
+            if refused_with is None:
+                await check
+            else:
+                with pytest.raises(ValueError, match=f"This PC has {refused_with}:"):
+                    await check
+
 
 @skip_if_not_linux
 class TestCliHelpText:

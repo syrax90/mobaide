@@ -116,6 +116,8 @@ final class CreateSessionModel {
     static let reasoningEfforts = ["minimal", "low", "medium", "high"]
     static let codexSandboxes = ["read-only", "workspace-write", "danger-full-access"]
     static let codexApprovals = ["on-request", "never"]
+    /// As the wire's `fusion_tier` spells them.
+    static let copilotFusionTiers = ["standard", "high", "max"]
 
     private(set) var step: Step = .workspaceSelect
     private(set) var workspaces: [WorkspaceInfo] = [] {
@@ -316,6 +318,10 @@ final class CreateSessionModel {
     var copilotSandbox = false
     /// `capabilities.cli.copilot.sandbox`: an older agent drops the field.
     private(set) var copilotSandboxSupported = false
+    /// Copilot Fusion at this tier (`copilotFusionTiers`); nil is Off.
+    var copilotFusionTier: String?
+    /// `capabilities.cli.copilot.fusion_tier`: an older agent drops the field.
+    private(set) var copilotFusionSupported = false
     /// Off by default: a Copilot session opens in the chat view whenever the
     /// agent can run it.
     var copilotTerminalUI = false
@@ -926,6 +932,7 @@ final class CreateSessionModel {
         copilotAvailable = version.cliAvailable("copilot")
         copilotNeedsAgentUpdate = !version.cliKnown("copilot")
         copilotSandboxSupported = version.cliFeature("copilot", "sandbox")
+        copilotFusionSupported = version.cliFeature("copilot", "fusion_tier")
         cursorAvailable = version.cliAvailable("cursor")
         cursorNeedsAgentUpdate = !version.cliKnown("cursor")
         junieAvailable = version.cliAvailable("junie")
@@ -1478,10 +1485,13 @@ final class CreateSessionModel {
             await refreshCustomTypes()
         } catch {
             submitting = false
-            // The agent's own reason, not the raw HTTP body.
-            let reason = (error as? APIError).flatMap { ConflictDetail.stringOrNil(from: $0.errorBody) }
-            self.error = "Failed to create session: \(reason ?? String(describing: error))"
+            self.error = "Failed to create session: \(Self.failureReason(error))"
         }
+    }
+
+    /// The agent's own reason, not the raw HTTP body.
+    private static func failureReason(_ error: any Error) -> String {
+        (error as? APIError).flatMap { ConflictDetail.stringOrNil(from: $0.errorBody) } ?? String(describing: error)
     }
 
     /// The relay's proto-gate 409 carries a top-level marker (unlike the codex
@@ -2032,6 +2042,7 @@ final class CreateSessionModel {
         CopilotOptionsModel(
             allow_all: copilotAllowAll,
             sandbox: copilotSandbox && copilotSandboxSupported,
+            fusion_tier: copilotFusionSupported ? copilotFusionTier : nil,
             worktree: worktree,
             branch_name: branchName,
             base_branch: baseBranch
@@ -2202,7 +2213,7 @@ final class CreateSessionModel {
             error = Self.chatUnavailableMessage(Self.chatUnavailableDetail(apiError.errorBody))
         } catch {
             submitting = false
-            self.error = "Failed to continue the session: \(String(describing: error))"
+            self.error = "Failed to continue the session: \(Self.failureReason(error))"
         }
     }
 
@@ -2298,6 +2309,7 @@ final class CreateSessionModel {
             preferencesStore.setLastUsedCopilotOptions(CopilotLaunchPrefs(
                 allowAll: copilotAllowAll,
                 sandbox: copilotSandbox,
+                fusionTier: copilotFusionTier,
                 terminalUI: copilotTerminalUI
             ))
         case .cursor:
@@ -2372,6 +2384,7 @@ final class CreateSessionModel {
         if let copilot = preferencesStore.getLastUsedCopilotOptions() {
             copilotAllowAll = copilot.allowAll
             copilotSandbox = copilot.sandbox
+            copilotFusionTier = copilot.fusionTier
             copilotTerminalUI = copilot.terminalUI
         }
         if let cursor = preferencesStore.getLastUsedCursorOptions() {

@@ -367,8 +367,33 @@ describe('ConfigStep — GitHub Copilot', () => {
     fireEvent.click(terminalChoice());
 
     const next = actions.reduce(wizardReducer, STATE);
-    expect(next.copilot).toEqual({ allowAll: true, sandbox: false, terminalUi: true });
+    expect(next.copilot).toEqual({
+      allowAll: true,
+      sandbox: false,
+      fusionTier: null,
+      terminalUi: true,
+    });
     expect({ ...next, copilot: STATE.copilot }).toEqual(STATE);
+  });
+
+  it('offers Copilot Fusion, with Off as null, only where the agent knows the option', () => {
+    const high = { ...STATE, copilot: { ...STATE.copilot, fusionTier: 'high' as const } };
+    const version = (copilot: Record<string, boolean>): AgentVersionInfo => ({
+      ...versionWithChat({}),
+      capabilities: { cli: { copilot } },
+    });
+
+    renderStep('copilot', high, version({ available: true, sandbox: true }));
+    expect(screen.queryByLabelText('Copilot Fusion')).not.toBeInTheDocument();
+    cleanup();
+
+    const actions = renderStep('copilot', high, version({ available: true, fusion_tier: true }));
+    const choice = screen.getByLabelText('Copilot Fusion');
+    expect(choice).toHaveDisplayValue('High');
+    fireEvent.change(choice, { target: { value: 'max' } });
+    expect(actions.reduce(wizardReducer, high).copilot.fusionTier).toBe('max');
+    fireEvent.change(choice, { target: { value: '' } });
+    expect(actions.reduce(wizardReducer, high).copilot.fusionTier).toBeNull();
   });
 
   it('holds Terminal where the PC has no Copilot chat', () => {

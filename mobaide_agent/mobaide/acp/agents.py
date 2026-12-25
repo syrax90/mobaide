@@ -37,6 +37,7 @@ from mobaide.core.claude_launcher import (
     is_npm_global_shim,
 )
 from mobaide.core.hook_settings import HOOK_TOKEN_ENV
+from mobaide.core.copilot_launcher import copilot_fusion_args
 from mobaide.core.host_path import which_first
 from mobaide.core.pi_launcher import PI_CODE_MODE_ARGS
 from mobaide.core.cli_launcher import (
@@ -143,6 +144,15 @@ OPENCODE_SIGN_IN_HINT = (
 COPILOT_HINT = (
     "GitHub Copilot CLI is not installed on the PC. Install it with "
     "`npm install -g @github/copilot`, then try again."
+)
+# Part of the error with which ``copilot --acp`` refuses a Copilot Fusion tier
+# that the account cannot use (``session/new`` and ``session/load``).
+COPILOT_TIER_REFUSED = 'Auto preference "'
+COPILOT_TIER_HINT = (
+    "GitHub Copilot did not accept Copilot Fusion {tier} for your account. Your "
+    "Copilot plan may not include it. Close this chat. Then, in New session, set "
+    "Copilot Fusion to another tier or to Off, and start or continue the session "
+    "again."
 )
 CURSOR_HINT = (
     "Cursor CLI is not installed on the PC. Install it with "
@@ -307,6 +317,8 @@ class ChatLaunchPlan:
     # What to tell the user instead of an agent error, by the error's
     # ``data.reason`` or ``data.message``.
     error_hints: Mapping[str, str] = field(default_factory=dict)
+    # The same for an error without a ``data.reason``, by a text in its message.
+    error_text_hints: Mapping[str, str] = field(default_factory=dict)
     # Tool call id prefixes of permission requests that are the user's own
     # decision (a plan to accept): never accepted by ``auto_approve``, and
     # never shown as tool cards.
@@ -1556,12 +1568,21 @@ class CopilotChatSpec(_ChatSpecBase):
         # Before the launcher can create a worktree.
         argv = self._argv()
         fake = argv == fake_agent_argv(self.fake_flavor)
-        if options.sandbox and self._fixed_command() is None:
-            # Copilot 1.0.103+ honours it in ACP, also on session/load. The
-            # sandbox grants the session/new folder, not the process cwd.
-            argv.append("--sandbox")
-        cwd = await self._launcher.resolve_cwd(target, options)
         env = self._launcher.build_env(target)
+        error_text_hints: dict[str, str] = {}
+        if self._fixed_command() is None:
+            if options.sandbox:
+                # Copilot 1.0.103+ honours it in ACP, also on session/load. The
+                # sandbox grants the session/new folder, not the process cwd.
+                argv.append("--sandbox")
+            if options.fusion_tier is not None:
+                await self._launcher.check_fusion_version(env)
+                # Honoured on session/load too.
+                argv += copilot_fusion_args(options)
+                error_text_hints[COPILOT_TIER_REFUSED] = COPILOT_TIER_HINT.format(
+                    tier=options.fusion_tier.capitalize()
+                )
+        cwd = await self._launcher.resolve_cwd(target, options)
         return ChatLaunchPlan(
             argv=argv,
             env=env,
@@ -1582,6 +1603,7 @@ class CopilotChatSpec(_ChatSpecBase):
             ),
             client_meta=COPILOT_CLIENT_META if options.auto_scan else COPILOT_USER_CLIENT_META,
             wakes_after_turn=True,
+            error_text_hints=error_text_hints,
         )
 
 

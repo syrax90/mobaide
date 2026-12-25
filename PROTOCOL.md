@@ -1650,6 +1650,29 @@ Additive delta within proto-v7 (2026-11-21): **one chat state key. No version bu
 * Attention: a turn that arms a wait raises no `turn_failed`. The continued turn raises `turn_finished` or `turn_failed` as usual.
 * Clients show the queued continue as an **Auto-continue** row, "Usage limit reached. Continues automatically at <local time>.", with a Cancel button that sends `dequeue`. Older clients ignore the key and show the continue as an ordinary queued message they can remove.
 
+### Delta 2026-12-24: Copilot Fusion tier
+
+Additive delta within proto-v7 (2026-12-24): **one optional field. No version bump; `central_server` is untouched.**
+
+| Where | Change |
+|-------|--------|
+| `copilot_options.fusion_tier` | New `"standard"`, `"high"`, `"max"` or `null` on `POST /api/sessions` and relay `create_session`, default `null` (Off). Any other value is refused at validation (`422` on REST). Not kept by Auto Scan or templates. |
+| `capabilities.cli.copilot.fusion_tier` | `true` on `GET /api/version` (both transports): this agent build knows the field. It says nothing about the installed Copilot version. Clients show the **Copilot Fusion** choice, and send a tier, only when the key is `true`. |
+
+* A tier adds `--model fusion --fusion-tier <tier>` to the Copilot process: `copilot [--allow-all] [--sandbox] --model fusion --fusion-tier <tier>` in a terminal session, `copilot --acp [--sandbox] --model fusion --fusion-tier <tier>` in a chat (also on Restart, when the chat reopens after an agent restart, and on Continue when the client sends it). The session list command never gets the flags, and neither does a `MOBAIDE_ACP_COPILOT_COMMAND` override or the test-mode fake agent. The agent never sends `--auto-tier`.
+* `null` adds no flag, so Copilot's own model setting applies. Copilot does not apply a saved `fusionTier` setting to an ACP session ([github/copilot-cli#5604](https://github.com/github/copilot-cli/issues/5604)).
+* A tier on a Copilot CLI older than 1.0.124 answers `400` ("Copilot Fusion needs GitHub Copilot CLI 1.0.124 or later. This PC has X: run `copilot update` there, or set Copilot Fusion to Off."), before a worktree is created. The rule is the same for chat and terminal. A version that cannot be read does not block the start. Before any version refusal (Codex Auto review and Code Mode too), the agent reads the version again without its cache, so a CLI that updated itself needs no agent restart.
+* Old agents ignore the field and send no key: clients then hide the choice and send no tier. The saved choice stays on the device.
+* Measured on Copilot CLI 1.0.123, 1.0.124 and 1.0.129, with an account whose plan has Standard only:
+  * `copilot --acp` 1.0.123 exits at once on `--fusion-tier` ("the argument '--acp' cannot be used with '--fusion-tier <tier>'"). 1.0.124 is the first version that takes both.
+  * Chat, `session/new`: Standard sets the routing tier (`session.auto_mode_resolved` has `autoTier: "balance"`; without the flags it has no `autoTier`).
+  * Chat, `session/load`: the flags apply to a loaded session, also to one that started without them. A session keeps its tier: loaded without the flags, it still runs at the tier it had.
+  * Terminal UI: the flags apply, and its footer shows "Copilot Fusion · Standard".
+  * A tier that the plan does not include does not fall back to another model. `session/new` and `session/load` answer `-32603` ("… Auto preference "hydrafusion" is disabled: This tier is not available for the user's Copilot plan. …"), and the chat shows "GitHub Copilot did not accept Copilot Fusion High for your account. …" with the way out. The terminal UI prints Copilot's own text and exits with code 1.
+  * High and Max on a plan that has them were not measured here. Users report the Fusion router (`session.fusion_resolved`) with these flags on 1.0.125 ([#5354](https://github.com/github/copilot-cli/issues/5354)) and 1.0.128 ([#5604](https://github.com/github/copilot-cli/issues/5604)).
+* Copilot lists no tier over ACP and names the model "Auto". A named model picked in the chat takes the session out of Fusion, and a Restart applies the values the chat had, so the last choice in the chat wins.
+* Golden fixtures: `fusion_tier` in `CopilotOptionsModel.json` and the `cli_feature_flags` case in `VersionInfoResponse.json`.
+
 ### Delta 2026-11-21: Copilot sandbox switch
 
 Additive delta within proto-v7 (2026-11-21): **one optional field. No version bump; `central_server` is untouched.**
@@ -1985,7 +2008,7 @@ GitHub Copilot CLI is a managed agent of kind `copilot`, for terminal and chat s
 * A continued session whose replay has no title takes it from the agent's session list, for every agent with the list capability.
 * Voice transcript cleanup: `capabilities.voice.cleanup_kinds` lists `copilot`, and `POST /api/voice/cleanup` accepts `kind: "copilot"`. The run is `copilot --output-format json --stream off --available-tools=mobaide-no-tools --deny-tool=shell --deny-tool=write --deny-tool=read --deny-tool=url --deny-tool=memory --no-custom-instructions --disable-builtin-mcps --sync-session=off`, on Copilot's default model, with the rules and the transcript on stdin (docs/voice-input.md, *Transcript cleanup*).
 * The chat's session list never shows sessions of the `voice-cleanup` work folder (the cleanup runs of Antigravity, OpenCode and Copilot), for every agent.
-* Not supported for Copilot: a model or effort picker in the wizard.
+* Not supported for Copilot: a model or effort picker in the wizard. The one model choice there is the Copilot Fusion tier (Delta 2026-12-24).
 * Test mode runs the fake agent with `--flavor copilot`.
 
 ### Delta 2026-11-13: Cursor sessions

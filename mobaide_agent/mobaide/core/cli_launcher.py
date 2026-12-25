@@ -613,6 +613,21 @@ def cli_version(
     return version
 
 
+def fresh_cli_version(
+    cli_bin: str, env: Mapping[str, str] | None = None
+) -> tuple[int, int, int] | None:
+    """:func:`cli_version` read again, past its cache: an npm install of
+    Copilot updates itself behind a loader file that never changes. A read
+    that fails leaves the cached version in place."""
+    cached = {key: old for key, old in list(_version_cache.items()) if key[0] == cli_bin}
+    for key in cached:
+        _version_cache.pop(key, None)
+    version = cli_version(cli_bin, env)
+    if version is None:
+        _version_cache.update(cached)
+    return version
+
+
 def cli_help_text(
     cli_bin: str, env: Mapping[str, str] | None = None, timeout: float = _VERSION_TIMEOUT,
 ) -> str | None:
@@ -651,6 +666,8 @@ async def require_feature_version(
     ``minimum``; ``alternative`` ends the message ("turn Code Mode off").
     A version that cannot be read does not block the launch."""
     version = await asyncio.to_thread(cli_version, cli_bin, env)
+    if version is not None and version < minimum:
+        version = await asyncio.to_thread(fresh_cli_version, cli_bin, env) or version
     if version is not None and version < minimum:
         raise ValueError(
             f"{feature} needs {product} {_version_text(minimum)} or later. "

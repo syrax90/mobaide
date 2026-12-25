@@ -34,6 +34,8 @@ export const codexApprovalSchema = z.preprocess(
   z.enum(CODEX_APPROVALS),
 );
 export const CODEX_REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high'] as const;
+export const COPILOT_FUSION_TIERS = ['standard', 'high', 'max'] as const;
+export type CopilotFusionTier = (typeof COPILOT_FUSION_TIERS)[number];
 export const SESSION_UIS = ['terminal', 'chat'] as const;
 
 export const claudeOptionsSchema = z.strictObject({
@@ -144,6 +146,11 @@ export const copilotOptionsSchema = z.strictObject({
   allow_all: z.boolean().default(false),
   /** Copilot's `--sandbox`; false sends no flag, so a sandbox saved in Copilot stays on. */
   sandbox: z.boolean().default(false),
+  /** Copilot's `--model fusion --fusion-tier`; absent sends no flag (Copilot's own model setting). */
+  fusion_tier: z
+    .enum(COPILOT_FUSION_TIERS)
+    .nullish()
+    .transform((value) => value ?? undefined),
   worktree: z.boolean().default(false),
   branch_name: optionalWireString(),
   base_branch: optionalWireString(),

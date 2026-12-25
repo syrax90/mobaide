@@ -84,6 +84,8 @@ export interface BuildContext {
   codexAutoReview?: boolean;
   /** `capabilities.cli.copilot.sandbox`; absent reads as not supported. */
   copilotSandbox?: boolean;
+  /** `capabilities.cli.copilot.fusion_tier`; absent reads as not supported. */
+  copilotFusion?: boolean;
 }
 
 /**
@@ -265,12 +267,13 @@ function opencodeOptions(
 function copilotOptions(
   bucket: CopilotBucket,
   extras: { worktree: boolean; branchName: string | undefined; baseBranch: string | null },
-  sandboxSupported: boolean | undefined,
+  supported: Pick<BuildContext, 'copilotSandbox' | 'copilotFusion'>,
 ): CopilotOptions {
   return {
     allow_all: bucket.allowAll,
-    // An older agent drops the field, so it is sent only where advertised.
-    sandbox: bucket.sandbox && sandboxSupported === true,
+    // An older agent drops these two, so they are sent only where advertised.
+    sandbox: bucket.sandbox && supported.copilotSandbox === true,
+    fusion_tier: supported.copilotFusion === true ? (bucket.fusionTier ?? undefined) : undefined,
     worktree: extras.worktree,
     branch_name: extras.branchName,
     base_branch: extras.baseBranch,
@@ -406,7 +409,7 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
           branchName: place.branchName,
           baseBranch: place.baseBranch,
         },
-        context.copilotSandbox,
+        context,
       ),
       worktree: false,
       ui: usesChatView(state.copilot.terminalUi, context.chat) ? 'chat' : 'terminal',
@@ -499,7 +502,7 @@ export function buildResumeRequest(
           : kind === 'copilot'
             ? {
                 cli: 'copilot',
-                copilot_options: copilotOptions(state.copilot, noWorktree, context.copilotSandbox),
+                copilot_options: copilotOptions(state.copilot, noWorktree, context),
               }
             : kind === 'cursor'
               ? { cli: 'cursor', cursor_options: cursorOptions(state.cursor, noWorktree) }
