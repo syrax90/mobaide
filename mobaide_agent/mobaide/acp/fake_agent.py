@@ -72,10 +72,10 @@ prompt text picks the scenario:
 * ``usagelimit [N]`` — the Claude, Codex and OpenCode flavors refuse this
   prompt and the next N-1 ones (default 1) for a usage limit that resets in
   ``MOBAIDE_FAKE_ACP_LIMIT_RESET`` seconds (default 5), each with the error
-  of its adapter: the ``rateLimit`` data of claude-agent-acp ≥ 0.107, the
-  ``-32003`` error of codex-acp ≥ 2.14, or the ``provider.quota`` data of
-  OpenCode ≥ 2.5.1; ``weeklylimit`` does the same for a limit that resets in
-  7 days;
+  of its adapter: the ``-32003`` error of claude-agent-acp ≥ 0.117 (which
+  keeps the older ``rateLimit`` data) or of codex-acp ≥ 2.14, or the
+  ``provider.quota`` data of OpenCode ≥ 2.5.1; ``weeklylimit`` does the same
+  for a limit that resets in 7 days;
 * ``quota 92 [70]`` — the Claude and Codex flavors set the used percent of the
   5-hour limit (and the weekly one) and push it with
   ``quota/status_update``; ``quota none`` reports no limits, as for an API
@@ -1051,12 +1051,18 @@ class FakeAgent:
             if self.stopped(sid):
                 return False
             steers = self.steers.pop(sid, None)
+            chunk = word if i == 0 else " " + word
             if steers:
+                # A message that streams goes on before the agent reads the new one.
+                goes_on = i > 0 and not self.agy
+                if goes_on:
+                    self.update(sid, {"sessionUpdate": kind, "messageId": mid, "content": {"type": "text", "text": chunk}})
                 mid = str(uuid.uuid4())
                 for note in steers:
                     self.update(sid, {"sessionUpdate": kind, "messageId": mid,
                                       "content": {"type": "text", "text": f"(Noted mid-turn: {note}) "}})
-            chunk = word if i == 0 else " " + word
+                if goes_on:
+                    continue
             self.update(sid, {"sessionUpdate": kind, "messageId": mid, "content": {"type": "text", "text": chunk}})
             await asyncio.sleep(delay)
         return True
@@ -1445,7 +1451,9 @@ class FakeAgent:
         weekly = s["limit_type"] == "seven_day"
         delay = 7 * 86400 if weekly else float(os.environ.get(LIMIT_RESET_ENV) or 5)
         resets_at = int(time.time() + delay)
-        when = datetime.fromtimestamp(resets_at, UTC).strftime("%H:%M UTC")
+        reset = datetime.fromtimestamp(resets_at, UTC)
+        when = reset.strftime("%H:%M UTC")
+        reset_iso = reset.isoformat(timespec="milliseconds").replace("+00:00", "Z")
         await asyncio.sleep(0.2)
         if self.codex:
             reason = f"You've hit your usage limit. Try again at {when}."
@@ -1456,7 +1464,7 @@ class FakeAgent:
                 {
                     "poolId": "codex",
                     "meterId": "secondary" if weekly else "primary",
-                    "resetsAt": datetime.fromtimestamp(resets_at, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                    "resetsAt": reset_iso,
                 },
             )
         if self.opencode:
@@ -1467,9 +1475,12 @@ class FakeAgent:
                  "retryAfterMs": max(1, int(delay * 1000))},
             )
         raise _RpcError(
-            -32603,
+            QUOTA_EXCEEDED,
             f"You've hit your {'weekly' if weekly else 'session'} limit · resets {when}",
             {
+                "poolId": "plan",
+                "meterId": s["limit_type"],
+                "resetsAt": reset_iso,
                 "errorKind": "rate_limit",
                 "rateLimit": {"status": "rejected", "rateLimitType": s["limit_type"], "resetsAt": resets_at},
             },

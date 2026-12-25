@@ -26,6 +26,7 @@ from mobaide.acp import restore as rs
 from mobaide.acp import session as session_mod
 from mobaide.acp.agents import (
     FAKE_SIGNED_OUT_ENV,
+    ChatAgentUnavailableError,
     ChatLaunchPlan,
     claude_sign_in_methods,
     fake_agent_argv,
@@ -173,12 +174,18 @@ class _Spec:
     def __init__(self, kind: str) -> None:
         self.kind = kind
         self.installed = True
+        # What keeps the installed agent from starting, as an old version does.
+        self.problem: str | None = None
         self.argv = fake_agent_argv(FLAVORS[kind])
         self.plan_fields: dict[str, Any] = {}
         self.launches: list[tuple[str, Any]] = []
 
     def available(self) -> bool:
         return self.installed
+
+    def check_ready(self) -> None:
+        if self.problem is not None:
+            raise ChatAgentUnavailableError(self.kind, self.problem)
 
     async def prepare(self, target: Any, options: Any) -> ChatLaunchPlan:
         cwd = getattr(target, "path", None) or target.cwd
@@ -188,6 +195,7 @@ class _Spec:
             env={**os.environ, "ANTHROPIC_API_KEY": SECRET},
             cwd=cwd,
             initial_prompt=getattr(options, "initial_prompt", None),
+            check_start=self.check_ready,
             **self.plan_fields,
         )
 
@@ -458,6 +466,36 @@ class TestIdleChat:
 
         assert _state(back)["error"] is None
         assert _state(back)["status"] == "ready"
+
+    async def test_a_chat_whose_claude_code_is_too_old_waits_in_the_list_for_restart(self, computer):
+        """An update of the PC agent can need a newer Claude Code: that must
+        not cost the user the open chats, only a Restart after the update."""
+        chat = await computer.open()
+        await _ran_a_turn(chat)
+        acp_id = chat.acp_session_id
+        spec = computer.specs["claude"]
+        spec.problem = "The chat view needs Claude Code 2.1.327 or later. The PC has 2.1.326."
+
+        # Each time from the record that the refused chat left. A refused start
+        # must not count as one that may have brought the agent down.
+        for _ in range(rs.RESTARTS_MAX):
+            back = await computer.reboot()
+
+        assert [info.session_id for info in computer.manager.list_sessions()] == ["chat-1"]
+        assert (_state(back)["status"], _state(back)["error"]) == ("error", spec.problem)
+        assert _texts(back, "error") == [spec.problem]
+        assert back.to_info().attention == "turn_failed"
+        assert back.pid is None
+        await computer.store.flush()
+        assert [saved["acp_session_id"] for saved in computer.saved()] == [acp_id]
+
+        spec.problem = None
+        await _send(back, "restart")
+        await _until(lambda: _state(back)["status"] == "ready")
+
+        assert back.acp_session_id == acp_id
+        assert _texts(back, "user") == ["Can you check the login handler?"]
+        assert _texts(back, "error") == []
 
     async def test_an_untrusted_folder_is_asked_about_again(self, computer):
         class Untrusted:

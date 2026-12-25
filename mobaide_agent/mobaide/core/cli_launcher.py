@@ -648,8 +648,19 @@ def cli_help_text(
     return done.stdout.decode("utf-8", "replace")
 
 
-def _version_text(version: tuple[int, int, int]) -> str:
+def version_text(version: tuple[int, int, int]) -> str:
     return ".".join(str(part) for part in version)
+
+
+def outdated_version(
+    cli_bin: str, env: Mapping[str, str], minimum: tuple[int, int, int]
+) -> tuple[int, int, int] | None:
+    """The version of a CLI older than ``minimum``; None for a newer one and
+    for one that cannot be read. Blocking, as :func:`cli_version`."""
+    version = cli_version(cli_bin, env)
+    if version is not None and version < minimum:
+        version = fresh_cli_version(cli_bin, env) or version
+    return version if version is not None and version < minimum else None
 
 
 async def require_feature_version(
@@ -665,13 +676,11 @@ async def require_feature_version(
     """Refuse ``feature`` with a clear message on a CLI older than
     ``minimum``; ``alternative`` ends the message ("turn Code Mode off").
     A version that cannot be read does not block the launch."""
-    version = await asyncio.to_thread(cli_version, cli_bin, env)
-    if version is not None and version < minimum:
-        version = await asyncio.to_thread(fresh_cli_version, cli_bin, env) or version
-    if version is not None and version < minimum:
+    version = await asyncio.to_thread(outdated_version, cli_bin, env, minimum)
+    if version is not None:
         raise ValueError(
-            f"{feature} needs {product} {_version_text(minimum)} or later. "
-            f"This PC has {_version_text(version)}: run `{update_command}` there, "
+            f"{feature} needs {product} {version_text(minimum)} or later. "
+            f"This PC has {version_text(version)}: run `{update_command}` there, "
             f"or {alternative}."
         )
 

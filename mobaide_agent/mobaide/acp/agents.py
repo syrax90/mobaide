@@ -31,6 +31,7 @@ from mobaide.core.antigravity_auth import (
 )
 from mobaide.core.codex_auth import codex_login_with_api_key, sanitize_codex_output
 from mobaide.core.claude_launcher import (
+    CHAT_MIN_VERSION,
     CLAUDE_SESSION_PRESET_ENV,
     CODE_MODE_ENV,
     claude_executable,
@@ -44,9 +45,11 @@ from mobaide.core.cli_launcher import (
     WINDOWS_NO_WINDOW,
     CliBinaryNotFoundError,
     LaunchTarget,
+    outdated_version,
     posix_npm_fallbacks,
     prepend_path_dir,
     shim_safe_argv,
+    version_text,
     windows_npm_fallbacks,
 )
 from mobaide.core.workspaces_config import WorkspaceConfig
@@ -92,7 +95,7 @@ if TYPE_CHECKING:
 # A bump checks a fork at an answer again: both adapters read a vendor field
 # (``_meta.jetbrains.air.fork``, see :mod:`.fork`) that a release can drop.
 CLAUDE_ADAPTER = NpmAdapter(
-    "@agentclientprotocol/claude-agent-acp", "0.110.1", "claude-agent-acp", "2026-11-24T00:00:00Z"
+    "@agentclientprotocol/claude-agent-acp", "0.118.1", "claude-agent-acp", "2026-12-17T00:00:00Z"
 )
 CODEX_ADAPTER = NpmAdapter(
     "@agentclientprotocol/codex-acp", "2.16.1", "codex-acp", "2026-12-17T00:00:00Z"
@@ -113,6 +116,10 @@ PI_ACP_COMMAND_ENV = "MOBAIDE_ACP_PI_COMMAND"
 REAL_IN_TEST_ENV = "MOBAIDE_ACP_REAL"
 AVAILABILITY_TTL = 30.0
 NODE_HINT = "The chat view needs Node.js 22 or later on the PC."
+CLAUDE_OUTDATED_HINT = (
+    "The chat view needs Claude Code {minimum} or later. The PC has {version}. "
+    "Run `claude update` on the PC, then try again."
+)
 CLAUDE_BATCH_FILE_HINT = (
     "The chat view cannot start Claude Code from {path}: it is a batch file, and "
     "no working claude.exe was found for it. On the PC, {repair}set "
@@ -281,6 +288,10 @@ class ChatLaunchPlan:
     # Blocking; installs the adapter on first use and returns the argv to
     # run. Set only while ``argv`` is not known yet.
     ensure_argv: Callable[[], list[str]] | None = None
+    # Blocking; raises ChatAgentUnavailableError when the agent cannot start
+    # now. Asked before each later start (Restart, a chat that comes back
+    # after a restart of the PC agent): the chat shows the reason.
+    check_start: Callable[[], None] | None = field(default=None, repr=False)
     # The agent session lives in a process other clients share (Codex's
     # shared app-server): closing the chat leaves it to them.
     shared_host: bool = False
@@ -390,7 +401,8 @@ class ChatAgentSpec(Protocol):
 
     def check_ready(self) -> None:
         """Raise :class:`ChatAgentUnavailableError` for a chat that is known
-        not to start, before anything is created for it. Reads files only."""
+        not to start, before anything is created for it. Blocking: call it off
+        the event loop."""
         ...
 
     async def prepare(self, target: LaunchTarget, options: Any) -> ChatLaunchPlan: ...
@@ -851,6 +863,8 @@ class _Resolution:
     bin_dir: str | None = None
     # (npm, node) when the pinned adapter still has to be installed.
     install_with: tuple[str, str] | None = None
+    # The pinned adapter runs, not one of the user's own.
+    pinned: bool = False
 
 
 class _ChatSpecBase:
@@ -935,11 +949,11 @@ class _AdapterSpec(_ChatSpecBase):
         node_dir = os.path.dirname(node)
         entry = self._installer.entry()
         if entry is not None:
-            return _Resolution([node, str(entry)], node_dir)
+            return _Resolution([node, str(entry)], node_dir, pinned=True)
         npm = _which_with_fallbacks("npm")
         if npm is None:
             return _Resolution(None)
-        return _Resolution(None, node_dir, install_with=(npm, node))
+        return _Resolution(None, node_dir, install_with=(npm, node), pinned=True)
 
     def _resolved(self) -> _Resolution:
         now = time.monotonic()
@@ -1036,7 +1050,25 @@ class ClaudeChatSpec(_AdapterSpec):
         )
 
     def check_ready(self) -> None:
-        self._launch(self._adapter_env(os.environ))
+        env = self._adapter_env(os.environ)
+        self._launch(env)
+        self._check_version(env)
+
+    def _check_version(self, env: Mapping[str, str]) -> None:
+        """Refuse a Claude Code too old for the pinned adapter. For an adapter
+        or a ``CLAUDE_CODE_EXECUTABLE`` of the user's own, the adapter's error
+        says what to do. A version that cannot be read does not block."""
+        if not self._resolved().pinned or "CLAUDE_CODE_EXECUTABLE" in os.environ:
+            return
+        claude_bin = self._claude_bin()
+        version = outdated_version(claude_bin, env, CHAT_MIN_VERSION) if claude_bin else None
+        if version is not None:
+            raise ChatAgentUnavailableError(
+                self.kind,
+                CLAUDE_OUTDATED_HINT.format(
+                    minimum=version_text(CHAT_MIN_VERSION), version=version_text(version)
+                ),
+            )
 
     async def catalog_plan(self) -> ChatLaunchPlan:
         env = self._adapter_env(os.environ)
@@ -1046,7 +1078,7 @@ class ClaudeChatSpec(_AdapterSpec):
         return ChatLaunchPlan(argv=argv, env=env, cwd=home, process_cwd=home)
 
     async def prepare(self, target: LaunchTarget, options: ClaudeOptions) -> ChatLaunchPlan:
-        self.check_ready()  # fail before the launcher creates a worktree
+        self._launch(self._adapter_env(os.environ))  # fail before the launcher creates a worktree
         fake = self.uses_fake_agent()
         if options.code_mode and not fake:
             await self._launcher.check_code_mode(target, chat=True)
@@ -1084,6 +1116,7 @@ class ClaudeChatSpec(_AdapterSpec):
                 )
             ),
             ensure_argv=ensure,
+            check_start=functools.partial(self._check_version, env),
             sign_in=claude_sign_in_methods(
                 self._claude_bin(), spec.env, fake=self.uses_fake_agent()
             ),

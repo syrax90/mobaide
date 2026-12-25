@@ -3172,6 +3172,14 @@ class TestSteering:
             lambda: any("(Noted mid-turn: also check the README)" in t for t in m.texts("agent"))
         )
         assert m.status == "running"
+        # The reply that was streaming goes on in its own item, above the new
+        # message, and only the next one lands below.
+        assert [i["type"] for i in m.items.values() if i["type"] in ("user", "agent")] == [
+            "user", "agent", "user", "agent",
+        ]
+        reply, answer = m.texts("agent")
+        assert reply.startswith("Working slowly")
+        assert answer.startswith("(Noted mid-turn: also check the README)")
 
         await m.command("cancel")
         await m.until(lambda: m.status == "ready")
@@ -6334,15 +6342,17 @@ import json, os, sys, time
 release = sys.argv[1]
 options = dict(arg.split("=", 1) for arg in sys.argv[2:])
 after_answer = options.get("after_answer")
+rest_of_reply = options.get("rest_of_reply")
 log = open(options["log"], "a", encoding="utf-8") if "log" in options else None
 
 def send(message):
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
     sys.stdout.flush()
 
-def chunk(text):
+def chunk(text, message_id="held-1"):
     send({"method": "session/update", "params": {"sessionId": "held", "update": {
-        "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+        "sessionUpdate": "agent_message_chunk", "messageId": message_id,
+        "content": {"type": "text", "text": text}}}})
 
 for line in sys.stdin:
     msg = json.loads(line)
@@ -6359,6 +6369,8 @@ for line in sys.stdin:
     elif method == "_session/steering":
         result = {"outcome": "promptRequired"}
     elif method == "session/prompt":
+        if rest_of_reply:
+            chunk(rest_of_reply, "own-reply")
         chunk("Working")
         while not os.path.exists(release):
             time.sleep(0.02)
@@ -6785,10 +6797,19 @@ class TestClaudeHooks:
             assert m.session.to_info().activity == "idle"
             assert m.attention == ["turn_finished"]
 
-    async def test_a_sub_agent_that_hands_back_before_the_answer_ends_the_turn_once(
-        self, open_chat, gate_windows, tmp_path
+    @pytest.mark.parametrize(
+        ("first_stop", "next_prompt", "last_stop"),
+        [
+            (_background("subagent"), "<agent-message from=", _background("subagent", "completed")),
+            ({"background_tasks": []}, "also check the README", {"background_tasks": []}),
+        ],
+        ids=["sub-agent-hands-back", "send-now-during-a-reply"],
+    )
+    async def test_a_second_cycle_inside_one_prompt_ends_the_turn_once(
+        self, open_chat, gate_windows, tmp_path, first_stop, next_prompt, last_stop
     ):
-        """The prompt is held open across the hand-back: the second ``Stop``
+        """The prompt is held open across a sub-agent's hand-back, and across
+        a Send now that Claude Code reads after its reply: the second ``Stop``
         is the one that counts, and the prompt answer ends the turn as usual."""
         release = tmp_path / "release"
         m = await open_chat(argv=_held_turn_agent(release), hook_port=HOOK_PORT)
@@ -6797,9 +6818,9 @@ class TestClaudeHooks:
             m,
             release,
             (HookKind.PROMPT_SUBMIT, {"prompt_id": "p1", "prompt": "work"}),
-            (HookKind.STOP, {"prompt_id": "p1", **_background("subagent")}),
-            (HookKind.PROMPT_SUBMIT, {"prompt_id": "p2", "prompt": "<agent-message from="}),
-            (HookKind.STOP, {"prompt_id": "p2", **_background("subagent", "completed")}),
+            (HookKind.STOP, {"prompt_id": "p1", **first_stop}),
+            (HookKind.PROMPT_SUBMIT, {"prompt_id": "p2", "prompt": next_prompt}),
+            (HookKind.STOP, {"prompt_id": "p2", **last_stop}),
         )
 
         assert m.session.to_info().attention is None
@@ -7011,9 +7032,13 @@ class TestClaudeHooks:
         the turn the agent runs, and this session's turn takes it over."""
         release = tmp_path / "release"
         log = tmp_path / "agent.log"
-        m = await open_chat(argv=_held_turn_agent(release, log=log), hook_port=HOOK_PORT)
+        m = await open_chat(
+            argv=_held_turn_agent(release, log=log, rest_of_reply="tests passed."), hook_port=HOOK_PORT
+        )
         assert m.state["steering"] is True
         await self._agent_starts_a_turn(m)
+        first_half = {**_AGENT_TEXT, "messageId": "own-reply", "content": {"type": "text", "text": "The "}}
+        m.session._on_notification("session/update", {"sessionId": "held", "update": first_half})
         queued = await m.command("prompt", text="also check the README")
         assert queued["data"]["queued"] is True
 
@@ -7022,7 +7047,10 @@ class TestClaudeHooks:
 
         assert steered["data"] == {"steered": True}
         assert m.state["queue"] == []
-        assert m.texts("user") == ["also check the README"]
+        # The reply that was streaming ends above the message.
+        assert [i["text"] for i in m.items.values() if i["type"] in ("user", "agent")] == [
+            "The tests passed.", "also check the README", "Working",
+        ]
         assert m.status == "running"
         sent = [x for x in _methods(log) if x in ("session/prompt", "_session/steering")]
         assert sent == ["session/prompt"]
