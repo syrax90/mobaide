@@ -76,6 +76,10 @@ class AgentConfig(BaseSettings):
     # ``readiness`` or ``thread``. ``thread`` switches the event-loop path off
     # without a new release. Resolved by ``core.pty_io.resolve_pty_io_mode``.
     pty_io_mode: str = "auto"
+    # RESTORE_CHAT_SESSIONS: open chats come back after a restart of the agent
+    # (``acp.restore``). Off, nothing about them is written to disk, and an open
+    # chat holds automatic updates back.
+    restore_chat_sessions: bool = True
     session_disconnect_timeout: int = 300
     log_level: str = "INFO"
     log_format: str = "json"
@@ -233,6 +237,11 @@ class AgentConfig(BaseSettings):
         if isinstance(value, str):
             return value.strip().lower() in _TRUTHY
         return False
+
+    @field_validator("restore_chat_sessions", mode="before")
+    @classmethod
+    def _blank_means_on(cls, value: Any) -> Any:
+        return True if value is None or value == "" else value
 
     @model_validator(mode="after")
     def _require_jwt_secret(self) -> "AgentConfig":

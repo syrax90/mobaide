@@ -779,9 +779,7 @@ private fun ChatDockArea(
                     queue = ui.state.queue,
                     enabled = ui.live,
                     onDequeue = onDequeue,
-                    onSendNow = onSendNow.takeIf {
-                        ui.state.steering && ui.state.status == ChatStatus.RUNNING
-                    },
+                    onSendNow = onSendNow.takeIf { ui.canSendQueuedNow },
                     busy = ui.queueBusy,
                     limitWait = ui.state.limitWait,
                 )

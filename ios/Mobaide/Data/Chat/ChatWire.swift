@@ -731,6 +731,7 @@ struct ChatStatePatch: Sendable, Decodable {
     var plan: [ChatPlanEntry]?
     var requests: [ChatPendingRequest]?
     var queue: [ChatQueuedMessage]?
+    var queueHeld: Bool?
     var promptImages: Bool?
     var promptMentions: Bool?
     var turnStartedAt: String??
@@ -764,6 +765,7 @@ struct ChatStatePatch: Sendable, Decodable {
         plan = listIfPresent(ChatPlanEntry.self, "plan")
         requests = listIfPresent(ChatPendingRequest.self, "requests")
         queue = listIfPresent(ChatQueuedMessage.self, "queue")
+        if c.has("queue_held") { queueHeld = c.bool("queue_held") ?? false }
         if c.has("prompt_caps") {
             let caps = try? c.nestedContainer(keyedBy: ChatKey.self, forKey: "prompt_caps")
             promptImages = caps?.bool("image") ?? false
@@ -804,6 +806,8 @@ struct ChatState: Equatable, Sendable {
     var plan: [ChatPlanEntry] = []
     var requests: [ChatPendingRequest] = []
     var queue: [ChatQueuedMessage] = []
+    /// The queue waits for the user's next message (a restart cut the last turn).
+    var queueHeld = false
     var promptImages = false
     /// The agent lists the session's files for `@` suggestions and takes `mentions`.
     var promptMentions = false
@@ -838,6 +842,7 @@ struct ChatState: Equatable, Sendable {
         if let value = patch.plan { plan = value }
         if let value = patch.requests { requests = value }
         if let value = patch.queue { queue = value }
+        if let value = patch.queueHeld { queueHeld = value }
         if let value = patch.promptImages { promptImages = value }
         if let value = patch.promptMentions { promptMentions = value }
         if let value = patch.turnStartedAt { turnStartedAt = value }

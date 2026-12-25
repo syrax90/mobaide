@@ -6694,8 +6694,10 @@ body:has(dialog[open]) {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
+  max-height: 40vh;
   margin: 0;
   padding: 0;
+  overflow-y: auto;
   list-style: none;
 }
 

@@ -310,6 +310,23 @@ def _pin_secure_channel_state(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_chat_records(monkeypatch):
+    """No test reopens the developer's own chats, or takes their file.
+
+    A lifespan with a production config would otherwise lock and read
+    ``<real state prefix>/chat_sessions``. A test that wants the records sets
+    ``MOBAIDE_AGENT_PREFIX`` to its own folder.
+    """
+    from mobaide.agent import app as agent_app
+
+    monkeypatch.setattr(
+        agent_app, "state_outlives_process",
+        lambda *_a, **_kw: bool(os.environ.get("MOBAIDE_AGENT_PREFIX")),
+    )
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _no_real_sleep_lock(monkeypatch):
     """No test takes a real OS sleep lock.
 

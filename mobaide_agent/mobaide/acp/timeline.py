@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import secrets
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Set
 from typing import Any
 
 import orjson
@@ -97,6 +97,9 @@ def default_state() -> dict[str, Any]:
         "new_conversation": True,
         # The prompts the agent predicts the user sends next (``[{text}]``).
         "prompt_suggestions": [],
+        # The queue waits for the user's next message: an agent restart cut the
+        # turn it was queued behind.
+        "queue_held": False,
         # The agent takes ``fork``: of the whole chat, and at an answer marked
         # ``fork_point``.
         "fork": {"chat": False, "at_answer": False},
@@ -112,10 +115,13 @@ class ChatTimeline:
         snapshot_max_bytes: int = SNAPSHOT_MAX_BYTES,
         memory_max_bytes: int = MEMORY_MAX_BYTES,
         on_status: Callable[[Any], None] | None = None,
+        on_state: Callable[[Set[str]], None] | None = None,
     ) -> None:
         self._sink = sink
         # Told the new ``state["status"]`` whenever a patch changes it.
         self._on_status = on_status
+        # Told the keys of every patch that changed a value.
+        self._on_state = on_state
         self._flush_interval = flush_interval
         self._snapshot_max = snapshot_max_bytes
         self._memory_max = memory_max_bytes
@@ -216,6 +222,8 @@ class ChatTimeline:
             # Before the flush: what the listener patches in reply rides in
             # the same frame as the status.
             self._on_status(status)
+        if changed and self._on_state is not None:
+            self._on_state(patch.keys())
         if changed:
             self._schedule(urgent)
         elif urgent and (self._touched or self._state_patch):

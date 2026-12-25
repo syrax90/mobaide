@@ -17,6 +17,7 @@ from .models import (
     AgentSettingsResponse,
     AntigravityKeySaveResponse,
     AntigravityKeyStatus,
+    ContinueInterruptedChatsStatus,
     KeepAwakeStatus,
     PreviewsSettingsStatus,
 )
@@ -24,6 +25,7 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 EVENT_TYPE = "agent_settings.changed"
+CONTINUE_CHATS_KEY = "continue_interrupted_chats"
 
 # Who asks for a change: a program on this computer, an enrolled phone or
 # browser on its secure request channel, or the relay in plaintext.
@@ -50,8 +52,11 @@ class AgentSettingsService:
         keep_awake: KeepAwake | None = None,
         antigravity_key: AntigravityKeyStore | None = None,
         previews: PreviewService | None = None,
+        restores_chats: bool = False,
     ) -> None:
         self._file = settings_file
+        self._restores_chats = restores_chats
+        self._continue_chats = load_settings(settings_file).get(CONTINUE_CHATS_KEY) is True
         self._previews = previews
         self._preview_permission = PreviewPermission(settings_file)
         self._announced_previews = previews.allowed if previews is not None else None
@@ -116,7 +121,16 @@ class AgentSettingsService:
                 if self._previews is not None
                 else None
             ),
+            continue_interrupted_chats=(
+                ContinueInterruptedChatsStatus(enabled=self._continue_chats)
+                if self._restores_chats
+                else None
+            ),
         )
+
+    @property
+    def continues_interrupted_chats(self) -> bool:
+        return self._restores_chats and self._continue_chats
 
     def _key_store(self) -> AntigravityKeyStore:
         if self._antigravity_key is None:
@@ -160,6 +174,23 @@ class AgentSettingsService:
                 store.set_use_for(use_for)
             except GeminiKeyError as exc:
                 raise AgentSettingsError(500, "storage_error", str(exc)) from None
+        return self.status()
+
+    async def set_continue_interrupted_chats(self, enabled: bool) -> AgentSettingsResponse:
+        if not self._restores_chats:
+            raise AgentSettingsError(
+                404, "not_supported", "This agent does not reopen chats after a restart."
+            )
+        async with self._lock:
+            try:
+                save_setting(self._file, CONTINUE_CHATS_KEY, enabled)
+            except OSError as exc:
+                raise AgentSettingsError(
+                    500, "storage_error", f"Cannot write agent settings: {exc.strerror or exc}"
+                ) from exc
+            self._continue_chats = enabled
+        logger.info("agent_settings.continue_interrupted_chats enabled=%s", enabled)
+        self._announce()
         return self.status()
 
     async def set_keep_awake(self, enabled: bool) -> AgentSettingsResponse:

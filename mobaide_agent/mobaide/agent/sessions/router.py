@@ -202,6 +202,7 @@ async def create_session(
         kind_label=custom_label if isinstance(kind, str) else None,
         ui=body.ui or "terminal",
         chat_resume_id=body.chat_resume_id,
+        restorable=True,
     )
     try:
         session = await manager.create_session(config)

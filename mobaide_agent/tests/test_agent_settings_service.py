@@ -26,6 +26,7 @@ def _wire(enabled: bool, state: str, message: str | None = None) -> dict:
         "keep_awake": {"enabled": enabled, "state": state, "message": message},
         "antigravity": None,
         "previews": None,
+        "continue_interrupted_chats": None,
     }
 
 

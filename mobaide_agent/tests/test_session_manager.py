@@ -1186,7 +1186,7 @@ class _FakeChatSession:
 
     def __init__(
         self, config, plan, *, agent_title, load_session_id=None, attention_dedupe=None,
-        fork_opener=None,
+        fork_opener=None, records=None, restored=None, continue_allowed=None,
     ) -> None:
         type(self).created += 1
         self.session_id = config.session_id

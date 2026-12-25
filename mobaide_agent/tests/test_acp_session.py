@@ -4470,12 +4470,14 @@ def _slow_mode_agent(log, hold) -> list[str]:
     return [sys.executable, "-c", SLOW_MODE_AGENT, str(log), str(hold)]
 
 # Opens any stored session by replaying the session updates that argv[1]
-# holds as a JSON list; those in argv[2], if any, follow the load's answer.
-# A ``[session id, update]`` pair goes out on that session, a subagent's.
+# holds as a JSON list; those in argv[2] follow the load's answer. argv[3]
+# holds the config options, which can be set. A ``[session id, update]`` pair
+# goes out on that session, a subagent's.
 REPLAY_AGENT = r"""
 import json, sys
 updates = json.loads(sys.argv[1])
-after = json.loads(sys.argv[2]) if len(sys.argv) > 2 else []
+after = json.loads(sys.argv[2])
+config = json.loads(sys.argv[3])
 
 def send(message):
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
@@ -4494,9 +4496,14 @@ for line in sys.stdin:
         result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
     elif msg["method"] == "session/load":
         replay(msg["params"]["sessionId"], updates)
-        send({"id": msg["id"], "result": {}})
+        send({"id": msg["id"], "result": {"configOptions": config}})
         replay(msg["params"]["sessionId"], after)
         continue
+    elif msg["method"] == "session/set_config_option":
+        for option in config:
+            if option["id"] == msg["params"]["configId"]:
+                option["currentValue"] = msg["params"]["value"]
+        result = {"configOptions": config}
     else:
         send({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
         continue
@@ -4507,6 +4514,7 @@ for line in sys.stdin:
 def _replay_agent(
     updates: list[dict[str, Any] | tuple[str, dict[str, Any]]],
     after: list[dict[str, Any]] | None = None,
+    config: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     return [
         sys.executable,
@@ -4514,7 +4522,89 @@ def _replay_agent(
         REPLAY_AGENT,
         orjson.dumps(updates).decode(),
         orjson.dumps(after or []).decode(),
+        orjson.dumps(config or []).decode(),
     ]
+
+
+class TestReplayedInterruptNote:
+    """Claude Code stores a turn that was cut as a message of the user, with
+    an answer that no model gave."""
+
+    async def test_it_ends_the_turn_and_is_no_message(self, open_chat):
+        def said(kind: str, text: str, **fields: Any) -> dict[str, Any]:
+            return {
+                "sessionUpdate": f"{kind}_message_chunk",
+                "content": {"type": "text", "text": text},
+                **fields,
+            }
+
+        no_answer = "No response requested."
+        quoting = "Why did I see [Request interrupted by user] here?"
+        m = await open_chat(
+            load_session_id="conv-9",
+            argv=_replay_agent(
+                [
+                    said("user", "Run the tests"),
+                    {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "make test",
+                     "kind": "execute", "status": "in_progress"},
+                    said("user", "[Request interrupted by user for tool use]"),
+                    said("agent", no_answer),
+                    said("user", quoting),
+                    said("agent", "The turn was stopped."),
+                ],
+                # A model that says it now is heard.
+                after=[said("agent", no_answer, messageId="live")],
+            ),
+        )
+        await m.until(lambda: no_answer in m.texts("agent"))
+
+        assert [i["type"] for i in m.items.values()] == [
+            "user", "tool", "turn_end", "user", "agent", "agent",
+        ]
+        assert m.texts("user") == ["Run the tests", quoting]
+        assert m.texts("agent") == ["The turn was stopped.", no_answer]
+        assert m.items["t1"]["status"] == "cancelled"
+        [end] = m.of_type("turn_end")
+        assert end["stop_reason"] == "cancelled"
+
+
+class TestOtherModelWarning:
+    """Codex opens a stored conversation with its default model and warns that
+    it ran on another one, before the chat sets that model again."""
+
+    @pytest.mark.parametrize(
+        ("offered", "shown"),
+        [
+            pytest.param(["gpt-5.6-sol", "gpt-5.6-luna"], False, id="model-is-set-again"),
+            pytest.param(["gpt-5.6-sol"], True, id="model-is-gone"),
+        ],
+    )
+    async def test_it_is_shown_only_when_it_is_true(self, open_chat, offered, shown):
+        warning = (
+            "This session was recorded with model `gpt-5.6-luna` but is resuming with "
+            "`gpt-5.6-sol`. Consider switching back to `gpt-5.6-luna`."
+        )
+        m = await open_chat(
+            kind=SessionKind.CODEX,
+            load_session_id="conv-9",
+            initial_config=[ConfigIntent("gpt-5.6-luna", category="model")],
+            argv=_replay_agent(
+                [
+                    {"sessionUpdate": "notice", "severity": "warning", "title": warning},
+                    {"sessionUpdate": "notice", "severity": "warning", "title": "Low disk space"},
+                ],
+                config=[
+                    {"id": "model", "name": "Model", "category": "model", "type": "select",
+                     "currentValue": "gpt-5.6-sol",
+                     "options": [{"value": name, "name": name} for name in offered]},
+                ],
+            ),
+        )
+
+        [model] = m.state["config"]
+        assert model["value"] == offered[-1]
+        titles = [item["title"] for item in m.of_type("notice")]
+        assert titles == ([warning] if shown else []) + ["Low disk space"]
 
 
 class TestCursorChat:
