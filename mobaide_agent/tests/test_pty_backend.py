@@ -103,6 +103,19 @@ class TestPtyBackendLifecycle:
     def test_wait_exit_before_spawn_is_none(self) -> None:
         assert self._make_backend().wait_exit(0.1) is None
 
+    def test_wait_exit_survives_a_close_from_another_thread(self) -> None:
+        """A cancelled sign-in closes the PTY while its exit waiter polls."""
+        backend = WindowsPtyBackend()
+        process = Mock(exitstatus=3)
+
+        def isalive() -> bool:
+            backend._process = None
+            return process.isalive.call_count < 2
+
+        process.isalive.side_effect = isalive
+        backend._process = process
+        assert backend.wait_exit(5.0) == 3
+
 
 @skip_if_not_linux
 class TestLinuxPtyBackendWrite:
