@@ -179,6 +179,7 @@ from mobaide.agent.settings.models import (
     AGENT_SETTINGS_CAPABILITIES,
     AntigravityKeyRequest,
     AntigravityUseForRequest,
+    ContinueInterruptedChatsRequest,
     KeepAwakeSettingsRequest,
     PreviewsSettingsRequest,
 )
@@ -370,6 +371,7 @@ _AGENT_SETTINGS_PATHS = frozenset(
         _AGENT_SETTINGS_PATH + "/antigravity_key",
         _AGENT_SETTINGS_PATH + "/antigravity_use_for",
         _AGENT_SETTINGS_PATH + "/previews",
+        _AGENT_SETTINGS_PATH + "/continue_interrupted_chats",
     }
 )
 MAX_SETTINGS_PROXY_TASKS = 8
@@ -2236,6 +2238,7 @@ class RelayClient:
             kind_label=custom_label if isinstance(kind, str) else None,
             ui="chat" if ctrl.get("ui") == "chat" else "terminal",
             chat_resume_id=chat_resume_id,
+            restorable=True,
         )
         try:
             session = await self._session_manager.create_session(config)
@@ -2802,6 +2805,7 @@ class RelayClient:
                 kind_label=custom_label if isinstance(kind, str) else None,
                 ui=parsed.ui or "terminal",
                 chat_resume_id=parsed.chat_resume_id,
+                restorable=True,
             )
             session = await self._session_manager.create_session(config)
             self._bridge_on_live_tunnel(session, ws)
@@ -3664,6 +3668,9 @@ class RelayClient:
             elif method == "PUT" and path.endswith("/keep_awake"):
                 request = KeepAwakeSettingsRequest.model_validate(body or {})
                 resp = await service.set_keep_awake(request.enabled)
+            elif method == "PUT" and path.endswith("/continue_interrupted_chats"):
+                chats_request = ContinueInterruptedChatsRequest.model_validate(body or {})
+                resp = await service.set_continue_interrupted_chats(chats_request.enabled)
             elif method == "PUT" and path.endswith("/antigravity_key"):
                 key_request = AntigravityKeyRequest.model_validate(body or {})
                 resp = await service.save_antigravity_key(key_request.api_key.get_secret_value())

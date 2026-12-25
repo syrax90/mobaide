@@ -37,12 +37,21 @@ export const previewsSettingsSchema = z.looseObject({
   allowed: z.boolean(),
 });
 
+/** `continue_interrupted_chats`: the "Continue interrupted chats after a restart" switch. */
+export const continueInterruptedChatsSchema = z.looseObject({
+  enabled: z.boolean(),
+});
+
 export const agentSettingsSchema = z.looseObject({
   keep_awake: keepAwakeStatusSchema,
   /** Absent (an agent from before the delta) or null (no key store) both read as `undefined`. */
   antigravity: antigravityKeyStatusSchema.nullish().transform((value) => value ?? undefined),
   /** Absent (an older agent) or null (an agent without previews) both read as `undefined`. */
   previews: previewsSettingsSchema.nullish().transform((value) => value ?? undefined),
+  /** Absent (an older agent) or null (an agent that does not reopen chats) both read as `undefined`. */
+  continue_interrupted_chats: continueInterruptedChatsSchema
+    .nullish()
+    .transform((value) => value ?? undefined),
 });
 
 /** `PUT /api/agent/settings/antigravity_key`: the settings, plus a note when Google could not check the key. */
@@ -53,6 +62,7 @@ export const antigravityKeySaveResponseSchema = agentSettingsSchema.extend({
 export type KeepAwakeStatus = z.infer<typeof keepAwakeStatusSchema>;
 export type AntigravityKeyStatus = z.infer<typeof antigravityKeyStatusSchema>;
 export type PreviewsSettings = z.infer<typeof previewsSettingsSchema>;
+export type ContinueInterruptedChats = z.infer<typeof continueInterruptedChatsSchema>;
 export type AgentSettings = z.infer<typeof agentSettingsSchema>;
 export type AntigravityKeySaveResponse = z.infer<typeof antigravityKeySaveResponseSchema>;
 

@@ -1072,6 +1072,8 @@ async def test_a_chat_scan_opens_each_issue_in_the_chat_view_in_its_worktree(
     # starts there without asking.
     assert config.chat_launch_target.path == worktree
     assert config.trust_folder is True
+    # The scan follows its own sessions across a restart of the agent.
+    assert config.restorable is False
     # A GitHub issue is third-party text: its agent must not hold the Linear key.
     assert config.chat_launch_target.linear_api_key is None
     options = getattr(config, options_field)

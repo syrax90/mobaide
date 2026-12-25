@@ -26,6 +26,7 @@ On this page:
 * 2026-12-09, no version change: [strict mode](#secure-channel-strict-mode) as a setting, [alerts](#secure-channel-alerts) whose content stays inside the secure channel in strict mode, and [custom agent types that the agent keeps](#custom-agent-types-on-the-agent).
 * 2026-12-15, no version change: [dev-server preview](#dev-server-preview), with a second agent WebSocket that carries only preview streams.
 * 2026-12-23, no version change: the user can allow [dev-server previews](#dev-server-preview) on an agent in strict mode, as a stated exception to end-to-end encryption.
+* 2026-12-24, no version change: [open chats come back after an agent restart](#delta-2026-12-24-open-chats-come-back-after-an-agent-restart), with one chat state key and one agent setting.
 * This chapter is the contract for the end-to-end **secure channel** between one device and one agent. The relay moves the bytes of a secure channel. It cannot read them and cannot change them.
 
 The agent (Python), Android, iOS and web each have their own implementation of this chapter. All four must pass the shared test vectors (see [Secure channel test vectors](#secure-channel-test-vectors)).
@@ -1204,6 +1205,40 @@ No version change and no wire change between the clients and the agent. Only wha
 | ``background: "waiting"`` (an attached shell holds the prompt) | ``injected``. Copilot answers the message at once. The shell keeps running, and the prompt is not cancelled. |
 | A turn Copilot started by itself | ``_session/steering`` would answer ``promptRequired``, so the message goes out as a ``session/prompt``. Copilot then cancels the command that runs, says "Info: Operation cancelled by user", and goes on with the message. |
 
+### Delta 2026-12-24: open chats come back after an agent restart
+
+Additive delta within proto-v8: **one chat state key, one settings field with its route and one capability key. No version bump; ``central_server`` is untouched.**
+
+When the Mobaide agent process starts again (an update, a crash, a reboot), it opens the chat sessions that were open before. Auto Scan chats, terminal sessions and chats the user stopped do not come back. The env key ``RESTORE_CHAT_SESSIONS=false`` turns this off.
+
+#### What clients see
+
+* A restored chat keeps its ``session_id``, ``created_at``, ``title``, ``cwd``, workspace and worktree fields. It is in the first session list and the first ``sessions.changed`` of the new process, so an open chat screen stays and reconnects.
+* The timeline has a new ``epoch``. The ``sync`` after the reconnect answers with a ``snapshot``: ``status`` ``starting``, then ``loading``, then ``ready``. The mode, model, effort and other options are the ones in use before the restart. When the user trusted the folder for the session only (a home folder), the trust question comes again.
+* A chat whose turn was cut gets a ``turn_end`` item ("Stopped"), a ``notice`` item with the reason, one ``prompt_suggestions`` entry that continues the work, and the attention ``turn_failed``. A chat with no running turn whose background work was cut gets the same without the ``turn_end`` item. All are existing shapes. Nothing is sent to the coding agent, unless the setting below is on.
+* A turn in the shared Codex server can outlive the agent. When it still runs, the chat shows it as its own running turn. When the agent crashed and no turn runs any more, the turn may have finished or stopped: the chat gets the ``notice`` and the suggestion, no ``turn_end`` item, and the attention ``turn_finished``.
+* When the coding agent had not stored the first message of the chat yet, the conversation starts over: the message shows again, and the suggestion is its text (no suggestion when it is longer than 2000 characters).
+* After three restarts in a row in which the chat finished no turn, it comes back with ``status: "error"`` and the attention ``turn_failed``, and starts no process. ``restart`` opens it. The count starts again after a finished turn, a ``restart``, or 10 minutes with the chat open.
+* A pending ``limit_wait`` comes back with the same ``resets_at``, and a row that showed the attention ``turn_finished`` or ``turn_failed`` still shows it.
+* Claude Code stores a cut tool call as a user message "[Request interrupted by user for tool use]". The agent no longer sends it as a ``user`` item. It sends a ``turn_end`` item, also after **Continue a session**. It leaves out "No response requested.", the answer that Claude Code itself stores after a cut turn.
+
+#### State key ``queue_held``
+
+| Where | Change |
+|-------|--------|
+| State key ``queue_held`` | ``true`` while the messages in ``queue`` wait for the user, because a restart cut the turn before them or the background work of the chat. ``false`` or absent otherwise. |
+
+* The held messages go out after the next ``prompt`` of the user. ``steer`` of a held message in a ``ready`` chat sends it at once, and the others follow it. It needs no ``steering``. ``dequeue`` of the last one clears the key.
+* Clients show the first ``prompt_suggestions`` entry while ``queue`` is empty or held, and offer **Send now** on held messages in a ``ready`` chat. An older client ignores the key: it shows the queue without the suggestion.
+
+#### Setting ``continue_interrupted_chats``
+
+* ``capabilities.agent_settings.continue_interrupted_chats`` is ``true``. ``AgentSettingsResponse`` and ``AntigravityKeySaveResponse`` gain ``continue_interrupted_chats: {"enabled": bool} | null``. It is ``null`` when the agent does not reopen chats (``RESTORE_CHAT_SESSIONS=false``). Clients show the switch only when the capability is ``true`` and the field is not ``null``.
+* ``PUT /api/agent/settings/continue_interrupted_chats`` ``{"enabled": bool}`` (strict bool) → the full ``AgentSettingsResponse``, then ``agent_settings.changed``. ``404 not_supported`` when the agent does not reopen chats, ``500 storage_error`` when the file cannot be written, ``422`` validation. Default off.
+* With the setting on, a restored chat sends one message ("Continue from where you stopped. The PC agent restarted during your last turn."), and then the messages that waited. It does so only when all of these hold: the restart cut a turn (not one that may have finished), no approval or question was open, the restart took less than 60 minutes, it is the first restart in a row, the coding agent had stored the conversation, and the user has not sent a message since.
+
+Golden fixtures: ``ContinueInterruptedChatsRequest.json``, the ``continue_interrupted_chats_*`` cases in ``AgentSettingsResponse.json``, and ``events_queue_held*`` in ``chat_frames.json``.
+
 ### Delta 2026-12-24: plan usage in chat
 
 No version change: one additive chat state key. ``central_server`` is untouched.
@@ -1611,7 +1646,7 @@ Additive delta within proto-v7 (2026-11-21): **one chat state key. No version bu
 * Trigger: the agent answers the user's prompt with an RPC error whose `data` has `errorKind: "rate_limit"` and a number `rateLimit.resetsAt` (epoch seconds; `claude-agent-acp` 0.107.0 or later). Since 2026-12-22 the errors of Codex and OpenCode start the wait too, see [Delta 2026-12-22](#delta-2026-12-22-codex-and-opencode-chats-continue-after-a-usage-limit). Without a reset time (an older adapter, another agent) nothing changes.
 * The chat puts a continue ("Continue from where you stopped. The usage limit has reset.") first in `queue` and holds the whole queue until `continues_at` (`resets_at` + 60 s). The time is checked on the wall clock every 30 s, so a PC that slept through the reset sends it on wake. Claude Code is expected to keep the refused message in the conversation, so it is not sent again (to be checked against the real adapter with the bump to 0.108.0, #897).
 * No wait when the reset is more than 6 h away (a weekly limit) or after 3 automatic continues in a row without a prompt from the user. The error text from Claude Code says when the limit resets.
-* `dequeue` of `queue_id` cancels the wait; the messages queued behind it then go out. A `prompt` during the wait cancels it and goes out at once. `new_conversation`, `/clear`, `restart`, the restart after a sign-in and an agent exit drop the wait. `steer` of the held continue fails ("This message waits for the usage limit to reset").
+* `dequeue` of `queue_id` cancels the wait; the messages queued behind it then go out. A `prompt` during the wait cancels it and goes out at once. `new_conversation`, `/clear`, `restart`, the restart after a sign-in and an exit of the coding agent drop the wait. A restart of the Mobaide agent keeps it (Delta 2026-12-24). `steer` of the held continue fails ("This message waits for the usage limit to reset").
 * Attention: a turn that arms a wait raises no `turn_failed`. The continued turn raises `turn_finished` or `turn_failed` as usual.
 * Clients show the queued continue as an **Auto-continue** row, "Usage limit reached. Continues automatically at <local time>.", with a Cancel button that sends `dequeue`. Older clients ignore the key and show the continue as an ordinary queued message they can remove.
 
@@ -2139,7 +2174,7 @@ Codex sessions open in the chat view too (`ui: "chat"` with `cli: "codex"`), thr
 |-------|--------|
 | `capabilities.chat` | A `codex` entry when the adapter can run. Every entry gains `live`: `true` when sessions stay in sync with the agent's own apps on the PC (Codex on macOS and Linux). Missing `live` reads as `false`. |
 | `'c'` command `steer` | `queue_id`. Sends a queued message into the running turn now (`_session/steering` with `idleBehavior: "promptRequired"`). `data: {steered: true}` when the turn took it (the message leaves the queue and shows as a `user` item); `{steered: false}` when no turn could take it (it stays first in the queue and runs next). A `dequeue` of a message being steered fails. |
-| State key `steering` | `true` when the agent can take a message during a turn (`initialize._meta.steering.supported`). Clients offer **Send now** on queued messages only then. |
+| State key `steering` | `true` when the agent can take a message during a turn (`initialize._meta.steering.supported`). Clients offer **Send now** on queued messages only then, or while the queue is held (Delta 2026-12-24). |
 
 * Codex options map onto the session: `full_auto`, or sandbox `danger-full-access` with `approval: never` → mode `agent-full-access`; sandbox `read-only` → `read-only`; anything else → `workspace-write`, where a person (not Codex's reviewer model) approves each step outside the sandbox (the chat's mode chip offers Auto review). The mode is required: when the agent cannot apply it, the session does not start (error with Restart) instead of running in the agent's default mode. `model` → `model`, `reasoning_effort` → `reasoning_effort`, `initial_prompt` → the first prompt. A Codex sign-in that is missing answered `409 codex_auth_required`, as for terminal sessions, until the 2026-11-11 delta "sign-in from the chat".
 * Codex's trust record is `[projects."<folder>"] trust_level` in `$CODEX_HOME/config.toml` (default `~/.codex`). Like Codex, the agent looks up the folder (real path, then as given), then its git repository root, then the main checkout of a linked worktree; the first key found decides, and no other parent folder counts. `trust` appends a `trust_level = "trusted"` table for the main checkout (or the repository root, or the folder), and records nothing for the home folder, a folder above it, a root, or a folder the file already lists (that trust lasts for the session).
@@ -2220,7 +2255,7 @@ Chat sessions use the same `/ws/session/{id}` and `CH_SESSION_IO` channel. Two f
 | `events` | `epoch`, `seq`, `events[]` with own `seq` | Apply in order: `item` (upsert by `id`), `append` (add `text` to an item), `remove` (drop the item with that `id`; an unknown `id` is a no-op), `state` (shallow-merge `patch`). Skip an unknown event type but count its `seq`. On a gap or another epoch, send `sync`. |
 | `result` | `id`, `ok`, `data?`, `error?` | Resolve the command with that `id`; ignore others. |
 
-* State keys: `status`, `error`, `agent`, `title`, `cwd`, `acp_session_id`, `config`, `commands`, `usage`, `plan`, `requests`, `queue`, `prompt_caps`, `turn_started_at`, `cancelling`, `steering` (Delta 2026-11-08), `background` (Delta 2026-11-16), `new_conversation` (Delta 2026-11-18), `limit_wait` (Delta 2026-11-21), `prompt_suggestions` (Delta 2026-11-27), `fork` (Delta 2026-11-27 "fork a chat"), `retry` (Delta 2026-12-08 "chat retry status"), `plan_usage` (Delta 2026-12-24 "plan usage in chat").
+* State keys: `status`, `error`, `agent`, `title`, `cwd`, `acp_session_id`, `config`, `commands`, `usage`, `plan`, `requests`, `queue`, `prompt_caps`, `turn_started_at`, `cancelling`, `steering` (Delta 2026-11-08), `background` (Delta 2026-11-16), `new_conversation` (Delta 2026-11-18), `limit_wait` (Delta 2026-11-21), `prompt_suggestions` (Delta 2026-11-27), `fork` (Delta 2026-11-27 "fork a chat"), `retry` (Delta 2026-12-08 "chat retry status"), `queue_held` (Delta 2026-12-24 "open chats come back"), `plan_usage` (Delta 2026-12-24 "plan usage in chat").
 * Item types: `user`, `agent` (`fork_point`: Delta 2026-11-27 "fork a chat"), `thought`, `tool`, `notice`, `compaction`, `turn_end`, `error`, `subagent` (Delta 2026-11-25). Tool content parts: `text`, `diff` (a unified diff the agent computes), `image`, `link`, `resource`, `terminal`.
 * Bounds: text parts 32 KB, message texts 256 KB, diffs 48 KB / 1 200 lines, a snapshot ~2 MB (`truncated` marks dropped older items).
 * Attention works as for terminal sessions: a pending request raises `awaiting_permission`, a finished turn `turn_finished`, an agent exit `ended` (`exit_reason: process_exited`). A Claude chat raises `turn_finished` from Claude Code hooks (Delta 2026-11-15). An RPC error on the user's own prompt raises `turn_failed` (not after Stop, not on process death, not when a queued prompt starts next, not when a usage-limit wait is armed (Delta 2026-11-21)).

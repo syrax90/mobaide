@@ -229,7 +229,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
     !startingNew &&
     state.status === 'ready' &&
     state.requests.length === 0 &&
-    state.queue.length === 0
+    (state.queue.length === 0 || state.queue_held)
       ? (state.prompt_suggestions[0]?.text ?? null)
       : null;
   const focusView = useChatPrefsStore((prefs) => prefs.focusView);
@@ -540,7 +540,11 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
               model={model}
               queue={state.queue}
               live={live}
-              canSteer={state.steering && state.status === 'running'}
+              canSteer={
+                state.status === 'running'
+                  ? state.steering
+                  : state.queue_held && state.status === 'ready'
+              }
               limitWait={state.limit_wait}
             />
             <ConfigChips

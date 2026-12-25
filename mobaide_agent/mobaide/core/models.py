@@ -182,6 +182,10 @@ class SessionConfig:
     # answer its replay must end with.
     chat_initial_config: list[Any] | None = None
     chat_fork_answer: str | None = None
+    # Chat sessions only: the chat opens again after a restart of this agent
+    # (``acp.restore``). Set where a user makes a chat. Auto Scan leaves it off:
+    # it follows its own sessions across a restart.
+    restorable: bool = False
     # Put before the chat's title (a fork's "Fork: "), so it reads apart from its
     # source: at the start, as lists cut long titles at the end.
     chat_title_prefix: str | None = None
@@ -234,6 +238,10 @@ class SessionInfo:
     # names no ``project_name`` under this workspace, because its worktree
     # folder lies outside the workspace folder.
     worktree_workspace: str | None = None
+    # Whether an automatic update waits for this session. Agent-side only,
+    # never on the wire. False for a chat that comes back after the restart
+    # as it is now.
+    blocks_update: bool = True
 
 
 @dataclass

@@ -78,6 +78,7 @@ async def test_get_version(client) -> None:
         "fs": {"dirs": True, "windows_paths": sys.platform == "win32"},
         "agent_settings": {
             "keep_awake": True, "antigravity_key": True, "previews": True, "previews_strict": True,
+            "continue_interrupted_chats": True,
         },
         "chat": {
             "claude": {"resume": True, "live": False, "code_mode": True},

@@ -5,6 +5,7 @@ import {
   removeAntigravityKey,
   saveAntigravityKey,
   setAntigravityUseFor,
+  setContinueInterruptedChats,
   setKeepAwake,
 } from '../../api/agentSettingsRepository';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
@@ -12,6 +13,7 @@ import type { AgentSettings } from '../../protocol/dto/agentSettings';
 import { setPreviewsAllowed } from '../../api/previewRepository';
 import {
   antigravityKeyCapability,
+  continueInterruptedChatsCapability,
   keepAwakeCapability,
   previewsSettingCapability,
   previewsStrictCapability,
@@ -53,6 +55,11 @@ export function usePreviewsSettingCapability(agentId: string) {
 /** `capabilities.agent_settings.previews_strict`: the user can allow previews in strict mode. */
 export function usePreviewsStrictCapability(agentId: string) {
   return useCapability(agentId, previewsStrictCapability);
+}
+
+/** `capabilities.agent_settings.continue_interrupted_chats`. */
+export function useContinueInterruptedChatsCapability(agentId: string) {
+  return useCapability(agentId, continueInterruptedChatsCapability);
 }
 
 /**
@@ -107,6 +114,13 @@ export function usePreviewsAllowedSetting(agentId: string) {
 /** Turns keep-awake on or off on the agent. */
 export function useKeepAwakeSetting(agentId: string) {
   return useAgentSettingsWrite(agentId, (enabled: boolean) => setKeepAwake(agentId, enabled));
+}
+
+/** Chats whose turn a restart of the agent cut continue by themselves, or wait. */
+export function useContinueInterruptedChatsSetting(agentId: string) {
+  return useAgentSettingsWrite(agentId, (enabled: boolean) =>
+    setContinueInterruptedChats(agentId, enabled),
+  );
 }
 
 /**

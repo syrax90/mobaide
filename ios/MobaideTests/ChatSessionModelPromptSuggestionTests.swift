@@ -68,15 +68,18 @@ final class ChatSessionModelPromptSuggestionTests: XCTestCase {
             + patchJSON + #"}}]}"#)
     }
 
-    private func sentPrompts(_ connection: FakeWebSocketConnection) throws -> Int {
+    private func sent(_ op: String, _ connection: FakeWebSocketConnection) throws -> [[String: JSONValue]] {
         try connection.sentBinaries
             .filter { $0.first == ChatFrameType.command }
             .map { try WireJSON.decoder().decode(JSONValue.self, from: Data($0.dropFirst())) }
-            .filter { value in
-                guard case .object(let fields) = value else { return false }
-                return fields["op"] == .string("prompt")
+            .compactMap { value in
+                guard case .object(let fields) = value, fields["op"] == .string(op) else { return nil }
+                return fields
             }
-            .count
+    }
+
+    private func sentPrompts(_ connection: FakeWebSocketConnection) throws -> Int {
+        try sent("prompt", connection).count
     }
 
     private var offered: String {
@@ -154,6 +157,24 @@ final class ChatSessionModelPromptSuggestionTests: XCTestCase {
 
         XCTAssertTrue(live.model.startingNew)
         XCTAssertNil(live.model.promptSuggestion, "the old conversation's suggestion must hide at once")
+    }
+
+    func testAQueueThatWaitsForTheUserKeepsTheSuggestionAndCanBeSentNow() async throws {
+        let live = try await liveModel(
+            stateJSON: #""status":"ready","queue":[{"id":"q:1","text":"next","images":0}],"# + offered
+        )
+        defer { live.model.disconnect() }
+        let queued = try XCTUnwrap(live.model.state.queue.first)
+        XCTAssertFalse(live.model.canSteer, "an ordinary queue goes out by itself")
+
+        patch(live.connection, seq: 2, #""queue_held":true"#)
+        await waitUntil { live.model.state.queueHeld }
+        XCTAssertEqual(live.model.promptSuggestion, Self.suggested)
+        XCTAssertTrue(live.model.canSteer)
+
+        live.model.steer(queued)
+        await waitUntil { ((try? sent("steer", live.connection).count) ?? 0) == 1 }
+        XCTAssertEqual(try sent("steer", live.connection).map { $0["queue_id"] }, [.string("q:1")])
     }
 
     func testNoSuggestionWhileATurnRunsOrAMessageIsQueued() async throws {
