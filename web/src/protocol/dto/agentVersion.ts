@@ -320,6 +320,14 @@ export function previewsStrictCapability(info: AgentVersionInfo | undefined): bo
 }
 
 /**
+ * `capabilities.agent_settings.continue_interrupted_chats`: the agent has the
+ * "Continue interrupted chats after a restart" switch. Explicit `true` only.
+ */
+export function continueInterruptedChatsCapability(info: AgentVersionInfo | undefined): boolean {
+  return agentSettingsCapability(info, 'continue_interrupted_chats');
+}
+
+/**
  * `capabilities.preview`: the agent can open dev-server previews
  * (`/api/previews`). Explicit `true` only; an older agent gets the
  * update text in the preview dialog.

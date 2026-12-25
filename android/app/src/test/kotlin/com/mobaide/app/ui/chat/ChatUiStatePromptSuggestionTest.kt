@@ -57,6 +57,31 @@ class ChatUiStatePromptSuggestionTest {
     }
 
     @Test
+    fun aQueueThatWaitsForTheUser_keepsTheSuggestion_andOffersSendNow() {
+        val held = ChatState(
+            status = ChatStatus.READY,
+            promptSuggestions = suggested,
+            queue = listOf(ChatQueuedMessage("q:1", "next", 0)),
+            queueHeld = true,
+        )
+        // state -> "Send now" on the queued message
+        val cases = mapOf(
+            "held after a restart" to (held to true),
+            "an ordinary queue" to (held.copy(queueHeld = false) to false),
+            "still starting" to (held.copy(status = ChatStatus.STARTING) to false),
+            "running, the agent takes messages" to
+                (held.copy(status = ChatStatus.RUNNING, queueHeld = false, steering = true) to true),
+            "running, the agent takes none" to
+                (held.copy(status = ChatStatus.RUNNING, queueHeld = false, steering = false) to false),
+        )
+
+        assertEquals("Run the tests and fix what breaks", ui(state = held).promptSuggestion)
+        for ((case, expected) in cases) {
+            assertEquals(case, expected.second, ui(state = expected.first).canSendQueuedNow)
+        }
+    }
+
+    @Test
     fun noSuggestion_whenTheChatCannotTakeAPromptNow() {
         val ready = ChatState(status = ChatStatus.READY, promptSuggestions = suggested)
         val request = ChatRequest.Permission("r:1", null, "Edit main.py", "edit", null, emptyList(), emptyList())

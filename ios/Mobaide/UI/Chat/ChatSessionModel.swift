@@ -217,11 +217,11 @@ final class ChatSessionModel {
 
     /// The agent's predicted next prompt, while the chat can take it now: an
     /// empty composer, ready, live, not restarting, with no request card and no
-    /// queued message.
+    /// queued message, except those that wait for the user after a restart.
     var promptSuggestion: String? {
         guard let suggestion = state.promptSuggestions.first, suggestion != spentPromptSuggestion,
               isLive, !sessionClosed, !restarting, !startingNew, phase == .ready,
-              state.requests.isEmpty, state.queue.isEmpty,
+              state.requests.isEmpty, state.queue.isEmpty || state.queueHeld,
               composerText.isEmpty, attachments.isEmpty, preparingImages == 0
         else { return nil }
         return suggestion
@@ -822,8 +822,9 @@ final class ChatSessionModel {
         enqueue(.dequeue(id: nextCommandId(), queueId: queued.id), pending: .dequeue(queueId: queued.id))
     }
 
-    /// "Send now": the agent takes a queued message during the running turn.
-    var canSteer: Bool { state.steering && isRunning }
+    /// "Send now" on a queued message: into the running turn, or at once when
+    /// the queue waits for the user after a restart.
+    var canSteer: Bool { isRunning ? state.steering : state.queueHeld && phase == .ready }
 
     func steer(_ queued: ChatQueuedMessage) {
         guard isLive, canSteer, !dequeuing.contains(queued.id) else { return }

@@ -13,6 +13,7 @@ import com.mobaide.app.data.network.dto.ChatStoredSessionsResponse
 import com.mobaide.app.data.network.dto.ClaudeOptionsModel
 import com.mobaide.app.data.network.dto.CodexLoginRequest
 import com.mobaide.app.data.network.dto.CodexLoginResponse
+import com.mobaide.app.data.network.dto.ContinueInterruptedChatsRequest
 import com.mobaide.app.data.network.dto.CreateCustomAgentTypeRequest
 import com.mobaide.app.data.network.dto.CreateSessionRequest
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
@@ -630,6 +631,14 @@ class RestApi(
             Request.Builder()
                 .url(agentSettingsUrl("keep_awake").build())
                 .put(json.encodeToString(KeepAwakeSettingsRequest(enabled)).toRequestBody(jsonMediaType))
+                .build(),
+        )
+
+    suspend fun setContinueInterruptedChats(enabled: Boolean): AgentSettingsResponse =
+        execute(
+            Request.Builder()
+                .url(agentSettingsUrl("continue_interrupted_chats").build())
+                .put(json.encodeToString(ContinueInterruptedChatsRequest(enabled)).toRequestBody(jsonMediaType))
                 .build(),
         )
 

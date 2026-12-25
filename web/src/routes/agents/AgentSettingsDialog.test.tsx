@@ -31,6 +31,7 @@ const agentApi = vi.hoisted(
     allowPreviews: (allowed: boolean) => Promise<AgentSettings>;
     previews: () => Promise<PreviewsResponse>;
     stopPreview: (grantId: string) => Promise<void>;
+    continueChats: (enabled: boolean) => Promise<AgentSettings>;
     probes: number;
     reads: number;
     previewReads: number;
@@ -40,6 +41,7 @@ const agentApi = vi.hoisted(
     allowPreviews: () => Promise.reject(new Error('set by each test')),
     previews: () => Promise.reject(new Error('set by each test')),
     stopPreview: () => Promise.reject(new Error('set by each test')),
+    continueChats: () => Promise.reject(new Error('set by each test')),
     probes: 0,
     reads: 0,
     previewReads: 0,
@@ -59,6 +61,8 @@ vi.mock('../../api/agentSettingsRepository', async (importOriginal) => ({
     agentApi.reads += 1;
     return agentApi.settings();
   },
+  setContinueInterruptedChats: (_agentId: string, enabled: boolean): Promise<AgentSettings> =>
+    agentApi.continueChats(enabled),
 }));
 
 vi.mock('../../api/previewRepository', async (importOriginal) => ({
@@ -304,6 +308,56 @@ describe('AgentSettingsDialog "Allow previews"', () => {
     expect(box()).toBeDisabled();
     expect(screen.getByRole('status')).toHaveTextContent('enrolled phone');
     expect(saves).toEqual([false]);
+  });
+});
+
+describe('AgentSettingsDialog "Interrupted chats"', () => {
+  const CONTINUE = 'Continue interrupted chats after a restart';
+  const withSwitch = agentVersionSchema.parse({
+    ...WITH_KEEP_AWAKE,
+    capabilities: { agent_settings: { keep_awake: true, continue_interrupted_chats: true } },
+  });
+  const continueChats = (setting: { enabled: boolean } | null) =>
+    agentSettingsSchema.parse({ ...OFF, continue_interrupted_chats: setting });
+
+  it.each([
+    ['the capability and its value', withSwitch, continueChats({ enabled: false }), true],
+    ['no capability', WITH_KEEP_AWAKE, continueChats({ enabled: true }), false],
+    ['settings from before the switch', withSwitch, OFF, false],
+    ['a null value (it does not reopen chats)', withSwitch, continueChats(null), false],
+  ])('shows the switch for an agent with %s: %#', async (_label, version, settings, shown) => {
+    agentApi.version = () => Promise.resolve(version);
+    agentApi.settings = () => Promise.resolve(settings);
+
+    render(dialog(AGENT));
+    await advance(1);
+
+    expect(screen.getByRole('checkbox', { name: SETTING })).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: CONTINUE }) !== null).toBe(shown);
+  });
+
+  it('saves the choice, and goes back to the value of the agent when a save fails', async () => {
+    const saves: boolean[] = [];
+    agentApi.version = () => Promise.resolve(withSwitch);
+    agentApi.settings = () => Promise.resolve(continueChats({ enabled: false }));
+    agentApi.continueChats = (enabled) => {
+      saves.push(enabled);
+      return enabled ? Promise.resolve(continueChats({ enabled })) : offline();
+    };
+    render(dialog(AGENT));
+    await advance(1);
+    const box = () => screen.getByRole('checkbox', { name: CONTINUE });
+
+    fireEvent.click(box());
+    await advance(1);
+    expect(box()).toBeChecked();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    fireEvent.click(box());
+    await advance(1);
+    expect(saves).toEqual([true, false]);
+    expect(box()).toBeChecked();
+    expect(screen.getByRole('alert')).toHaveTextContent(`Couldn’t save this setting on ${AGENT.name}`);
   });
 });
 

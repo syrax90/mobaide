@@ -316,6 +316,8 @@ data class ChatState(
     val plan: List<ChatPlanEntry> = emptyList(),
     val requests: List<ChatRequest> = emptyList(),
     val queue: List<ChatQueuedMessage> = emptyList(),
+    // The queue waits for the user's next message (a restart cut the last turn).
+    val queueHeld: Boolean = false,
     val promptImages: Boolean = false,
     // The agent lists the session's files for `@` suggestions and takes `mentions`.
     val promptMentions: Boolean = false,
@@ -372,6 +374,7 @@ internal object ChatJson {
             val id = q.str("id") ?: return@mapNotNull null
             ChatQueuedMessage(id = id, text = q.str("text").orEmpty(), images = q.long("images")?.toInt() ?: 0)
         },
+        queueHeld = obj.bool("queue_held") == true,
         promptImages = obj.obj("prompt_caps")?.bool("image") == true,
         promptMentions = obj.obj("prompt_caps")?.bool("mentions") == true,
         turnStartedAt = obj.str("turn_started_at"),

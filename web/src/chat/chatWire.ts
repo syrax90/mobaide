@@ -395,6 +395,8 @@ const STATE_FIELDS = {
   plan: lenientArray(planEntrySchema),
   requests: lenientArray(requestSchema),
   queue: lenientArray(queuedSchema),
+  // The queue waits for the user's next message (a restart cut the last turn).
+  queue_held: flag,
   /** `mentions`: `prompt` takes `mentions` and the session's files can be listed. */
   prompt_caps: z.object({ image: flag, mentions: flag }).catch({ image: false, mentions: false }),
   turn_started_at: nullableText,
@@ -426,6 +428,7 @@ export const INITIAL_CHAT_STATE: ChatState = {
   plan: [],
   requests: [],
   queue: [],
+  queue_held: false,
   prompt_caps: { image: false, mentions: false },
   turn_started_at: null,
   cancelling: false,

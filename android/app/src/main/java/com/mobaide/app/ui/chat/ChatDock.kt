@@ -212,7 +212,7 @@ fun ChatQueueRows(
     enabled: Boolean,
     onDequeue: (String) -> Unit,
     modifier: Modifier = Modifier,
-    // Non-null while the agent can take a message during the running turn.
+    // Non-null while the agent can take a queued message now.
     onSendNow: ((String) -> Unit)? = null,
     // Rows with a command in flight: their buttons wait for its answer.
     busy: Set<String> = emptySet(),
@@ -220,7 +220,13 @@ fun ChatQueueRows(
     limitWait: ChatLimitWait? = null,
 ) {
     val context = LocalContext.current
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(max = (48 * 4).dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         queue.forEach { message ->
             if (message.id == limitWait?.queueId) {
                 Row(

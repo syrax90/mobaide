@@ -56,6 +56,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/settings/continue_interrupted_chats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Continue Interrupted Chats */
+        put: operations["put_continue_interrupted_chats_api_agent_settings_continue_interrupted_chats_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/settings/keep_awake": {
         parameters: {
             query?: never;
@@ -1490,10 +1507,12 @@ export interface components {
          * @description ``GET /api/agent/settings``, every settings write, and the
          *     ``agent_settings.changed`` event payload. ``antigravity`` is null on
          *     an agent without the key store, ``previews`` on an agent without
-         *     dev-server previews.
+         *     dev-server previews, ``continue_interrupted_chats`` on an agent that does
+         *     not reopen chats (``RESTORE_CHAT_SESSIONS=false``).
          */
         AgentSettingsResponse: {
             antigravity?: components["schemas"]["AntigravityKeyStatus"] | null;
+            continue_interrupted_chats?: components["schemas"]["ContinueInterruptedChatsStatus"] | null;
             keep_awake: components["schemas"]["KeepAwakeStatus"];
             previews?: components["schemas"]["PreviewsSettingsStatus"] | null;
         };
@@ -1516,6 +1535,7 @@ export interface components {
          */
         AntigravityKeySaveResponse: {
             antigravity?: components["schemas"]["AntigravityKeyStatus"] | null;
+            continue_interrupted_chats?: components["schemas"]["ContinueInterruptedChatsStatus"] | null;
             keep_awake: components["schemas"]["KeepAwakeStatus"];
             /** Note */
             note?: string | null;
@@ -2166,6 +2186,25 @@ export interface components {
              * @enum {string}
              */
             sandbox: "read-only" | "workspace-write" | "danger-full-access";
+        };
+        /**
+         * ContinueInterruptedChatsRequest
+         * @description ``PUT /api/agent/settings/continue_interrupted_chats``: after a short
+         *     restart of the agent, a chat whose turn was cut sends one message to
+         *     continue it, or waits for the user.
+         */
+        ContinueInterruptedChatsRequest: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /**
+         * ContinueInterruptedChatsStatus
+         * @description The "Continue interrupted chats after a restart" switch. Off by default:
+         *     a continue uses tokens, and a command that was cut can run again.
+         */
+        ContinueInterruptedChatsStatus: {
+            /** Enabled */
+            enabled: boolean;
         };
         /**
          * CopilotOptionsModel
@@ -4104,6 +4143,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["AntigravityUseForRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSettingsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_continue_interrupted_chats_api_agent_settings_continue_interrupted_chats_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContinueInterruptedChatsRequest"];
             };
         };
         responses: {

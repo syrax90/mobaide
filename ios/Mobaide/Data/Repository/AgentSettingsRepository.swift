@@ -17,6 +17,9 @@ final class AgentSettingsRepository {
     /// The last probe found `capabilities.agent_settings.previews_strict`: the
     /// switch also works in strict mode. Cleared with `settings`.
     private(set) var previewsStrictOffered = false
+    /// The last probe found `capabilities.agent_settings.continue_interrupted_chats`.
+    /// Cleared with `settings`.
+    private(set) var continueChatsOffered = false
 
     @ObservationIgnored private let agentAPI: AgentAPI
     @ObservationIgnored private let agentEventBus: AgentEventBus
@@ -51,6 +54,7 @@ final class AgentSettingsRepository {
                 self?.antigravityKeyOffered = false
                 self?.previewsSettingOffered = false
                 self?.previewsStrictOffered = false
+                self?.continueChatsOffered = false
             }
         })
     }
@@ -77,6 +81,7 @@ final class AgentSettingsRepository {
         antigravityKeyOffered = found.antigravityKey
         previewsSettingOffered = found.previews
         previewsStrictOffered = version.previewsStrictCapability
+        continueChatsOffered = version.continueInterruptedChatsCapability
         return found
     }
 
@@ -94,6 +99,15 @@ final class AgentSettingsRepository {
     func setKeepAwake(_ enabled: Bool) async throws -> AgentSettingsResponse {
         let before = events
         let answer = try await agentAPI.setKeepAwake(enabled: enabled)
+        if events == before { settings = answer }
+        return answer
+    }
+
+    /// Whether a chat whose turn a restart of the agent cut continues by itself.
+    @discardableResult
+    func setContinueInterruptedChats(_ enabled: Bool) async throws -> AgentSettingsResponse {
+        let before = events
+        let answer = try await agentAPI.setContinueInterruptedChats(enabled: enabled)
         if events == before { settings = answer }
         return answer
     }

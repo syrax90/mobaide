@@ -18,6 +18,7 @@ AGENT_SETTINGS_CAPABILITIES: dict[str, object] = {
     "antigravity_key": True,
     "previews": True,
     "previews_strict": True,
+    "continue_interrupted_chats": True,
 }
 
 
@@ -55,15 +56,24 @@ class PreviewsSettingsStatus(BaseModel):
     allowed: bool
 
 
+class ContinueInterruptedChatsStatus(BaseModel):
+    """The "Continue interrupted chats after a restart" switch. Off by default:
+    a continue uses tokens, and a command that was cut can run again."""
+
+    enabled: bool
+
+
 class AgentSettingsResponse(BaseModel):
     """``GET /api/agent/settings``, every settings write, and the
     ``agent_settings.changed`` event payload. ``antigravity`` is null on
     an agent without the key store, ``previews`` on an agent without
-    dev-server previews."""
+    dev-server previews, ``continue_interrupted_chats`` on an agent that does
+    not reopen chats (``RESTORE_CHAT_SESSIONS=false``)."""
 
     keep_awake: KeepAwakeStatus
     antigravity: AntigravityKeyStatus | None = None
     previews: PreviewsSettingsStatus | None = None
+    continue_interrupted_chats: ContinueInterruptedChatsStatus | None = None
 
 
 class AntigravityKeyRequest(BaseModel):
@@ -95,6 +105,14 @@ class PreviewsSettingsRequest(BaseModel):
 
     allowed: bool = Field(strict=True)
     accept_unencrypted: bool = Field(default=False, strict=True)
+
+
+class ContinueInterruptedChatsRequest(BaseModel):
+    """``PUT /api/agent/settings/continue_interrupted_chats``: after a short
+    restart of the agent, a chat whose turn was cut sends one message to
+    continue it, or waits for the user."""
+
+    enabled: bool = Field(strict=True)
 
 
 class KeepAwakeSettingsRequest(BaseModel):

@@ -21,8 +21,8 @@ import os
 import re
 import secrets
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Mapping, Sequence, Set
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -47,6 +47,7 @@ from mobaide.core.models import (
 from . import cursor_ext as cx
 from . import fork as fk
 from . import normalize as nz
+from . import restore as rs
 from . import subagents as sa
 from . import wake as wk
 from .agents import ChatLaunchPlan, ConfigIntent
@@ -129,6 +130,27 @@ LIMIT_WAIT_TICK = 30.0
 # own terminal rule).
 AUTO_CONTINUE_MAX = 3
 AUTO_CONTINUE_PROMPT = "Continue from where you stopped. The usage limit has reset."
+# After a restart of the PC agent cut a turn, or the work a turn left behind.
+RESTART_CONTINUE_PROMPT = (
+    "Continue from where you stopped. The PC agent restarted during your last turn."
+)
+BACKGROUND_CONTINUE_PROMPT = (
+    "Continue from where you stopped. The PC agent restarted and your background work stopped."
+)
+RESTARTS_ERROR = (
+    "Mobaide stopped reopening this chat because the PC agent restarted several times. "
+    "Tap Restart to open it."
+)
+# A service stop or a PC shutdown ends the agent's process a moment before
+# Mobaide itself: for this long, what is saved is the chat before that exit.
+EXIT_RECORD_SECONDS = 10.0
+# The state keys behind the saved record (see :meth:`ChatSession.to_record`).
+_SAVED_STATE = frozenset(
+    {
+        "status", "config", "queue", "limit_wait", "acp_session_id", "title", "requests",
+        "cancelling", "background",
+    }
+)
 # Timeline status → the session row's ``activity``; the other statuses
 # (``starting``, ``loading``, ``error``, ``stopped``) are no turn at all.
 _ACTIVITY_BY_STATUS = {"running": "working", "ready": "idle"}
@@ -252,9 +274,18 @@ class ChatSession:
         load_session_id: str | None = None,
         attention_dedupe: SharedTurnDedupe | None = None,
         fork_opener: ForkOpener | None = None,
+        records: rs.ChatRecordStore | None = None,
+        restored: rs.ChatRecord | None = None,
+        continue_allowed: Callable[[], bool] | None = None,
     ) -> None:
+        """``records``: keeps this chat for the next start of the agent.
+        ``restored``: the chat as an earlier agent process saved it; it then
+        starts with ``open_restored`` and ``start_restored``, not ``start``.
+        ``continue_allowed``: whether an interrupted turn may go on by itself."""
         self._config = config
         self._plan = plan
+        self._records = records
+        self._continue_allowed = continue_allowed
         self._attention_dedupe = attention_dedupe
         self._real_cwd: str | None = None
         self._agent_title = agent_title
@@ -323,7 +354,11 @@ class ChatSession:
         # The agent started its next turn (a task notification that was
         # already waiting) after that ``Stop`` and before the prompt's answer.
         self._turn_reopened = False
-        self._timeline = ChatTimeline(self._emit_frame, on_status=self._on_timeline_status)
+        self._timeline = ChatTimeline(
+            self._emit_frame,
+            on_status=self._on_timeline_status,
+            on_state=self._on_timeline_state,
+        )
         self._timeline.state["cwd"] = plan.cwd
         # A fork reads apart from its source; a new conversation in it drops this.
         self._title_prefix = config.chat_title_prefix or ""
@@ -449,6 +484,38 @@ class ChatSession:
         self._external_floor_id: str | None = None
         # This chat opens a fork: the fingerprint of the answer its replay must end with.
         self._fork_answer: str | None = config.chat_fork_answer
+        # The saved chat, until its conversation is open again.
+        self._restored = restored
+        # Agent restarts since the last finished turn.
+        self._restarts = 0
+        self._restarts_timer: asyncio.TimerHandle | None = None
+        # What a restart cut (see ``ChatRecord.interrupted``), until the chat goes on.
+        self._interrupted: str | None = None
+        # The queue waits for the user's next message: a restart cut the turn
+        # it was queued behind, and the messages may no longer fit.
+        self._queue_held = False
+        # The PC agent stops soon (see :meth:`hold`).
+        self._holding = False
+        # The turn that runs on a shared host is this chat's own, sent before
+        # the agent restarted. Read only with _external_turn.
+        self._resumed_turn = False
+        # The text of the last message, for a first turn that gets cut.
+        self._turn_text: str | None = None
+        # Codex's warning about another model: the item id and the model the
+        # conversation ran on.
+        self._model_note: tuple[str, str] | None = None
+        # The reset time and type behind ``limit_wait``.
+        self._limit: tuple[float, str | None] | None = None
+        # The process id and start time of this chat's adapter, and of the one
+        # an earlier agent process left.
+        self._adapter: tuple[int, float] | None = None
+        self._leftover: tuple[int, float] | None = None
+        self._exit_record: rs.ChatRecord | None = None
+        self._exit_record_timer: asyncio.TimerHandle | None = None
+        # Set once the start is over: ready, failed, or waiting for the user.
+        self._settled = asyncio.Event()
+        if restored is not None:
+            self._take_record(restored)
 
     @property
     def state(self) -> SessionState:
@@ -518,7 +585,224 @@ class ChatSession:
             activity=self._activity if self._state == SessionState.RUNNING else None,
             worktree_branch=self._config.worktree_branch,
             worktree_workspace=self._config.worktree_workspace,
+            blocks_update=self._blocks_update(),
         )
+
+    def _blocks_update(self) -> bool:
+        """Whether a restart of the agent would cost the user something. An
+        idle chat comes back by itself, so it does not hold an update back."""
+        if self._records is None or not self._records.working:
+            return True
+        if self._stored() and self._caps_known and not self._agent_caps.get("loadSession"):
+            return True
+        return (
+            self._timeline.state.get("status") not in ("ready", "error")
+            or bool(self._requests)
+            or self._sign_in.public is not None
+            or bool(self._queue)
+            or self._forking
+            or self._activity in ("working", "waiting")
+            or self._has_background_work()
+        )
+
+    def _has_background_work(self) -> bool:
+        """Whether something a turn started still runs: also a dev server,
+        which the chat header does not show as work."""
+        if self._timeline.state.get("background") is not None:
+            return True
+        return self._gate is not None and self._hooks_live and self._gate.tasks_in_flight
+
+    def _stored(self) -> bool:
+        """Whether the coding agent has this conversation on its own disk."""
+        return self._has_turns or self._load_session_id is not None
+
+    def to_record(self) -> rs.ChatRecord:
+        """This chat as the next agent process needs it to open it again."""
+        if self._exit_record is not None:
+            return self._exit_record
+        pid, started = self._adapter or self._leftover or (None, None)
+        if self._restored is not None:
+            # Not open again yet: what it was cut from still holds.
+            return replace(
+                self._restored,
+                queue=self._saved_queue(),
+                attention=self._kept_attention(),
+                restarts=self._restarts,
+                adapter_pid=pid,
+                adapter_started=started,
+            )
+        config, state = self._config, self._timeline.state
+        kind = config.kind.value if isinstance(config.kind, SessionKind) else config.kind
+        turn = self._own_turn_running() or self._in_self_turn() or self._resumed_turn
+        running = turn and not state.get("cancelling")
+        stored = self._stored()
+        limit = self._limit
+        return rs.ChatRecord(
+            session_id=self.session_id,
+            kind=kind,
+            cwd=self._plan.cwd,
+            created_at=self._created_at.timestamp(),
+            options=rs.dump_options(kind, getattr(config, f"{kind}_options")),
+            kind_label=config.kind_label,
+            project_name=config.project_name,
+            worktree_branch=config.worktree_branch,
+            worktree_workspace=config.worktree_workspace,
+            chat_path_append=config.chat_path_append,
+            attention_quiet_seconds=config.attention_quiet_seconds,
+            title=self._title,
+            title_prefix=self._title_prefix or None,
+            acp_session_id=self.acp_session_id,
+            stored=stored,
+            config=[
+                {
+                    "value": intent.value,
+                    "option_id": intent.option_id,
+                    "category": intent.category,
+                    "required": intent.required,
+                }
+                for intent in self._pending_config or self._current_config()
+            ],
+            queue=self._saved_queue(),
+            limit_wait=(
+                {"resets_at": limit[0], "limit_type": limit[1]} if limit is not None else None
+            ),
+            auto_continues=self._auto_continues,
+            running=running,
+            request_open=bool(self._requests),
+            # A message that waits for a sign-in is in the queue.
+            first_prompt=None if stored or self._auth_retry else self._turn_text,
+            # Another process of a shared host carries background work on.
+            background=self._has_background_work() and not self._plan.shared_host,
+            attention=self._kept_attention(),
+            interrupted=self._interrupted,
+            restarts=self._restarts,
+            adapter_pid=pid,
+            adapter_started=started,
+        )
+
+    def _kept_attention(self) -> str | None:
+        return self._attention if self._attention in rs.KEPT_ATTENTION else None
+
+    def _saved_queue(self) -> list[dict[str, Any]]:
+        saved: list[dict[str, Any]] = []
+        if self._initial_prompt:
+            saved.append({"text": self._initial_prompt})
+        room = rs.QUEUE_IMAGES_B64_MAX
+        for queued in (*self._auth_retry, *self._queue):
+            if queued.not_before is not None:
+                # The continue of a usage limit: ``limit_wait`` makes it again.
+                continue
+            entry: dict[str, Any] = {
+                "text": queued.text,
+                "mode": queued.mode,
+                "auto": queued.auto,
+                "mentions": [mention.path for mention in queued.mentions],
+            }
+            size = sum(len(image["data"]) for image in queued.images)
+            if size <= room:
+                room -= size
+                entry["images"] = queued.images
+            else:
+                entry["images_lost"] = len(queued.images)
+            saved.append(entry)
+        return saved
+
+    def _take_record(self, record: rs.ChatRecord) -> None:
+        self._created_at = record.created()
+        self._title = self._with_prefix(record.title)
+        self._auto_continues = record.auto_continues
+        self._attention = record.attention
+        self._restarts = record.restarts
+        if record.adapter_pid is not None and record.adapter_started is not None:
+            self._leftover = (record.adapter_pid, record.adapter_started)
+        self._queue = [
+            queued for entry in record.queue if (queued := self._saved_prompt(entry)) is not None
+        ]
+        self._queue_held = bool(self._queue) and record.cut is not None
+        self._timeline.state.update(
+            title=self._title, queue=self._public_queue(), queue_held=self._queue_held
+        )
+
+    def _saved_prompt(self, entry: Mapping[str, Any]) -> _QueuedPrompt | None:
+        text = str(entry["text"])
+        lost = entry.get("images_lost")
+        if isinstance(lost, int) and lost > 0:
+            what = "An image" if lost == 1 else f"{lost} images"
+            text = f"{text}\n\n({what} of this message did not survive a restart of the PC agent.)".strip()
+        raw_images = entry.get("images")
+        images = [
+            {"mime": image["mime"], "data": image["data"]}
+            for image in (raw_images if isinstance(raw_images, list) else [])
+            if isinstance(image, dict)
+            and image.get("mime") in IMAGE_MIMES
+            and isinstance(image.get("data"), str)
+        ]
+        if not text and not images:
+            return None
+        mode, mentions = entry.get("mode"), entry.get("mentions")
+        return _QueuedPrompt(
+            self._next_id("q"),
+            text,
+            images,
+            mode=mode if isinstance(mode, str) else None,
+            auto=entry.get("auto") is True,
+            mentions=self._validated_mentions(mentions if isinstance(mentions, list) else None),
+        )
+
+    def open_restored(self) -> None:
+        """Enter the session list with what was saved; no process runs yet."""
+        self._state = SessionState.RUNNING
+        self._put_event(SessionEvent("started", self.session_id))
+        if self._restarts + 1 >= rs.RESTARTS_MAX:
+            self._fail_start(RESTARTS_ERROR)
+            self._set_attention("turn_failed")
+
+    async def start_restored(self) -> None:
+        """Start the agent and open the saved conversation in it."""
+        if not self._waits_for_start():
+            return
+        self._restarts += 1
+        if self._records is not None:
+            # On disk before the spawn: a chat that brings the agent down must
+            # find itself counted at the next start.
+            await self._records.flush()
+            if not self._waits_for_start():
+                return
+        self._bootstrap_task = asyncio.create_task(
+            self._start_agent(load_id=self._load_session_id),
+            name=f"chat-bootstrap-{self.session_id}",
+        )
+
+    def renew_plan(self, plan: ChatLaunchPlan) -> None:
+        """Use ``plan``, the same launch prepared again, for the next start of
+        the agent process."""
+        self._plan = replace(plan, initial_config=self._plan.initial_config)
+
+    def hold(self) -> None:
+        """The PC agent stops soon: start no new turn. A message that still
+        comes in waits in the queue, which is saved."""
+        self._holding = True
+        if self._exit_record_timer is not None:
+            # The process ended in that same stop.
+            self._exit_record_timer.cancel()
+            self._exit_record_timer = None
+
+    def _waits_for_start(self) -> bool:
+        # The user can stop the chat, or start a new conversation in it, first.
+        return (
+            self._bootstrap_task is None
+            and not self._holding
+            and not self._restarting
+            and not self._stopping
+            and self._timeline.state.get("status") != "error"
+        )
+
+    async def wait_settled(self, timeout: float) -> None:
+        """Until the chat is ready, failed to start, or waits for the user."""
+        try:
+            await asyncio.wait_for(self._settled.wait(), timeout)
+        except TimeoutError:
+            pass
 
     async def start(self) -> None:
         """Spawn the agent; the ACP handshake continues in the background.
@@ -542,6 +826,11 @@ class ChatSession:
         await self._bootstrap(load_id=load_id)
 
     async def _spawn_with_install(self) -> bool:
+        leftover, self._leftover = self._leftover, None
+        if leftover is not None:
+            await asyncio.get_running_loop().run_in_executor(
+                PROBE_POOL, rs.end_leftover_adapter, *leftover
+            )
         ensure = self._plan.ensure_argv
         if ensure is not None:
             self._timeline.patch_state(status="starting", error=None, urgent=True)
@@ -599,6 +888,9 @@ class ChatSession:
         self._disarm_cancel_watchdog()
         self._cancel_wake_timer()
         self._clear_retry()
+        self._drop_exit_record()
+        if self._restarts_timer is not None:
+            self._restarts_timer.cancel()
         if self._plan.shared_host:
             await self._stop_own_turn()
         for task in (
@@ -642,7 +934,12 @@ class ChatSession:
     async def _stop_own_turn(self) -> None:
         """Cancel the turn this session started and give it a moment to end."""
         turn, conn = self._turn_task, self._conn
-        if turn is None or turn.done() or conn is None or not conn.alive or not self._acp_session_id:
+        if conn is None or not conn.alive or not self._acp_session_id:
+            return
+        if self._resumed_turn and self._external_turn:
+            await self._stop_resumed_turn(conn)
+            return
+        if turn is None or turn.done():
             return
         if not self._prompt_dispatched:
             self._cancel_before_dispatch = True
@@ -653,6 +950,15 @@ class ChatSession:
             await asyncio.wait_for(asyncio.shield(turn), SHARED_CANCEL_WAIT)
         except (TimeoutError, asyncio.CancelledError, Exception):
             pass
+
+    async def _stop_resumed_turn(self, conn: AcpConnection) -> None:
+        """The same for a turn sent before the PC agent restarted: the host
+        reports its end, as no prompt of this process waits for it."""
+        conn.notify("session/cancel", {"sessionId": self._acp_session_id})
+        self._resolve_all_requests_cancelled()
+        give_up = time.monotonic() + SHARED_CANCEL_WAIT
+        while self._resumed_turn and conn.alive and time.monotonic() < give_up:
+            await asyncio.sleep(0.05)
 
     def sync_frame(self, epoch: Any, after_seq: Any) -> bytes:
         """The answer to a client ``sync``: missed events, or a snapshot."""
@@ -767,6 +1073,9 @@ class ChatSession:
         holder.append(conn)
         await conn.start()
         self._conn = conn
+        if self._records is not None and conn.pid is not None:
+            started = rs.process_started_at(conn.pid)
+            self._adapter = (conn.pid, started) if started is not None else None
 
     def _process_env(self) -> dict[str, str]:
         auth = self._plan.authenticate() if self._plan.authenticate is not None else None
@@ -916,6 +1225,7 @@ class ChatSession:
                     "mode": "append",
                     "content": [{"type": "text", "text": self._plan.system_prompt_append}],
                 }
+            result: Any = None
             if load_id:
                 if not self._agent_caps.get("loadSession"):
                     raise AcpProcessError("This agent cannot open earlier sessions")
@@ -929,9 +1239,20 @@ class ChatSession:
                         SETUP_TIMEOUT,
                         on_reply=self._end_replay,
                     )
+                except AcpRpcError as exc:
+                    if (
+                        self._restored is None
+                        or self._restored.stored
+                        or exc.code == ERR_AUTH_REQUIRED
+                    ):
+                        raise
+                    # A restart cut the first turn, and the agent had saved
+                    # nothing yet: the chat starts over.
+                    logger.info("chat.restore_not_stored session=%s: %s", self.session_id, exc)
+                    load_id = self._load_session_id = self._acp_session_id = None
                 finally:
                     self._end_replay()
-            else:
+            if not load_id:
                 result = await conn.request("session/new", setup_params, SETUP_TIMEOUT)
                 sid = result.get("sessionId") if isinstance(result, dict) else None
                 if not isinstance(sid, str) or not sid:
@@ -950,7 +1271,9 @@ class ChatSession:
             # Applied on a resume too: the user picked these in the wizard.
             # Cleared only once applied: a Restart after a failure retries them.
             await self._apply_initial_config(pending)
+            self._drop_model_note()
             self._pending_config = []
+            self._finish_restore(reopened=bool(load_id))
             self._ready.set()
             tl.patch_state(status="ready", urgent=True)
             if load_id and self._title is None:
@@ -997,6 +1320,136 @@ class ChatSession:
                 self._sign_in.offer()
         except (AcpProcessError, TimeoutError, OSError) as exc:
             self._fail_start(str(exc) or "The agent did not respond")
+
+    def _finish_restore(self, *, reopened: bool) -> None:
+        """The conversation of a restored chat is open for the first time
+        since the restart: say what the restart cut, and hold back or go on
+        with what waited. ``reopened``: the agent had it stored."""
+        record, self._restored = self._restored, None
+        if record is None:
+            return
+        self._restarts_timer = asyncio.get_running_loop().call_later(
+            rs.RESTARTS_FORGET_SECONDS, self._forget_restarts
+        )
+        logger.info(
+            "chat.restored session=%s cut=%s restarts=%d", self.session_id, record.cut, self._restarts
+        )
+        if self._busy_before_ready:
+            # A shared host went on without this agent: nothing was cut, and
+            # the queue follows the turn that runs.
+            self._resumed_turn = record.running
+            self._queue_held = False
+            self._publish_queue()
+            return
+        # A message sent while the chat came back goes out now.
+        answered = bool(self._queue) and not self._queue_held
+        chip: str | None = None
+        if not reopened and record.first_prompt:
+            self._turn_text = record.first_prompt
+            if record.limit_wait is None:
+                self._show_user_message(record.first_prompt, [])
+                if len(record.first_prompt) <= nz.PROMPT_SUGGESTION_TEXT_MAX:
+                    chip = record.first_prompt
+        if record.limit_wait is not None:
+            self._arm_limit_wait(
+                float(record.limit_wait["resets_at"]),
+                record.limit_wait.get("limit_type"),
+                text=(None if reopened else record.first_prompt) or AUTO_CONTINUE_PROMPT,
+            )
+        cut = record.cut
+        if record.running and record.crashed and self._plan.shared_host:
+            # The host outlived the PC agent and may have finished the turn.
+            cut = "unsure"
+        if cut is None:
+            if chip and not answered:
+                self._timeline.patch_state(prompt_suggestions=[{"text": chip}])
+            return
+        self._interrupted = cut
+        self._mark_running_tools("cancelled")
+        if reopened:
+            chip = BACKGROUND_CONTINUE_PROMPT if cut == "background" else RESTART_CONTINUE_PROMPT
+        if cut == "turn":
+            self._show_stopped()
+        goes_on = (
+            cut == "turn" and reopened and not answered and self._goes_on_by_itself(record)
+        )
+        self._show_interruption(cut, reopened=reopened, goes_on=goes_on)
+        if goes_on:
+            self._queue_held = False
+            self._queue.insert(
+                0, _QueuedPrompt(self._next_id("q"), RESTART_CONTINUE_PROMPT, [], auto=True)
+            )
+            self._publish_queue()
+            return
+        if answered:
+            return
+        if chip:
+            self._timeline.patch_state(prompt_suggestions=[{"text": chip}])
+        if record.running or record.interrupted is None:
+            # Once per cut, not again at each later restart.
+            self._set_attention("turn_finished" if cut == "unsure" else "turn_failed")
+
+    def _goes_on_by_itself(self, record: rs.ChatRecord) -> bool:
+        """The opt-in setting: once, after a short restart, and only when the
+        turn did not wait for the user."""
+        return (
+            record.running
+            and not record.request_open
+            and record.restarts == 0
+            and record.cut_at is not None
+            and time.time() - record.cut_at < rs.CONTINUE_WITHIN_SECONDS
+            and self._continue_allowed is not None
+            and self._continue_allowed()
+        )
+
+    def _show_interruption(self, cut: str, *, reopened: bool, goes_on: bool) -> None:
+        if not reopened:
+            title = "The PC agent restarted during your first message"
+            text = (
+                f"{self._agent_title} had not saved the conversation yet, so this chat starts "
+                "over. Send the message again to go on."
+            )
+        elif cut == "turn":
+            title = "The PC agent restarted during this turn"
+            text = "The turn stopped. Work done before the stop is kept on the PC."
+        elif cut == "unsure":
+            title = "The PC agent restarted during this turn"
+            text = "The turn may have finished or stopped. Check the last answer."
+        else:
+            title = "The PC agent restarted"
+            text = "This chat no longer follows its background work, which may have stopped."
+        if goes_on:
+            text += " Mobaide asks the agent to continue."
+        elif self._queue_held:
+            text += " Your queued messages wait. They go out after your next message."
+        self._timeline.upsert(
+            {
+                "id": self._next_id("n"),
+                "type": "notice",
+                "severity": "warning",
+                "title": title,
+                "text": text,
+            }
+        )
+
+    def _show_stopped(self) -> None:
+        """End a turn that was cut, unless its end shows already."""
+        last = next(self._timeline.items_reversed(), None)
+        if last is not None and last.get("type") == "turn_end":
+            return
+        self._timeline.upsert(
+            {
+                "id": self._next_id("end"),
+                "type": "turn_end",
+                "stop_reason": "cancelled",
+                "text": STOP_REASON_TEXT["cancelled"],
+            }
+        )
+
+    def _forget_restarts(self) -> None:
+        self._restarts_timer = None
+        self._restarts = 0
+        self._save_soon()
 
     def _client_capabilities(self) -> dict[str, Any]:
         caps = dict(CLIENT_CAPABILITIES)
@@ -1321,10 +1774,11 @@ class ChatSession:
     ) -> str | None:
         busy = (
             not self._ready.is_set()
+            or self._holding
             or self._own_turn_running()
             or self._external_turn
             or self._forking
-            or bool(self._queue)
+            or (bool(self._queue) and not self._queue_held)
         )
         if not busy:
             self._start_prompt(text, images, mentions=mentions)
@@ -1332,7 +1786,13 @@ class ChatSession:
         if len(self._queue) >= QUEUE_MAX:
             raise ChatCommandError("Too many queued messages")
         key = self._next_id("q")
-        self._queue.append(_QueuedPrompt(key, text, images, mentions=mentions))
+        queued = _QueuedPrompt(key, text, images, mentions=mentions)
+        if self._queue_held:
+            # The message the held ones wait for: it goes first.
+            self._queue_held = False
+            self._queue.insert(0, queued)
+        else:
+            self._queue.append(queued)
         self._publish_queue()
         if (
             self._ready.is_set()
@@ -1359,13 +1819,17 @@ class ChatSession:
         ):
             self._start_next_prompt()
 
+    def _public_queue(self) -> list[dict[str, Any]]:
+        return [{"id": q.key, "text": q.text[:500], "images": len(q.images)} for q in self._queue]
+
     def _publish_queue(self) -> None:
         self._timeline.patch_state(
-            queue=[{"id": q.key, "text": q.text[:500], "images": len(q.images)} for q in self._queue],
-            urgent=True,
+            queue=self._public_queue(), queue_held=self._queue_held, urgent=True
         )
 
     def _start_next_prompt(self) -> bool:
+        if self._queue_held or self._holding or self._stopping:
+            return False
         nxt = next((q for q in self._queue if not q.steering), None)
         if nxt is None or nxt.not_before is not None:
             return False
@@ -1384,6 +1848,9 @@ class ChatSession:
         auto: bool = False,
     ) -> None:
         self._note_prompt_source(auto)
+        self._interrupted = None
+        self._queue_held = False
+        self._turn_text = text
         self._close_streaming_items()
         self._withdraw_latest_fork_point()
         self._show_user_message(text, images, mentions)
@@ -1403,6 +1870,7 @@ class ChatSession:
             turn_started_at=_now_iso(),
             cancelling=False,
             prompt_suggestions=[],
+            queue_held=False,
             urgent=True,
         )
         self._prompt_dispatched = False
@@ -1578,6 +2046,8 @@ class ChatSession:
             return
         if stop_reason is not None:
             self._has_turns = True
+            if stop_reason != "cancelled":
+                self._restarts = 0
         if stop_reason is not None and not auth_failed:
             self._sign_in.withdraw()
         if not auth_failed and not self._resume_pending:
@@ -1836,6 +2306,8 @@ class ChatSession:
         self._queue = [q for q in self._queue if q.key != key]
         if len(self._queue) == before:
             raise ChatCommandError("This message was already sent")
+        if not self._queue:
+            self._queue_held = False
         self._publish_queue()
         if held:
             self._cancel_limit_wait()
@@ -1843,7 +2315,9 @@ class ChatSession:
             self._start_queue_if_idle()
         return {}
 
-    def _arm_limit_wait(self, resets_at: float, limit_type: str | None) -> bool:
+    def _arm_limit_wait(
+        self, resets_at: float, limit_type: str | None, *, text: str = AUTO_CONTINUE_PROMPT
+    ) -> bool:
         """Queue a continue for when the usage limit resets. False when the
         reset is too far away or the automatic continues ran out: the user
         has to act."""
@@ -1851,9 +2325,10 @@ class ChatSession:
         if resets_at - now > LIMIT_WAIT_MAX or self._auto_continues >= AUTO_CONTINUE_MAX:
             return False
         self._cancel_limit_wait()
+        self._limit = (resets_at, limit_type)
         continues_at = max(resets_at, now) + LIMIT_WAIT_MARGIN
         entry = _QueuedPrompt(
-            self._next_id("q"), AUTO_CONTINUE_PROMPT, [], not_before=continues_at, auto=True
+            self._next_id("q"), text, [], not_before=continues_at, auto=True
         )
         self._queue.insert(0, entry)
         self._publish_queue()
@@ -1887,12 +2362,18 @@ class ChatSession:
         if not any(q is entry for q in self._queue):
             return
         self._limit_task = None
+        self._limit = None
         entry.not_before = None
-        self._timeline.patch_state(limit_wait=None, urgent=True)
+        # The user knows this continue: the messages a restart held follow it.
+        self._queue_held = False
+        self._timeline.patch_state(limit_wait=None, queue_held=False, urgent=True)
         self._start_queue_if_idle()
 
     def _cancel_limit_wait(self) -> None:
         """Drop the continue that waits for a usage limit to reset."""
+        self._limit = None
+        if self._restored is not None:
+            self._restored.limit_wait = None
         task, self._limit_task = self._limit_task, None
         if task is not None and task is not asyncio.current_task():
             task.cancel()
@@ -1916,6 +2397,10 @@ class ChatSession:
             return {"steered": False}
         if not self._own_turn_running() and not self._external_turn:
             # Idle: the queue sends it as the next prompt anyway.
+            if self._queue_held:
+                self._queue_held = False
+                self._queue.remove(queued)
+                self._queue.insert(0, queued)
             self._start_queue_if_idle()
             return {"steered": False}
         if self._external_turn and self._self_turn and not self._own_turn_running():
@@ -2073,6 +2558,8 @@ class ChatSession:
         # client) must not spawn a second adapter that nothing would close.
         self._restarting = True
         self._cancel_limit_wait()
+        # The user chose to open it again.
+        self._restarts = 0
         try:
             await self._restart()
         finally:
@@ -2118,6 +2605,7 @@ class ChatSession:
 
     async def _restart(self) -> None:
         self._cancel_forced = False
+        self._drop_exit_record()
         if self._turn_task is not None and not self._turn_task.done():
             self._turn_task.cancel()
         self._resolve_all_requests_cancelled()
@@ -2150,6 +2638,7 @@ class ChatSession:
         # A reload brings in what another app sent; a new session has no such past.
         self._presence_stale = False
         self._external_turn = False
+        self._resumed_turn = False
         self._busy_before_ready = False
         self._disarm_cancel_watchdog()
         if not await self._spawn_with_install():
@@ -2178,6 +2667,12 @@ class ChatSession:
         self._ready.clear()
         self._cancel_limit_wait()
         self._auto_continues = 0
+        self._restarts = 0
+        self._drop_exit_record()
+        self._restored = None
+        self._interrupted = None
+        self._turn_text = None
+        self._queue_held = False
         self._queue.clear()
         self._publish_queue()
         self._auth_retry.clear()
@@ -2241,6 +2736,8 @@ class ChatSession:
                 conn.notify("session/cancel", {"sessionId": self._acp_session_id})
             turn.cancel()
             await asyncio.gather(turn, return_exceptions=True)
+        elif self._resumed_turn:
+            await self._stop_own_turn()
         self._resolve_all_requests_cancelled()
         self._restore_config()
         if conn is not None:
@@ -2259,6 +2756,7 @@ class ChatSession:
         self._has_turns = False
         self._external_turn = False
         self._self_turn = False
+        self._resumed_turn = False
         self._busy_before_ready = False
         self._turn_stop = None
         self._turn_reopened = False
@@ -2514,7 +3012,7 @@ class ChatSession:
             kind = item.get("type")
             if kind == "agent":
                 return item
-            if kind == "user":
+            if kind in ("user", "turn_end"):
                 return None
             if kind == "tool":
                 owner = item.get("subagent_id")
@@ -2790,9 +3288,10 @@ class ChatSession:
             title = update.get("title")
             if isinstance(title, str) and title.strip():
                 severity = update.get("severity")
+                item_id = self._next_id("n")
                 tl.upsert(
                     {
-                        "id": self._next_id("n"),
+                        "id": item_id,
                         "type": "notice",
                         "severity": severity if isinstance(severity, str) else "info",
                         "title": title[:300],
@@ -2801,6 +3300,10 @@ class ChatSession:
                         else "",
                     }
                 )
+                other_model = _MODEL_NOTE.match(title.strip())
+                if other_model is not None:
+                    self._model_note = (item_id, other_model[1])
+                    self._drop_model_note()
         elif kind in sa.LIFECYCLE_UPDATES:
             self._apply_subagent_lifecycle(self._acp_session_id, update)
         elif kind == sa.SESSION_MESSAGE:
@@ -2832,21 +3335,26 @@ class ChatSession:
         if not self._ready.is_set():
             # Joining a session while another app's turn runs.
             self._busy_before_ready = busy
+            if not busy:
+                self._resumed_turn = False
             return
         if self._own_turn_running():
             return
         tl = self._timeline
         if busy and not self._external_turn:
-            if not self_started:
+            other_app = not self_started and not self._resumed_turn
+            if other_app:
                 # The user went on from another app: no continue may follow.
                 self._cancel_limit_wait()
+                self._interrupted = None
+                self._queue_held = False
             before = self._turn_answer()
             self._external_floor_id = before["id"] if before is not None else None
             self._withdraw_latest_fork_point()
             self._external_turn = True
             self._self_turn = self_started
             self._close_streaming_items()
-            if not self_started:
+            if other_app:
                 tl.upsert(
                     {
                         "id": self._next_id("n"),
@@ -2861,11 +3369,16 @@ class ChatSession:
                 turn_started_at=_now_iso(),
                 cancelling=False,
                 prompt_suggestions=[],
+                queue_held=self._queue_held,
                 urgent=True,
             )
         elif not busy and self._external_turn:
-            if finished and not tl.state.get("cancelling"):
+            stopped = bool(tl.state.get("cancelling"))
+            if finished and not stopped:
                 self._mark_fork_point(unless=self._external_floor_id)
+            resumed, self._resumed_turn = self._resumed_turn, False
+            if resumed and finished:
+                self._restarts = 0
             self._external_floor_id = None
             self._external_turn = False
             self._disarm_cancel_watchdog()
@@ -2873,8 +3386,10 @@ class ChatSession:
             tl.patch_state(status="ready", turn_started_at=None, cancelling=False, urgent=True)
             if self._resume_if_pending():
                 return
-            if self._queue:
-                self._start_next_prompt()
+            if self._queue and self._start_next_prompt():
+                return
+            if resumed and not stopped and not self._stopping:
+                self._set_attention("turn_finished" if finished else "turn_failed")
 
     def _in_self_turn(self) -> bool:
         return self._external_turn and self._self_turn and not self._own_turn_running()
@@ -2922,7 +3437,7 @@ class ChatSession:
         self._wake_tools.clear()
         self._foreground_idle = False
         # The next queued message starts now and reports its own end.
-        queued = any(not q.steering for q in self._queue)
+        queued = any(not q.steering for q in self._queue) and not self._queue_held
         self._on_agent_busy(False, finished=True)
         if not queued and self._timeline.state.get("status") == "ready":
             self._alert_turn_done()
@@ -3237,11 +3752,27 @@ class ChatSession:
             self._foreground_idle = idle
             self._publish_activity()
 
+    def _drop_model_note(self) -> None:
+        """Codex opens a stored conversation with the default model and warns
+        that it ran on another one. The warning goes once that model is set."""
+        if self._model_note is None:
+            return
+        item_id, model = self._model_note
+        if any(
+            opt.get("category") == "model" and opt.get("value") == model
+            for opt in self._timeline.state.get("config") or []
+            if isinstance(opt, dict)
+        ):
+            self._model_note = None
+            self._timeline.remove(item_id)
+
     def _append_message(self, role: str, update: dict[str, Any]) -> None:
         part = nz.content_block_part(update.get("content"))
         if part is None or part.get("type") != "text":
             return
         text = part["text"]
+        if role == "agent" and self._replaying and text.strip() == _NO_ANSWER_NOTE:
+            return
         message_id = update.get("messageId") if isinstance(update.get("messageId"), str) else None
         tl = self._timeline
         if role == "agent" and message_id is None and self._repeats_tool_path(text):
@@ -3288,6 +3819,14 @@ class ChatSession:
         part = nz.content_block_part(update.get("content"))
         if part is None:
             return
+        if part["type"] == "text" and _INTERRUPT_NOTE.fullmatch(part["text"].strip()):
+            # Claude Code's own note, not a message of the user. It also says
+            # "by user" when this agent stopped or went away.
+            self._withdraw_latest_fork_point()
+            self._close_streaming_items()
+            self._mark_running_tools("cancelled", subagents=False)
+            self._show_stopped()
+            return
         tl = self._timeline
         message_id = update.get("messageId") if isinstance(update.get("messageId"), str) else None
         current = self._current_user_item
@@ -3296,8 +3835,7 @@ class ChatSession:
             item = None
         self._last_user_message_id = message_id
         if item is None:
-            interrupted = part["type"] == "text" and part["text"].startswith(INTERRUPT_MARKER)
-            if self._replaying and not interrupted and self._plan.fork_at_answer:
+            if self._replaying and self._plan.fork_at_answer:
                 # A replayed turn ends where the next message starts.
                 self._mark_fork_point()
             self._withdraw_latest_fork_point()
@@ -3790,7 +4328,10 @@ class ChatSession:
         return requests
 
     def _publish_requests(self) -> None:
-        self._timeline.patch_state(requests=self._public_requests(), urgent=True)
+        requests = self._public_requests()
+        if requests:
+            self._settled.set()
+        self._timeline.patch_state(requests=requests, urgent=True)
         self._follow_attention_request()
 
     def _attention_request(self) -> dict[str, Any] | None:
@@ -3878,7 +4419,9 @@ class ChatSession:
         # A Restart closes the old process itself: that exit is not news.
         if self._stopping or self._restarting:
             return
+        self._keep_exit_record()
         self._external_turn = False
+        self._resumed_turn = False
         self._disarm_cancel_watchdog()
         conn = self._conn
         message = "The agent process exited"
@@ -3910,6 +4453,24 @@ class ChatSession:
         if not self._cancel_forced:
             self._set_attention("ended", exit_reason="process_exited")
 
+    def _keep_exit_record(self) -> None:
+        if self._records is None:
+            return
+        self._drop_exit_record()
+        self._exit_record = self.to_record()
+        if not self._holding:
+            self._exit_record_timer = asyncio.get_running_loop().call_later(
+                EXIT_RECORD_SECONDS, self._drop_exit_record
+            )
+
+    def _drop_exit_record(self) -> None:
+        if self._exit_record_timer is not None:
+            self._exit_record_timer.cancel()
+            self._exit_record_timer = None
+        if self._exit_record is not None:
+            self._exit_record = None
+            self._save_soon()
+
     def _with_prefix(self, title: str | None) -> str | None:
         prefix = self._title_prefix
         if title is None or not prefix or title.startswith(prefix):
@@ -3924,16 +4485,26 @@ class ChatSession:
             self._title = title
             self._put_event(SessionEvent("title", self.session_id))
 
+    def _on_timeline_state(self, keys: Set[str]) -> None:
+        if not keys.isdisjoint(_SAVED_STATE):
+            self._save_soon()
+
+    def _save_soon(self) -> None:
+        if self._records is not None:
+            self._records.changed()
+
     def _on_timeline_status(self, status: Any) -> None:
         """Mirror a turn starting or ending (own or another app's) onto the
         session row, so the sessions list can show which chats are busy."""
+        if status not in ("starting", "loading"):
+            self._settled.set()
         if status not in _ACTIVITY_BY_STATUS:
             # No agent process to send hooks (starting, error, stopped): what
             # the last one reported is void.
             self._hooks_live = False
             self._gate_activity = None
             if self._gate is not None:
-                self._gate.reset_turn()
+                self._gate.forget_tasks()
             self._reset_wake()
             self._end_subagents()
         if status != "running":
@@ -4025,14 +4596,16 @@ class ChatSession:
             self._turn_reopened = False
             return
         gate.handle(kind, payload)
-        if kind is HookKind.STOP and self_turn:
-            self._on_agent_busy(False, finished=True)
+        if kind is HookKind.STOP:
+            self._save_soon()
+            if self_turn:
+                self._on_agent_busy(False, finished=True)
 
     def _fail_self_turn(self) -> None:
         """A turn the agent started by itself ended on an error (a rate
         limit, a lost login): the user has to act, as after a failed prompt."""
         self._settle_gate()
-        if not any(not q.steering for q in self._queue):
+        if self._queue_held or not any(not q.steering for q in self._queue):
             # Otherwise the next queued message starts now and reports its own end.
             self._set_attention("turn_failed")
         self._on_agent_busy(False)
@@ -4062,6 +4635,7 @@ class ChatSession:
         if changed:
             self._alerted_request = self._attention_request_id()
             self._put_event(SessionEvent("attention", self.session_id, attention=attention))
+            self._save_soon()
 
     def _admit_attention(self, attention: str) -> bool:
         """``False`` when a terminal session showing the same live thread
@@ -4093,6 +4667,7 @@ class ChatSession:
         self._attention = None
         self._alerted_request = None
         self._put_event(SessionEvent("attention", self.session_id, attention=None))
+        self._save_soon()
 
     def _emit_frame(self, payload: bytes) -> None:
         self._put_event(SessionEvent("chat", self.session_id, data=payload))
@@ -4129,6 +4704,14 @@ class ChatSession:
         return f"{prefix}:{self._counter}"
 
 
+# The whole text of the note Claude Code writes as a user message when a turn
+# is interrupted: ``[Request interrupted by user]``, ``… for tool use]``.
+_INTERRUPT_NOTE = re.compile(re.escape(INTERRUPT_MARKER) + r"[^\]\n]*\]")
+# What Claude Code itself stores as the answer when it opens a conversation
+# whose last turn was cut.
+_NO_ANSWER_NOTE = "No response requested."
+# Codex's warning when it opens a conversation that ran on another model.
+_MODEL_NOTE = re.compile(r"This session was recorded with model `([^`]+)` but is resuming with ")
 _OUTPUT_ONLY_KEYS = frozenset({"sessionUpdate", "toolCallId", "_meta"})
 _CONTENT_ONLY_KEYS = frozenset({"sessionUpdate", "toolCallId", "content"})
 

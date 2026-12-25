@@ -908,13 +908,24 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
   * Relay manifests are still recorded but never applied (fail-closed).
   * The explicit `mobaide-agent update` CLI verb is an operator opt-in that
     deliberately bypasses this guard.
-* **Activity awareness** — defers the swap while any session is running, or
-  while voice dictation is open or still being transcribed, or a transcript
-  cleanup is running. The agent keeps the deferred release and checks every
-  60 s (`IDLE_RECHECK_SECONDS`). After 2 idle checks in a row
-  (`IDLE_CHECKS_BEFORE_RETRY`), about 2 minutes after the last session
-  closes, it installs the release. It does not wait for the next manifest
+* **Activity awareness** — defers the swap while a session blocks it, or
+  while voice dictation is open or still being transcribed, a transcript
+  cleanup is running, or a dev-server preview is open. The agent keeps the
+  deferred release and checks every 60 s (`IDLE_RECHECK_SECONDS`). After 2
+  idle checks in a row (`IDLE_CHECKS_BEFORE_RETRY`), about 2 minutes after
+  the last such session is done, it installs the release. It does not wait for the next manifest
   delivery. A single pending update deferred for >24h logs a `WARN`.
+  * A running terminal session and a running Auto Scan chat always block.
+  * Another chat session blocks only while a restart would cost the user
+    something: a running turn, background work (also a dev server that Claude
+    Code started), an open approval, question or sign-in, queued messages, a
+    fork, or a chat that still starts. An idle chat does not block, because
+    the agent opens it again after the restart (`mobaide/acp/restore.py`).
+    With `RESTORE_CHAT_SESSIONS=false` every open chat blocks.
+  * The install takes a minute or more, and the user can send a message
+    meanwhile. So the agent checks again after the install. When a session is
+    busy then, the new release stays on disk, and the next try only switches
+    to it (`updater.deferred_after_install`).
 * **Supervisor restart** — the running agent calls
   `mobaide.agent.restart.request_restart`. It stops the uvicorn server
   gracefully, and the process then exits with code `75`. A 60 s watchdog

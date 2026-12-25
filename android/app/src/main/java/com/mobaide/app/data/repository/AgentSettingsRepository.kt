@@ -7,6 +7,7 @@ import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.dto.AgentSettingsResponse
 import com.mobaide.app.data.network.dto.AntigravityKeySaveResponse
 import com.mobaide.app.data.network.dto.antigravityKeyCapability
+import com.mobaide.app.data.network.dto.continueInterruptedChatsCapability
 import com.mobaide.app.data.network.dto.keepAwakeCapability
 import com.mobaide.app.data.network.dto.previewsSettingCapability
 import com.mobaide.app.data.network.dto.previewsStrictCapability
@@ -64,6 +65,9 @@ class AgentSettingsRepository(
     /** The agent can hold a Gemini API key for Antigravity, and has the CLI. */
     suspend fun antigravityKeySupported(): Boolean = restApi.getAgentVersion().antigravityKeyCapability()
 
+    suspend fun continueInterruptedChatsSupported(): Boolean =
+        restApi.getAgentVersion().continueInterruptedChatsCapability()
+
     suspend fun previewsSettingSupport(): PreviewsSettingSupport {
         val version = restApi.getAgentVersion()
         return PreviewsSettingSupport(version.previewsSettingCapability(), version.previewsStrictCapability())
@@ -81,6 +85,14 @@ class AgentSettingsRepository(
     suspend fun setKeepAwake(enabled: Boolean): AgentSettingsResponse {
         val before = events.get()
         val answer = restApi.setKeepAwake(enabled)
+        if (events.get() == before) _settings.value = answer
+        return answer
+    }
+
+    /** Whether a chat whose turn a restart of the agent cut continues by itself. */
+    suspend fun setContinueInterruptedChats(enabled: Boolean): AgentSettingsResponse {
+        val before = events.get()
+        val answer = restApi.setContinueInterruptedChats(enabled)
         if (events.get() == before) _settings.value = answer
         return answer
     }
