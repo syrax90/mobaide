@@ -14,6 +14,7 @@ import base64
 import binascii
 import collections
 import functools
+import itertools
 import logging
 import math
 import mimetypes
@@ -435,8 +436,9 @@ class ChatSession:
         self._auto_continues = 0
         # Releases the queued continue once the usage limit has reset.
         self._limit_task: asyncio.Task[None] | None = None
-        # Plan usage snapshots applied: a reply older than the last one is dropped.
-        self._plan_usage_updates = 0
+        # Plan usage snapshots, numbered as they arrive, and the last one applied.
+        self._plan_usage_arrivals = itertools.count(1)
+        self._plan_usage_applied = 0
         # The slash commands the agent itself lists.
         self._agent_commands: set[str] = set()
         self._timeline.state["commands"] = self._with_own_commands([])
@@ -1174,11 +1176,11 @@ class ChatSession:
             self._run_aside(self._read_plan_usage(self._conn))
 
     async def _read_plan_usage(self, conn: AcpConnection) -> None:
-        updates_at_reply: int | None = None
+        arrival = 0
 
         def on_reply() -> None:
-            nonlocal updates_at_reply
-            updates_at_reply = self._plan_usage_updates
+            nonlocal arrival
+            arrival = next(self._plan_usage_arrivals)
 
         try:
             snapshot = await conn.request(
@@ -1186,15 +1188,16 @@ class ChatSession:
             )
         except (AcpRpcError, AcpProcessError, TimeoutError, OSError):
             return
-        # An update sent right after the reply is applied first, and is newer.
-        if conn is self._conn and updates_at_reply == self._plan_usage_updates:
-            self._show_plan_usage(snapshot)
+        if conn is self._conn:
+            self._show_plan_usage(snapshot, arrival)
 
-    def _show_plan_usage(self, snapshot: Any) -> None:
+    def _show_plan_usage(self, snapshot: Any, arrival: int) -> None:
         meters = nz.plan_usage(snapshot)
-        if meters is None:
+        # A reply waits for its task: an update or a reply read after it can be
+        # applied first, and is newer.
+        if meters is None or arrival < self._plan_usage_applied:
             return
-        self._plan_usage_updates += 1
+        self._plan_usage_applied = arrival
         # Without data the key stays out of the state.
         if meters or self._timeline.state.get("plan_usage") is not None:
             self._timeline.patch_state(plan_usage={"meters": meters} if meters else None)
@@ -2759,7 +2762,7 @@ class ChatSession:
             return
         if method == QUOTA_STATUS_UPDATE_METHOD:
             if self._reports_plan_usage():
-                self._show_plan_usage(params)
+                self._show_plan_usage(params, next(self._plan_usage_arrivals))
             return
         if method == cx.UPDATE_TODOS and isinstance(params, dict):
             # Cursor documents it as a notification; today it is a request.

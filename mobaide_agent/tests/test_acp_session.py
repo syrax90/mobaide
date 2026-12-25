@@ -8281,6 +8281,22 @@ class TestPlanUsage:
 
         assert _used(m) == [90]
 
+    async def test_the_later_of_two_replies_read_together_wins(self, open_chat, tmp_path):
+        """The read at start can still run when a short first turn ends, and
+        both replies can be read before either waiting task resumes."""
+        (tmp_path / "mode").write_text("silent")
+        m = await open_chat(argv=_quota_agent(tmp_path / "mode"))
+        await m.command("prompt", text="hi")
+        await m.until(_turn_done(m, "echo hi"))
+        conn = m.session._conn
+        at_start, after_turn = conn._pending
+
+        for req_id, used in ((at_start, 79), (after_turn, 96)):
+            meters = [{"usedPercent": used, "window": "PT5H"}]
+            conn._dispatch({"id": req_id, "result": {"pools": [{"poolId": "plan", "meters": meters}]}})
+
+        await m.until(lambda: _used(m) == [96])
+
     async def test_a_chat_never_waits_for_the_limits(self, open_chat, tmp_path, monkeypatch):
         monkeypatch.setattr(session_mod, "QUOTA_STATUS_TIMEOUT", 600.0)
         (tmp_path / "mode").write_text("silent")
