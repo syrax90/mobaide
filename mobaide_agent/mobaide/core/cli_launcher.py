@@ -578,6 +578,13 @@ _VERSION_TIMEOUT = 10.0
 _version_cache: dict[tuple[str, int], tuple[int, int, int] | None] = {}
 
 
+def _version_key_of(cli_bin: str) -> tuple[str, int] | None:
+    try:
+        return cli_bin, os.stat(cli_bin).st_mtime_ns
+    except OSError:
+        return None
+
+
 def cli_version(
     cli_bin: str, env: Mapping[str, str] | None = None
 ) -> tuple[int, int, int] | None:
@@ -585,9 +592,8 @@ def cli_version(
     CLI cannot run or prints no version. Blocking: call it off the event loop.
     ``env`` should be the launch environment: an npm install is a Node script
     that finds ``node`` only on the PATH the launcher builds."""
-    try:
-        key = (cli_bin, os.stat(cli_bin).st_mtime_ns)
-    except OSError:
+    key = _version_key_of(cli_bin)
+    if key is None:
         return None
     if key in _version_cache:
         return _version_cache[key]
@@ -633,8 +639,27 @@ def cli_help_text(
     return done.stdout.decode("utf-8", "replace")
 
 
-def _version_text(version: tuple[int, int, int]) -> str:
+def version_text(version: tuple[int, int, int]) -> str:
     return ".".join(str(part) for part in version)
+
+
+def outdated_version(
+    cli_bin: str, env: Mapping[str, str], minimum: tuple[int, int, int]
+) -> tuple[int, int, int] | None:
+    """The version of a CLI older than ``minimum``; None for a newer one and
+    for one that cannot be read. Blocking, as :func:`cli_version`.
+
+    An old version is read again past the cache: an update behind a shim
+    (Volta, a wrapper script) leaves the file that the cache watches as it was.
+    """
+    version = cli_version(cli_bin, env)
+    if version is None or version >= minimum:
+        return None
+    key = _version_key_of(cli_bin)
+    if key is not None:
+        _version_cache.pop(key, None)
+    version = cli_version(cli_bin, env)
+    return version if version is not None and version < minimum else None
 
 
 async def require_feature_version(
@@ -650,11 +675,11 @@ async def require_feature_version(
     """Refuse ``feature`` with a clear message on a CLI older than
     ``minimum``; ``alternative`` ends the message ("turn Code Mode off").
     A version that cannot be read does not block the launch."""
-    version = await asyncio.to_thread(cli_version, cli_bin, env)
-    if version is not None and version < minimum:
+    version = await asyncio.to_thread(outdated_version, cli_bin, env, minimum)
+    if version is not None:
         raise ValueError(
-            f"{feature} needs {product} {_version_text(minimum)} or later. "
-            f"This PC has {_version_text(version)}: run `{update_command}` there, "
+            f"{feature} needs {product} {version_text(minimum)} or later. "
+            f"This PC has {version_text(version)}: run `{update_command}` there, "
             f"or {alternative}."
         )
 

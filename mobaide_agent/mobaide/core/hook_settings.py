@@ -131,12 +131,13 @@ def _build_settings(session_id: str, port: int, token: str, *, fail_open: bool =
 def chat_hook_settings(session_id: str, port: int, *, fail_open: bool = False) -> dict:
     """The hook settings of a chat session, as a settings object.
 
-    The adapter hands the object to the CLI as a ``--settings`` argument, which
-    every local user can read, so the token is not in the hook URL: each hook
-    sends it in a header the CLI fills from ``HOOK_TOKEN_ENV``. A CLI that may
-    not read that variable sends no valid token, and the session works as one
-    with no hooks. ``StopFailure`` is newer than ``REGISTERED_HOOK_EVENTS`` but
-    safe here: with no terminal, an unknown event is dropped and no dialog blocks.
+    An adapter older than 0.114 hands the object to the CLI as a ``--settings``
+    argument, which every local user can read, so the token is not in the hook
+    URL: each hook sends it in a header the CLI fills from ``HOOK_TOKEN_ENV``.
+    A CLI that may not read that variable sends no valid token, and the session
+    works as one with no hooks. ``StopFailure`` is newer than
+    ``REGISTERED_HOOK_EVENTS`` but safe here: with no terminal, an unknown event
+    is dropped and no dialog blocks.
     ``fail_open`` is for a Code Mode session, as in :func:`write_session_hooks`.
     """
     def hook(kind: HookKind, timeout: int = _HOOK_TIMEOUT_SECONDS) -> dict:

@@ -1210,6 +1210,9 @@ class _SlowChatSpec:
 
     display_name = "Claude Code"
 
+    def check_ready(self) -> None:
+        return None
+
     async def prepare(self, target, options):
         from mobaide.acp.agents import ChatLaunchPlan
 
@@ -1300,6 +1303,9 @@ class _GatedChatSpec:
     def __init__(self, env: dict[str, str] | None = None) -> None:
         self.targets: list = []
         self._env = env or {}
+
+    def check_ready(self) -> None:
+        return None
 
     async def prepare(self, target, options):
         from mobaide.acp.agents import ChatLaunchPlan
@@ -1407,6 +1413,9 @@ class _WorktreeChatSpec:
     def __init__(self, worktree: str) -> None:
         self.worktree = worktree
         self.launches: list = []
+
+    def check_ready(self) -> None:
+        return None
 
     async def prepare(self, target, options):
         from mobaide.acp.agents import ChatLaunchPlan, ConfigIntent

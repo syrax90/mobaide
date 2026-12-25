@@ -72,8 +72,10 @@ from mobaide.core.codex_launcher import CodexBinaryNotFoundError, CodexOptions
 from mobaide.core.copilot_launcher import CopilotBinaryNotFoundError, CopilotOptions
 from mobaide.core.cursor_launcher import CursorBinaryNotFoundError, CursorOptions
 from mobaide.core.junie_launcher import JunieBinaryNotFoundError, JunieOptions
+from mobaide.core.models import SessionConfig
 from mobaide.core.opencode_launcher import OpenCodeBinaryNotFoundError, OpenCodeOptions
 from mobaide.core.pi_launcher import PiBinaryNotFoundError, PiOptions
+from mobaide.core.session_manager import SessionManager
 from mobaide.core.workspaces_config import WorkspaceConfig
 from tests.conftest import skip_if_not_linux
 from tests.git_repo_support import init_repo, requires_git, run_git_sync
@@ -673,6 +675,115 @@ class TestPrepare:
         assert plan.cwd == os.path.expanduser("~")
         assert plan.env["ENABLE_PROMPT_CACHING_1H"] == "1"
         assert plan.initial_config == []
+
+
+@skip_if_not_linux
+class TestClaudeMinimumVersion:
+    """The pinned adapter gives the chat's settings to Claude Code over stdin.
+    An older Claude Code exits at the start, and the adapter's error then names
+    a variable the user never set."""
+
+    @staticmethod
+    def _claude(tmp_path: Path, body: str) -> str:
+        """A Claude Code that runs ``body`` for ``claude --version``."""
+        path = tmp_path / "claude"
+        path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        return str(path)
+
+    @pytest.mark.parametrize("installed", [True, False], ids=["installed", "first-use"])
+    async def test_a_new_chat_on_an_older_claude_is_refused_before_the_worktree(
+        self, bin_dir, tmp_path, installed
+    ):
+        _install(bin_dir, "node")
+        _install(bin_dir, "npm")
+        adapters = tmp_path / "adapters"
+        if installed:
+            _installed_adapter(adapters, agents.CLAUDE_ADAPTER)
+        launcher = FakeLauncher(binary=self._claude(tmp_path, 'echo "2.1.326 (Claude Code)"'))
+        spec = ClaudeChatSpec(launcher, adapters_dir=adapters)
+        manager = SessionManager(chat_agents={"claude": spec})
+
+        with pytest.raises(ChatAgentUnavailableError) as excinfo:
+            await manager.create_session(
+                SessionConfig(
+                    session_id="chat-1", command=[], cwd="/work", ui="chat",
+                    claude_options=ClaudeOptions(worktree=True),
+                )
+            )
+
+        message = str(excinfo.value)
+        assert "2.1.326" in message
+        assert "2.1.327" in message
+        assert "claude update" in message
+        assert "CLAUDE_CODE_EXECUTABLE" not in message
+        assert launcher.built == []
+        assert manager.list_sessions() == []
+
+    @pytest.mark.parametrize(
+        "body", ['echo "2.1.327 (Claude Code)"', "exit 1"], ids=["minimum", "unreadable"]
+    )
+    async def test_the_minimum_or_an_unreadable_version_starts(self, bin_dir, tmp_path, body):
+        node = _install(bin_dir, "node")
+        adapters = tmp_path / "adapters"
+        entry = _installed_adapter(adapters, agents.CLAUDE_ADAPTER)
+        spec = ClaudeChatSpec(
+            FakeLauncher(binary=self._claude(tmp_path, body)), adapters_dir=adapters
+        )
+
+        spec.check_ready()
+        plan = await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
+        plan.check_start()
+
+        assert plan.argv == [node, str(entry)]
+
+    async def test_an_open_chat_starts_once_the_claude_behind_a_wrapper_is_updated(
+        self, bin_dir, tmp_path
+    ):
+        """A chat that comes back after an agent restart is prepared on an old
+        Claude Code too, and refused only at its start: Restart then opens it.
+        A Volta shim or a wrapper script stays as it is when the Claude Code
+        behind it is updated: the user must not have to restart the agent."""
+        _install(bin_dir, "node")
+        adapters = tmp_path / "adapters"
+        _installed_adapter(adapters, agents.CLAUDE_ADAPTER)
+        behind = tmp_path / "versions"
+        behind.mkdir()
+        real = self._claude(behind, 'echo "2.1.326 (Claude Code)"')
+        launcher = FakeLauncher(binary=self._claude(tmp_path, f'exec "{real}" "$@"'))
+        spec = ClaudeChatSpec(launcher, adapters_dir=adapters)
+        plan = await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
+        with pytest.raises(ChatAgentUnavailableError, match="2.1.326"):
+            plan.check_start()
+
+        self._claude(behind, 'echo "2.1.327 (Claude Code)"')
+
+        plan.check_start()
+        spec.check_ready()
+
+    @pytest.mark.parametrize("own", ["adapter-command", "adapter-on-path", "claude-executable"])
+    async def test_an_adapter_or_claude_of_the_users_own_is_not_checked(
+        self, bin_dir, tmp_path, monkeypatch, own
+    ):
+        """The minimum is the pinned adapter's, and the version read is of the
+        Claude Code the agent found: neither says anything about these."""
+        _install(bin_dir, "node")
+        adapters = tmp_path / "adapters"
+        _installed_adapter(adapters, agents.CLAUDE_ADAPTER)
+        if own == "adapter-command":
+            monkeypatch.setenv(agents.CLAUDE_ACP_COMMAND_ENV, "my-adapter")
+        elif own == "adapter-on-path":
+            _install(bin_dir, agents.CLAUDE_ACP_BIN)
+        else:
+            monkeypatch.setenv("CLAUDE_CODE_EXECUTABLE", "/custom/claude")
+        launcher = FakeLauncher(binary=self._claude(tmp_path, 'echo "2.1.326 (Claude Code)"'))
+        spec = ClaudeChatSpec(launcher, adapters_dir=adapters)
+
+        spec.check_ready()
+        plan = await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
+        plan.check_start()
+
+        assert len(launcher.built) == 1
 
 
 class TestClaudeConfigIntents:
