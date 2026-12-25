@@ -530,14 +530,27 @@ class TestCodexGrant:
 
     @pytest.mark.parametrize("level", ["trusted", "untrusted"])
     def test_a_folder_already_listed_is_left_alone(self, tmp_path, level):
-        """Editing the user's own table could break their formatting: the
-        trust then lasts for this session only."""
+        """Editing the user's own table could break their formatting."""
         project = _project(tmp_path)
         config = tmp_path / "config.toml"
         config.write_text(_codex_entries({project: level}), encoding="utf-8")
         before = config.read_text(encoding="utf-8")
 
         assert _codex_trust(project, config).grant() is False
+
+        assert config.read_text(encoding="utf-8") == before
+
+    def test_an_untrusted_subfolder_does_not_get_its_repository_trusted(self, tmp_path):
+        """The record goes to the repository root, but Codex reads the
+        subfolder's own record first: a new one would trust only the rest."""
+        repo = _repo(_project(tmp_path, "cloned"))
+        src = repo / "src"
+        src.mkdir()
+        config = tmp_path / "config.toml"
+        config.write_text(_codex_entries({src: "untrusted"}), encoding="utf-8")
+        before = config.read_text(encoding="utf-8")
+
+        assert _codex_trust(src, config).grant() is False
 
         assert config.read_text(encoding="utf-8") == before
 

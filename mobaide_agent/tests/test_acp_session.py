@@ -44,6 +44,7 @@ from mobaide.acp import session as session_mod
 from mobaide.acp import signin
 from mobaide.acp.agents import (
     CODEX_ADAPTER,
+    CODEX_ERROR_HINTS,
     FAKE_SIGNED_OUT_ENV,
     JUNIE_BRAVE_OPTION,
     JUNIE_ERROR_HINTS,
@@ -53,6 +54,7 @@ from mobaide.acp.agents import (
     ConfigIntent,
     antigravity_sign_in_methods,
     claude_sign_in_methods,
+    codex_config_intents,
     codex_sign_in_methods,
     copilot_sign_in_methods,
     cursor_sign_in_methods,
@@ -73,6 +75,7 @@ from mobaide.acp.wake import (
 from mobaide.core.antigravity_auth import GEMINI_AUTH_METHOD, GEMINI_KEY_ENV, AcpKeyAuth
 from mobaide.core.attention_dedupe import SharedTurnDedupe, real_cwd
 from mobaide.core.attention_gate import AttentionGate, HookKind
+from mobaide.core.codex_launcher import CodexOptions
 from mobaide.core.hook_settings import chat_hook_settings
 from mobaide.core.models import SessionConfig, SessionKind, SessionState
 from mobaide.core.session_manager import SessionManager
@@ -1047,6 +1050,7 @@ class TestQueueAndCancel:
 
 # A prompt streams "Working" and is answered only by ``session/cancel`` — with
 # an error, as an agent that reports its interrupted request as failed does.
+# The error's text streams first, as Codex sends it, and extends "Working".
 FAIL_ON_CANCEL_AGENT = r"""
 import json, sys
 pending = None
@@ -1055,11 +1059,16 @@ def send(message):
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
     sys.stdout.flush()
 
+def chunk(text):
+    send({"method": "session/update", "params": {"sessionId": "failing", "update": {
+        "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+
 for line in sys.stdin:
     msg = json.loads(line)
     method = msg.get("method")
     if method == "session/cancel":
         if pending is not None:
+            chunk("\n\nRequest interrupted")
             send({"id": pending, "error": {"code": -32603, "message": "Request interrupted"}})
             pending = None
         continue
@@ -1070,8 +1079,7 @@ for line in sys.stdin:
     elif method == "session/new":
         result = {"sessionId": "failing"}
     elif method == "session/prompt":
-        send({"method": "session/update", "params": {"sessionId": "failing", "update": {
-            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Working"}}}})
+        chunk("Working")
         pending = msg["id"]
         continue
     else:
@@ -1105,6 +1113,8 @@ class TestTurnAttention:
 
         assert m.session.to_info().attention is None
         assert "turn_failed" not in m.attention
+        # Only an answer that is nothing but the error's text gives way to it.
+        assert m.texts("agent") == ["Working\n\nRequest interrupted"]
 
     async def test_a_failure_with_a_message_waiting_alerts_only_for_the_last_turn(
         self, open_chat
@@ -1271,7 +1281,9 @@ class TestUsageLimitWait:
         continues_at = datetime.fromisoformat(wait["continues_at"])
         assert timedelta(minutes=59) < resets_at - sent_at < timedelta(minutes=62)
         assert continues_at - resets_at == timedelta(seconds=session_mod.LIMIT_WAIT_MARGIN)
-        assert any(error_text in text for text in m.texts("error"))
+        [error] = m.texts("error")
+        assert error_text in error
+        assert m.texts("agent") == []
         assert "turn_failed" not in m.attention
 
         assert (await m.command("dequeue", queue_id=wait["queue_id"]))["ok"] is True
@@ -1980,18 +1992,39 @@ class TestCrashAndRestart:
         await m.until(lambda: m.status == "ready" and m.state.get("title") == "Earlier session")
         assert _fake_agent_pids() == {m.session.pid}
 
-    async def test_restart_keeps_the_config_values_in_use(self, open_chat):
-        m = await open_chat()
-        assert (await m.command("set_config", config_id="model", value="fast"))["ok"] is True
-        assert (await m.command("set_config", config_id="effort", value="low"))["ok"] is True
+    @pytest.mark.parametrize(
+        ("flavor", "picked", "in_use"),
+        [
+            (
+                None,
+                {"model": "fast", "effort": "low"},
+                {"mode": "default", "model": "fast", "effort": "low", "fast": False},
+            ),
+            (
+                "codex",
+                {"fast-mode": "ultrafast"},
+                {
+                    "mode": "agent",
+                    "collaboration_mode": "default",
+                    "model": "gpt-5.6-terra",
+                    "reasoning_effort": "medium",
+                    "fast-mode": "ultrafast",
+                },
+            ),
+        ],
+        ids=["claude", "codex-speed"],
+    )
+    async def test_restart_keeps_the_config_values_in_use(self, open_chat, flavor, picked, in_use):
+        m = await open_chat(argv=fake_agent_argv(flavor))
+        for config_id, value in picked.items():
+            assert (await m.command("set_config", config_id=config_id, value=value))["ok"] is True
         await m.command("prompt", text="crash now")
         await m.until(lambda: m.status == "error")
 
         await m.command("restart")
         await m.until(lambda: m.status == "ready" and m.state.get("title") == "Earlier session")
 
-        values = {o["id"]: o["value"] for o in m.state["config"]}
-        assert values == {"mode": "default", "model": "fast", "effort": "low", "fast": False}
+        assert {o["id"]: o["value"] for o in m.state["config"]} == in_use
 
     @pytest.mark.parametrize(
         ("flavor", "kind", "launch", "picked"),
@@ -3375,6 +3408,60 @@ class TestExternalTurns:
         assert m.state["queue"] == []
 
 
+class TestCodexChat:
+    async def test_a_turn_the_provider_fails_shows_its_text_then_one_plain_error(self, open_chat):
+        """codex-acp streams the provider's reason as text, then fails the
+        prompt with a generic "Internal error"."""
+        m = await open_chat(
+            argv=fake_agent_argv("codex"),
+            kind=SessionKind.CODEX,
+            error_hints=CODEX_ERROR_HINTS,
+            fork_opener=_ForkOpener(open_chat),
+            fork_at_answer=True,
+        )
+        await m.command("prompt", text="hello")
+        await m.until(lambda: m.status == "ready" and len(_fork_points(m)) == 1)
+        before = set(m.items)
+
+        await m.command("prompt", text="please fail")
+        await m.until(
+            lambda: "turn_failed" in m.attention and m.status == "ready" and bool(m.of_type("error"))
+        )
+
+        shown = [(i["type"], i["text"].strip()) for i in m.items.values() if i["id"] not in before]
+        assert shown == [
+            ("user", "please fail"),
+            ("agent", "The model request failed (fake error)"),
+            ("error", "The Codex turn failed."),
+        ]
+        assert m.session.to_info().attention == "turn_failed"
+        assert {item["id"] for item in _fork_points(m)} <= before
+
+    @pytest.mark.parametrize(
+        ("effort", "in_use"), [("low", "low"), ("max", "medium")], ids=["offered", "not-offered"]
+    )
+    async def test_a_continued_chat_keeps_its_model_and_takes_the_mode_and_an_effort_it_offers(
+        self, open_chat, monkeypatch, effort, in_use
+    ):
+        """codex-acp loads a thread with its saved model. The wizard sends no
+        model then, so the chat must not set one."""
+        sent = _record_requests(monkeypatch)
+        options = CodexOptions(sandbox="read-only", approval="on-request", reasoning_effort=effort)
+
+        m = await open_chat(
+            argv=fake_agent_argv("codex"),
+            kind=SessionKind.CODEX,
+            load_session_id="external-1111",
+            initial_config=codex_config_intents(options),
+        )
+
+        assert m.status == "ready"
+        values = {o["id"]: o["value"] for o in m.state["config"]}
+        assert (values["mode"], values["reasoning_effort"]) == ("read-only", in_use)
+        set_ids = [p["configId"] for method, p in sent if method == "session/set_config_option"]
+        assert "model" not in set_ids
+
+
 class TestCodexAsyncQuestion:
     """codex-acp relays ``request_user_input_async`` as a form
     (``_meta.codex.delivery: "async"``) that does not hold the turn: the
@@ -3431,7 +3518,7 @@ class TestCodexAsyncQuestion:
     async def test_a_decline_while_the_turn_runs_goes_back_at_once_and_the_turn_ends(
         self, open_chat, monkeypatch
     ):
-        """codex-acp 2.13.0 passes a decline into the running turn."""
+        """codex-acp passes a decline into the running turn."""
         monkeypatch.setenv("MOBAIDE_FAKE_ACP_ASYNC_WORK", "30")
         m = await open_chat(argv=fake_agent_argv("codex"))
         await m.command("prompt", text="async question")
@@ -4384,6 +4471,7 @@ def _slow_mode_agent(log, hold) -> list[str]:
 
 # Opens any stored session by replaying the session updates that argv[1]
 # holds as a JSON list; those in argv[2], if any, follow the load's answer.
+# A ``[session id, update]`` pair goes out on that session, a subagent's.
 REPLAY_AGENT = r"""
 import json, sys
 updates = json.loads(sys.argv[1])
@@ -4393,6 +4481,11 @@ def send(message):
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
     sys.stdout.flush()
 
+def replay(root, bodies):
+    for body in bodies:
+        sid, body = body if isinstance(body, list) else (root, body)
+        send({"method": "session/update", "params": {"sessionId": sid, "update": body}})
+
 for line in sys.stdin:
     msg = json.loads(line)
     if "id" not in msg or "method" not in msg:
@@ -4400,13 +4493,9 @@ for line in sys.stdin:
     if msg["method"] == "initialize":
         result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
     elif msg["method"] == "session/load":
-        for body in updates:
-            send({"method": "session/update",
-                  "params": {"sessionId": msg["params"]["sessionId"], "update": body}})
+        replay(msg["params"]["sessionId"], updates)
         send({"id": msg["id"], "result": {}})
-        for body in after:
-            send({"method": "session/update",
-                  "params": {"sessionId": msg["params"]["sessionId"], "update": body}})
+        replay(msg["params"]["sessionId"], after)
         continue
     else:
         send({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
@@ -4416,7 +4505,8 @@ for line in sys.stdin:
 
 
 def _replay_agent(
-    updates: list[dict[str, Any]], after: list[dict[str, Any]] | None = None
+    updates: list[dict[str, Any] | tuple[str, dict[str, Any]]],
+    after: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     return [
         sys.executable,
@@ -7406,10 +7496,10 @@ class TestSubagents:
         assert self._card(m, self.BACKGROUND)["state"] == "idle"
         assert m.session.to_info().activity == "idle"
 
-    async def test_codex_2_13_messages_keep_the_task_through_a_follow_up_and_answer_with_the_final_reply(
+    async def test_codex_messages_keep_the_task_through_a_follow_up_and_answer_with_the_final_reply(
         self, open_chat, monkeypatch
     ):
-        """codex-acp 2.13.0 sends the delegation, a follow-up and the child's
+        """codex-acp sends the delegation, a follow-up and the child's
         progress and final replies as ``session_message``, plus a link with
         no content."""
         monkeypatch.setenv("MOBAIDE_FAKE_ACP_SUBAGENT_DELAY", "30")
@@ -7468,6 +7558,35 @@ class TestSubagents:
         )
         assert m.items[f"{child}:replay-read"]["subagent_id"] == child
         assert "replay-read" not in m.items
+
+    async def test_a_replayed_codex_subagent_is_a_finished_card_with_its_last_message_as_the_answer(
+        self, open_chat
+    ):
+        """The replay codex-acp 2.16.1 sent for a thread of Codex CLI 0.159.1:
+        the task's messages have no content, and no answer goes to the parent."""
+        child = "stored-1:subagent:01a2"
+        task, received = f"d1:to:{child}", "amsg_01a2"
+        between = {"senderSessionId": "stored-1", "recipientSessionId": child}
+        replayed = [
+            {"sessionUpdate": "session_info_update", "title": "Stored chat"},
+            {"sessionUpdate": "subagent_update", "sessionId": child, "capabilities": {}, "title": "Worker"},
+            {"sessionUpdate": "session_message", "messageId": task, **between},
+            (child, {"sessionUpdate": "session_info_update", "title": None}),
+            (child, {"sessionUpdate": "session_message", "messageId": received, "senderMessageId": task, **between}),
+            {"sessionUpdate": "session_message", "messageId": task, "recipientMessageId": received},
+            (child, {"sessionUpdate": "agent_message_chunk", "messageId": "msg_2", "content": {"type": "text", "text": self.ANSWER}}),
+            {"sessionUpdate": "subagent_update", "sessionId": child, "state": {"state": "idle", "stopReason": "end_turn"}},
+            {"sessionUpdate": "agent_message_chunk", "messageId": "msg_1", "content": {"type": "text", "text": "Done."}},
+        ]
+
+        m = await open_chat(argv=_replay_agent(replayed), load_session_id="stored-1", subagents=True)
+
+        assert m.status == "ready"
+        card = self._card(m, "Worker")
+        assert (card["state"], card["stop_reason"], card["can_cancel"]) == ("idle", "end_turn", False)
+        assert (card["task"], card["result"]) == (None, self.ANSWER)
+        assert m.texts("agent") == ["Done."]
+        assert m.state["title"] == "Stored chat"
 
     async def test_the_chat_s_stop_keeps_a_waiting_subagent_s_request_until_it_reports_idle(
         self, open_chat, tmp_path

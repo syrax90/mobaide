@@ -1026,6 +1026,7 @@ class ChatSession:
         if await loop.run_in_executor(PROBE_POOL, trust.is_trusted):
             return True
         self._timeline.patch_state(status="starting")
+        text = await loop.run_in_executor(PROBE_POOL, lambda: trust.prompt_text)
         outcome = await self._await_request(
             "permission",
             {
@@ -1034,7 +1035,7 @@ class ChatSession:
                 "title": trust.prompt_title,
                 "tool_kind": "other",
                 "subtitle": self._plan.cwd,
-                "content": [{"type": "text", "text": trust.prompt_text}],
+                "content": [{"type": "text", "text": text}],
                 "options": [
                     {"id": "trust", "name": "Trust this folder", "kind": "allow_once"},
                     {"id": "decline", "name": "Don't trust", "kind": "reject_once"},
@@ -1133,7 +1134,8 @@ class ChatSession:
                 "(run it once in a terminal), then tap Restart."
             )
         if isinstance(exc.data, dict):
-            hint = self._plan.error_hints.get(str(exc.data.get("reason")))
+            hints = self._plan.error_hints
+            hint = hints.get(str(exc.data.get("reason"))) or hints.get(str(exc.data.get("message")))
             if hint:
                 return hint
         detail = exc.message
@@ -1576,9 +1578,13 @@ class ChatSession:
         except AcpRpcError as exc:
             failed = True
             limit = _usage_limit_reset(exc)
-            tl.upsert(
-                {"id": self._next_id("err"), "type": "error", "text": self._describe_rpc_error(exc)}
-            )
+            error_text = self._describe_rpc_error(exc)
+            answer = tl.get(self._current_agent_item) if self._current_agent_item else None
+            if answer is not None and (answer.get("text") or "").strip() == error_text.strip():
+                # Codex streams a usage limit's message as an answer, then
+                # fails the prompt with the same message.
+                tl.remove(answer["id"])
+            tl.upsert({"id": self._next_id("err"), "type": "error", "text": error_text})
             if exc.code == ERR_AUTH_REQUIRED and self._sign_in.available:
                 auth_failed = True
                 if self._ready.is_set():

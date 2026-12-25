@@ -266,6 +266,13 @@ class CodexFolderTrust:
 
     @property
     def prompt_text(self) -> str:
+        if self._recorded_level() == "untrusted":
+            return (
+                "Codex's config.toml on your PC marks this folder as untrusted. Codex then "
+                "skips the folder's settings, hooks and MCP servers, also after you trust it "
+                "here. To use them, change trust_level for this folder in that file. "
+                "Only trust a folder whose files you know."
+            )
         text = (
             "Codex will use this folder's settings, hooks and MCP servers. "
             "They can run commands on your PC. Only trust a folder whose files you know."
@@ -280,25 +287,28 @@ class CodexFolderTrust:
         except (OSError, ValueError):
             return {}
 
-    def is_trusted(self) -> bool:
+    def _recorded_level(self) -> Any:
         projects = self._load().get("projects")
         if not isinstance(projects, dict):
-            return False
+            return None
         for folder in _codex_trust_candidates(self._cwd):
             if folder in projects:
                 entry = projects[folder]
-                return isinstance(entry, dict) and entry.get("trust_level") == "trusted"
-        return False
+                return entry.get("trust_level") if isinstance(entry, dict) else None
+        return None
+
+    def is_trusted(self) -> bool:
+        return self._recorded_level() == "trusted"
 
     def grant(self) -> bool:
         """Append the trust record (atomic rewrite).
 
         Returns False, and writes nothing, for a folder too broad to record
         or one the file already lists: an edit of an existing table could
-        break the user's own formatting, so that trust lasts for the session.
+        break the user's own formatting. Codex keeps an "untrusted" record.
         """
         folder = self._record_folder()
-        if too_broad_to_record(folder):
+        if too_broad_to_record(folder) or self._recorded_level() == "untrusted":
             return False
         with _config_lock(self._config_path):
             return self._grant_locked(folder)
