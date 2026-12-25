@@ -327,6 +327,7 @@ export function ConfigStep({
         <CopilotOptionsPanel
           bucket={state.copilot}
           sandboxSupported={cliFeature(capabilities, 'copilot', 'sandbox')}
+          fusionSupported={cliFeature(capabilities, 'copilot', 'fusion_tier')}
           dispatch={dispatch}
         />
       )}

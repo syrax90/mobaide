@@ -13,7 +13,12 @@
  */
 import { isCustomSessionKind } from '../../../protocol/wireSchema';
 import { CODEX_REASONING_EFFORTS } from '../../../protocol/dto/sessionCreate';
-import type { CLAUDE_EFFORTS, CODEX_APPROVALS, CODEX_SANDBOXES } from '../../../protocol/dto/sessionCreate';
+import type {
+  CLAUDE_EFFORTS,
+  CODEX_APPROVALS,
+  CODEX_SANDBOXES,
+  CopilotFusionTier,
+} from '../../../protocol/dto/sessionCreate';
 import type { CliModelDetail } from '../../../protocol/dto/agentVersion';
 import type {
   AutoScanFilter,
@@ -130,6 +135,12 @@ export interface CopilotBucket {
    * Auto Scan's options. Combines with `allowAll`, unlike Antigravity.
    */
   sandbox: boolean;
+  /**
+   * Copilot Fusion, Copilot's model router, at this tier; `null` is Off
+   * (Copilot's own model setting). Not part of Auto Scan's options: an
+   * unattended run must not spend the extra credits.
+   */
+  fusionTier: CopilotFusionTier | null;
   /** The classic terminal instead of the chat view. */
   terminalUi: boolean;
 }
@@ -342,7 +353,7 @@ export const AUTO_SCAN_AGENT_DEFAULTS: AutoScanAgentBuckets = {
     terminalUi: false,
   },
   opencode: { autoApprove: true, terminalUi: false, codeMode: true },
-  copilot: { allowAll: true, sandbox: false, terminalUi: false },
+  copilot: { allowAll: true, sandbox: false, fusionTier: null, terminalUi: false },
   cursor: { force: true, terminalUi: false },
   junie: { planMode: false, brave: true, terminalUi: false },
   pi: { terminalUi: false, codeMode: false },
@@ -378,7 +389,7 @@ export const INITIAL_WIZARD_STATE: WizardState = {
     terminalUi: false,
   },
   opencode: { autoApprove: false, terminalUi: false, codeMode: true },
-  copilot: { allowAll: false, sandbox: false, terminalUi: false },
+  copilot: { allowAll: false, sandbox: false, fusionTier: null, terminalUi: false },
   cursor: { force: false, terminalUi: false },
   junie: { planMode: false, brave: false, terminalUi: false },
   pi: { terminalUi: false, codeMode: false },
@@ -719,6 +730,7 @@ export function applyAutoScanSettings(
           ? {
               allowAll: copilot.allow_all ?? AUTO_SCAN_AGENT_DEFAULTS.copilot.allowAll,
               sandbox: false,
+              fusionTier: null,
               terminalUi: false,
             }
           : agents.copilot,
@@ -802,6 +814,7 @@ export type WizardAction =
   | { type: 'setOpenCodeCodeMode'; value: boolean; target?: AgentBucketTarget }
   | { type: 'setCopilotAllowAll'; value: boolean; target?: AgentBucketTarget }
   | { type: 'setCopilotSandbox'; value: boolean }
+  | { type: 'setCopilotFusionTier'; tier: CopilotFusionTier | null }
   | { type: 'setCopilotTerminalUi'; value: boolean }
   | { type: 'setCursorForce'; value: boolean; target?: AgentBucketTarget }
   | { type: 'setCursorTerminalUi'; value: boolean }
@@ -1102,6 +1115,9 @@ export function wizardReducer(state: WizardState, action: WizardAction): WizardS
 
     case 'setCopilotSandbox':
       return { ...state, copilot: { ...state.copilot, sandbox: action.value } };
+
+    case 'setCopilotFusionTier':
+      return { ...state, copilot: { ...state.copilot, fusionTier: action.tier } };
 
     case 'setCopilotTerminalUi':
       return { ...state, copilot: { ...state.copilot, terminalUi: action.value } };

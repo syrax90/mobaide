@@ -578,13 +578,6 @@ _VERSION_TIMEOUT = 10.0
 _version_cache: dict[tuple[str, int], tuple[int, int, int] | None] = {}
 
 
-def _version_key_of(cli_bin: str) -> tuple[str, int] | None:
-    try:
-        return cli_bin, os.stat(cli_bin).st_mtime_ns
-    except OSError:
-        return None
-
-
 def cli_version(
     cli_bin: str, env: Mapping[str, str] | None = None
 ) -> tuple[int, int, int] | None:
@@ -592,8 +585,9 @@ def cli_version(
     CLI cannot run or prints no version. Blocking: call it off the event loop.
     ``env`` should be the launch environment: an npm install is a Node script
     that finds ``node`` only on the PATH the launcher builds."""
-    key = _version_key_of(cli_bin)
-    if key is None:
+    try:
+        key = (cli_bin, os.stat(cli_bin).st_mtime_ns)
+    except OSError:
         return None
     if key in _version_cache:
         return _version_cache[key]
@@ -616,6 +610,21 @@ def cli_version(
         else None
     )
     _version_cache[key] = version
+    return version
+
+
+def fresh_cli_version(
+    cli_bin: str, env: Mapping[str, str] | None = None
+) -> tuple[int, int, int] | None:
+    """:func:`cli_version` read again, past its cache: an npm install of
+    Copilot updates itself behind a loader file that never changes. A read
+    that fails leaves the cached version in place."""
+    cached = {key: old for key, old in list(_version_cache.items()) if key[0] == cli_bin}
+    for key in cached:
+        _version_cache.pop(key, None)
+    version = cli_version(cli_bin, env)
+    if version is None:
+        _version_cache.update(cached)
     return version
 
 
@@ -647,18 +656,10 @@ def outdated_version(
     cli_bin: str, env: Mapping[str, str], minimum: tuple[int, int, int]
 ) -> tuple[int, int, int] | None:
     """The version of a CLI older than ``minimum``; None for a newer one and
-    for one that cannot be read. Blocking, as :func:`cli_version`.
-
-    An old version is read again past the cache: an update behind a shim
-    (Volta, a wrapper script) leaves the file that the cache watches as it was.
-    """
+    for one that cannot be read. Blocking, as :func:`cli_version`."""
     version = cli_version(cli_bin, env)
-    if version is None or version >= minimum:
-        return None
-    key = _version_key_of(cli_bin)
-    if key is not None:
-        _version_cache.pop(key, None)
-    version = cli_version(cli_bin, env)
+    if version is not None and version < minimum:
+        version = fresh_cli_version(cli_bin, env) or version
     return version if version is not None and version < minimum else None
 
 

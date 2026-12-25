@@ -349,6 +349,10 @@ data class CreateSessionUiState(
     val copilotSandbox: Boolean = false,
     // capabilities.cli.copilot.sandbox: an older agent drops sandbox.
     val copilotSandboxSupported: Boolean = false,
+    // Copilot Fusion at this tier (COPILOT_FUSION_TIERS); null = Off.
+    val copilotFusionTier: String? = null,
+    // capabilities.cli.copilot.fusion_tier: an older agent drops fusion_tier.
+    val copilotFusionSupported: Boolean = false,
     // Copilot: start the classic terminal instead of the chat view.
     val copilotTerminalUi: Boolean = false,
     // capabilities.chat for Copilot from the ModePick probe; null = not probed yet.
@@ -634,6 +638,7 @@ private fun CreateSessionUiState.toOpenCodeLaunchPrefs() = OpenCodeLaunchPrefs(
 private fun CreateSessionUiState.toCopilotLaunchPrefs() = CopilotLaunchPrefs(
     allowAll = copilotAllowAll,
     sandbox = copilotSandbox,
+    fusionTier = copilotFusionTier,
     terminalUi = copilotTerminalUi,
 )
 
@@ -1042,6 +1047,7 @@ class CreateSessionViewModel @Inject constructor(
                     it.copy(
                         copilotAllowAll = saved.allowAll,
                         copilotSandbox = saved.sandbox,
+                        copilotFusionTier = saved.fusionTier,
                         copilotTerminalUi = saved.terminalUi,
                     )
                 }
@@ -1516,6 +1522,7 @@ class CreateSessionViewModel @Inject constructor(
                         copilotAvailable = version.cliAvailable("copilot"),
                         copilotKnown = version.cliKnown("copilot"),
                         copilotSandboxSupported = version.cliFeature("copilot", "sandbox"),
+                        copilotFusionSupported = version.cliFeature("copilot", "fusion_tier"),
                         cursorAvailable = version.cliAvailable("cursor"),
                         cursorKnown = version.cliKnown("cursor"),
                         junieAvailable = version.cliAvailable("junie"),
@@ -2508,6 +2515,8 @@ class CreateSessionViewModel @Inject constructor(
     // before a command leaves the sandbox.
     fun setCopilotSandbox(v: Boolean) = _uiState.update { it.copy(copilotSandbox = v) }
 
+    fun setCopilotFusionTier(tier: String?) = _uiState.update { it.copy(copilotFusionTier = tier) }
+
     fun setCursorForce(v: Boolean) = _uiState.update { it.copy(cursorForce = v) }
 
     fun setJuniePlanMode(v: Boolean) = _uiState.update { it.copy(juniePlanMode = v) }
@@ -2684,6 +2693,7 @@ class CreateSessionViewModel @Inject constructor(
     ) = CopilotOptionsModel(
         allow_all = copilotAllowAll,
         sandbox = copilotSandbox && copilotSandboxSupported,
+        fusion_tier = copilotFusionTier.takeIf { copilotFusionSupported },
         worktree = worktree,
         branch_name = branchName,
         base_branch = baseBranch,
@@ -3514,6 +3524,9 @@ class CreateSessionViewModel @Inject constructor(
          *  (`capabilities.cli.codex.model_details`), [codexEffortsFor] serves the
          *  selected model's own levels instead. */
         val REASONING_EFFORTS = listOf("minimal", "low", "medium", "high")
+
+        /** Copilot Fusion tiers, as the wire's `fusion_tier` spells them. */
+        val COPILOT_FUSION_TIERS = listOf("standard", "high", "max")
 
         /**
          * Fallback Antigravity model quick-picks for the wizard dropdown, used

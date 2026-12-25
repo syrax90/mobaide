@@ -1651,6 +1651,29 @@ Additive delta within proto-v7 (2026-11-21): **one chat state key. No version bu
 * Attention: a turn that arms a wait raises no `turn_failed`. The continued turn raises `turn_finished` or `turn_failed` as usual.
 * Clients show the queued continue as an **Auto-continue** row, "Usage limit reached. Continues automatically at <local time>.", with a Cancel button that sends `dequeue`. Older clients ignore the key and show the continue as an ordinary queued message they can remove.
 
+### Delta 2026-12-24: Copilot Fusion tier
+
+Additive delta within proto-v7 (2026-12-24): **one optional field. No version bump; `central_server` is untouched.**
+
+| Where | Change |
+|-------|--------|
+| `copilot_options.fusion_tier` | New `"standard"`, `"high"`, `"max"` or `null` on `POST /api/sessions` and relay `create_session`, default `null` (Off). Any other value is refused at validation (`422` on REST). Not kept by Auto Scan or templates. |
+| `capabilities.cli.copilot.fusion_tier` | `true` on `GET /api/version` (both transports): this agent build knows the field. It says nothing about the installed Copilot version. Clients show the **Copilot Fusion** choice, and send a tier, only when the key is `true`. |
+
+* A tier adds `--model fusion --fusion-tier <tier>` to the Copilot process: `copilot [--allow-all] [--sandbox] --model fusion --fusion-tier <tier>` in a terminal session, `copilot --acp [--sandbox] --model fusion --fusion-tier <tier>` in a chat (also on Restart, when the chat reopens after an agent restart, and on Continue when the client sends it). The session list command never gets the flags, and neither does a `MOBAIDE_ACP_COPILOT_COMMAND` override or the test-mode fake agent. The agent never sends `--auto-tier`.
+* `null` adds no flag, so Copilot's own model setting applies. Copilot does not apply a saved `fusionTier` setting to an ACP session ([github/copilot-cli#5604](https://github.com/github/copilot-cli/issues/5604)).
+* A tier on a Copilot CLI older than 1.0.124 answers `400` ("Copilot Fusion needs GitHub Copilot CLI 1.0.124 or later. This PC has X: run `copilot update` there, or set Copilot Fusion to Off."), before a worktree is created. The rule is the same for chat and terminal. A version that cannot be read does not block the start. Before any version refusal (Codex Auto review and Code Mode too), the agent reads the version again without its cache, so a CLI that updated itself needs no agent restart.
+* Old agents ignore the field and send no key: clients then hide the choice and send no tier. The saved choice stays on the device.
+* Measured on Copilot CLI 1.0.123, 1.0.124 and 1.0.129, with an account whose plan has Standard only:
+  * `copilot --acp` 1.0.123 exits at once on `--fusion-tier` ("the argument '--acp' cannot be used with '--fusion-tier <tier>'"). 1.0.124 is the first version that takes both.
+  * Chat, `session/new`: Standard sets the routing tier (`session.auto_mode_resolved` has `autoTier: "balance"`; without the flags it has no `autoTier`).
+  * Chat, `session/load`: the flags apply to a loaded session, also to one that started without them. A session keeps its tier: loaded without the flags, it still runs at the tier it had.
+  * Terminal UI: the flags apply, and its footer shows "Copilot Fusion · Standard".
+  * A tier that the plan does not include does not fall back to another model. `session/new` and `session/load` answer `-32603` ("… Auto preference "hydrafusion" is disabled: This tier is not available for the user's Copilot plan. …"), and the chat shows "GitHub Copilot did not accept Copilot Fusion High for your account. …" with the way out. The terminal UI prints Copilot's own text and exits with code 1.
+  * High and Max on a plan that has them were not measured here. Users report the Fusion router (`session.fusion_resolved`) with these flags on 1.0.125 ([#5354](https://github.com/github/copilot-cli/issues/5354)) and 1.0.128 ([#5604](https://github.com/github/copilot-cli/issues/5604)).
+* Copilot lists no tier over ACP and names the model "Auto". A named model picked in the chat takes the session out of Fusion, and a Restart applies the values the chat had, so the last choice in the chat wins.
+* Golden fixtures: `fusion_tier` in `CopilotOptionsModel.json` and the `cli_feature_flags` case in `VersionInfoResponse.json`.
+
 ### Delta 2026-11-21: Copilot sandbox switch
 
 Additive delta within proto-v7 (2026-11-21): **one optional field. No version bump; `central_server` is untouched.**
@@ -1914,11 +1937,19 @@ The Pi coding agent (`pi`, pi.dev) is a managed agent of kind `pi`, for terminal
 * Usage: the context use of the last answer. After each run, a `/compact` and the history of a Continue, the bridge asks for `get_session_stats` and sends its `cost` (USD, the whole session, with tool and compaction usage) in a `usage_update` with the last `used` and `size`. Pi computes the cost from list prices, also for subscription logins, so the bridge sends it only when `pi auth check --provider <provider of the model> --json --no-refresh` reports a login that is not a subscription: `authType` other than `oauth`, or the OAuth of `openrouter` or `radius` (pay-per-token keys). `kimi-coding` counts as a subscription, as in Pi's footer. An unknown answer (an older Pi, a failed check) and a cost of 0 send no cost. The answer is kept per provider while the bridge runs. The cost is Pi's total for the whole session, also after a model change: a session that switches from a subscription to a pay-per-token login shows the subscription turns at list price too, and one that switches to a subscription keeps showing the last cost.
 * Bridge command: `pi_bridge.py [--stop-grace <seconds>] <pi command...> [-- <session options...>]`. The options after `--` (Code Mode's `--tools +codemode`) go to each `pi --mode rpc` only; `pi auth check` and `pi --version` run the bare command. `--stop-grace` is the time Pi gets to exit after its input closes, before the first SIGTERM (default 5 s).
 * Folder trust: without a terminal Pi skips a folder's own resources instead of asking. So the PC agent asks in the chat when the folder has resources that Pi protects (`.pi/settings.json`, `.pi/mcp.json`, `.pi/extensions`, `.pi/skills`, `.pi/prompts`, `.pi/themes`, `.pi/SYSTEM.md`, `.pi/APPEND_SYSTEM.md`, or `.agents/skills` in the folder or above it), Pi's `defaultProjectTrust` setting is `ask`, and `trust.json` in Pi's folder holds no decision for the folder or a parent. `trust` writes `true` for the real path, as Pi's `/trust` does. A saved "do not trust" is kept: the session starts and Pi skips the resources.
-* Sign-in: the account methods `openai-codex` and `anthropic`, and the API-key methods `openrouter-key`, `google-key`, `openai-key` and `anthropic-key` (see Delta 2026-11-11, sign-in from the chat). It is offered when no provider has credentials (`get_available_models` is empty) or Pi refuses a prompt for a missing key, a wrong key or a login it could not renew. Other providers are set up in Pi itself (`/login`).
+* Sign-in: the account methods `openai-codex`, `anthropic`, `github-copilot` and `radius` (the last two: Delta 2026-12-24), and the API-key methods `openrouter-key`, `google-key`, `openai-key` and `anthropic-key` (see Delta 2026-11-11, sign-in from the chat). It is offered when no provider has credentials (`get_available_models` is empty) or Pi refuses a prompt for a missing key, a wrong key or a login it could not renew. Other providers are set up in Pi itself (`/login`).
 * Voice transcript cleanup: `capabilities.voice.cleanup_kinds` lists `pi`, and `POST /api/voice/cleanup` accepts `kind: "pi"`. The run is `pi --mode json --no-session --no-tools --no-extensions --no-skills --no-prompt-templates --no-context-files --no-mcp --no-themes --no-approve --offline --thinking off --system-prompt cleanup-prompt.md`, on Pi's default model, with the transcript on stdin (docs/voice-input.md, *Transcript cleanup*). Nothing is stored in Pi's session history.
 * The sign-in request `text` can come from the agent's launch plan: Pi's says where to set up the other providers.
 * Not supported for Pi: a model or thinking-level picker in the wizard.
 * Test mode runs the fake agent with `--flavor pi`.
+
+### Delta 2026-12-24: GitHub Copilot and Radius sign-in in Pi chats
+
+Agent-only change: **the wire does not change, no version bump, no new capability.** The `sign_in` request of a Pi chat lists two more `methods`, `github-copilot` and `radius`, after `anthropic` and before the API keys. Clients draw any method list, so released clients show them.
+
+* Both run `pi auth login <provider> --no-browser` and use the device-code shape of `openai-codex`: `url` and `user_code`, no `input`, `busy: true` until the login ends.
+* `github-copilot`: Pi asks for a GitHub Enterprise domain before it prints the page. The agent answers once with an empty line, which selects github.com. The request stays `waiting` with `busy: true` and no `url` meanwhile. When no page appears within 45 s (counted again from the answer), the agent ends the login and returns to `choose` with the reason and Pi's last lines in `error`.
+* `radius`: Pi also adds the Radius MCP server to its global `mcp.json` after the login. The method's `description` says so.
 
 ### Delta 2026-11-12: OpenCode sessions
 
@@ -1978,7 +2009,7 @@ GitHub Copilot CLI is a managed agent of kind `copilot`, for terminal and chat s
 * A continued session whose replay has no title takes it from the agent's session list, for every agent with the list capability.
 * Voice transcript cleanup: `capabilities.voice.cleanup_kinds` lists `copilot`, and `POST /api/voice/cleanup` accepts `kind: "copilot"`. The run is `copilot --output-format json --stream off --available-tools=mobaide-no-tools --deny-tool=shell --deny-tool=write --deny-tool=read --deny-tool=url --deny-tool=memory --no-custom-instructions --disable-builtin-mcps --sync-session=off`, on Copilot's default model, with the rules and the transcript on stdin (docs/voice-input.md, *Transcript cleanup*).
 * The chat's session list never shows sessions of the `voice-cleanup` work folder (the cleanup runs of Antigravity, OpenCode and Copilot), for every agent.
-* Not supported for Copilot: a model or effort picker in the wizard.
+* Not supported for Copilot: a model or effort picker in the wizard. The one model choice there is the Copilot Fusion tier (Delta 2026-12-24).
 * Test mode runs the fake agent with `--flavor copilot`.
 
 ### Delta 2026-11-13: Cursor sessions
@@ -2039,7 +2070,7 @@ A chat session can now sign its coding agent in on the PC. ACP agents report a m
 | Antigravity | `google`, `gemini-api-key` | `agy acp --login`: prints the Google sign-in page, then reads the code (or the address of the page the user lands on). `gemini-api-key` (Delta 2026-12-05): asks for a Gemini API key (`input.secret: true`); the agent checks it with Google, saves it and turns on the session's switch (`chat`, or `auto_scan` for an Auto Scan chat), then the restarted `agy acp` signs in with ACP `authenticate`. With a key already saved, picking the method turns on the switch and signs in with no input; it still asks when this session already sent the saved key, and always in an Auto Scan chat. |
 | GitHub Copilot | `github` | `copilot login --device-code`: prints GitHub's device page and a one-time code to enter there. |
 | Cursor | `cursor` | `cursor-agent login`: prints a sign-in page that works on any device. No code to type; it finishes alone. |
-| Pi | `openai-codex`, `anthropic`, `openrouter-key`, `google-key`, `openai-key`, `anthropic-key` | `pi auth login <provider> --no-browser`: ChatGPT prints a device page and a one-time code to enter there; Claude prints the sign-in page, then reads the code that the page shows. A `*-key` method asks for an API key (`input.secret: true`) and runs `pi auth login <provider> --api-key` (providers `openrouter`, `google`, `openai`, `anthropic`) in a PTY; the key is typed at Pi's prompt, never put in argv. Pi does not check the key; a wrong key fails the first prompt, which offers the sign-in again. `anthropic-key` replaces a Claude account login. |
+| Pi | `openai-codex`, `anthropic`, `github-copilot`, `radius`, `openrouter-key`, `google-key`, `openai-key`, `anthropic-key` | `pi auth login <provider> --no-browser`: ChatGPT, GitHub Copilot and Radius (Delta 2026-12-24) print a device page and a one-time code to enter there; Claude prints the sign-in page, then reads the code that the page shows. A `*-key` method asks for an API key (`input.secret: true`) and runs `pi auth login <provider> --api-key` (providers `openrouter`, `google`, `openai`, `anthropic`) in a PTY; the key is typed at Pi's prompt, never put in argv. Pi does not check the key; a wrong key fails the first prompt, which offers the sign-in again. `anthropic-key` replaces a Claude account login. |
 
 * When it is offered: `session/new`, `session/load` or a prompt fails with `authRequired`, or claude-agent-acp pushes `_auth/status_update` with `authStatus.kind: "none"`. A user message `/login` (no images) also opens it, unless a turn runs. The state `commands` list gains a `login` entry.
 * The request in `requests`: `{"id": "sign-in", "kind": "sign_in", "tool_call_id": null, "title", "text", "stage", "methods": [{id, name, description}], "url", "user_code", "input", "busy", "error"}`.

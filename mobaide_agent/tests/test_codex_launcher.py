@@ -135,8 +135,8 @@ async def test_build_refuses_auto_review_on_a_codex_too_old_for_it(
         )
     else:
         assert "--approve-for-me" in (await build).argv
-    # An old version is read again before the refusal.
-    assert asked == ["codex"] * (2 if refused else 1)
+    # A refusal asks a second time, past the version cache.
+    assert asked == ["codex", "codex"][: 1 + refused]
 
 
 @pytest.mark.asyncio

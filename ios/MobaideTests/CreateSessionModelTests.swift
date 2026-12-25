@@ -320,6 +320,27 @@ final class CreateSessionModelTests: XCTestCase {
         XCTAssertEqual(request.copilot_options?.sandbox, true)
     }
 
+    func testCopilotFusionTierIsSentOnlyWhereTheAgentAdvertisesIt() async throws {
+        let stored = ChatStoredSession(
+            session_id: "external-3333", cwd: "/srv/other", title: nil, updated_at: nil, open_session_id: nil
+        )
+        for supported in [true, false] {
+            let copilot = supported ? #"{"available":true,"fusion_tier":true}"# : #"{"available":true}"#
+            let model = await modelWithCapabilities(#"{"cli":{"copilot":"# + copilot + "}}")
+            model.selection = .stored("a")
+            model.mode = .copilot
+            XCTAssertNil(model.buildRequest(mode: .copilot)?.copilot_options?.fusion_tier, "Off by default")
+
+            model.copilotFusionTier = "max"
+
+            let request = try XCTUnwrap(model.buildRequest(mode: .copilot))
+            XCTAssertEqual(request.copilot_options?.fusion_tier, supported ? "max" : nil)
+            XCTAssertEqual(
+                model.continueRequest(for: stored).copilot_options?.fusion_tier, supported ? "max" : nil
+            )
+        }
+    }
+
     func testCodexCreateWithoutChatOnThePCPointsToTerminalUI() async {
         StubURLProtocol.reset()
         let model = stubbedModel()
@@ -608,6 +629,7 @@ final class CreateSessionModelTests: XCTestCase {
         model.mode = .copilot
         model.copilotAllowAll = true
         model.copilotSandbox = true
+        model.copilotFusionTier = "high"
         model.copilotTerminalUI = true
         StubURLProtocol.enqueue(
             status: 200,
@@ -623,18 +645,20 @@ final class CreateSessionModelTests: XCTestCase {
         let options = try XCTUnwrap(body["copilot_options"] as? [String: Any])
         XCTAssertEqual(options["allow_all"] as? Bool, true)
         XCTAssertEqual(options["sandbox"] as? Bool, false, "not sent to an agent that does not advertise it")
+        XCTAssertFalse(options["fusion_tier"] is String, "not sent to an agent that does not advertise it")
         XCTAssertEqual(options["worktree"] as? Bool, false)
         XCTAssertNil(body["claude_options"])
         XCTAssertNil(body["antigravity_options"])
         XCTAssertEqual(
             prefs.getLastUsedCopilotOptions(),
-            CopilotLaunchPrefs(allowAll: true, sandbox: true, terminalUI: true)
+            CopilotLaunchPrefs(allowAll: true, sandbox: true, fusionTier: "high", terminalUI: true)
         )
         XCTAssertNil(prefs.getLastUsedAntigravityOptions(), "a Copilot launch writes no other agent's choices")
 
         let next = stubbedModel(prefs: prefs)
         XCTAssertTrue(next.copilotAllowAll, "the next wizard starts from the remembered choices")
         XCTAssertTrue(next.copilotSandbox)
+        XCTAssertEqual(next.copilotFusionTier, "high")
         XCTAssertTrue(next.copilotTerminalUI)
         XCTAssertFalse(next.antigravityTerminalUI)
     }
@@ -1314,6 +1338,27 @@ final class CreateSessionModelTests: XCTestCase {
         try zip(StubURLProtocol.requests, StubURLProtocol.bodies)
             .filter { $0.0.url?.path == "/api/sessions" && $0.0.httpMethod == "POST" }
             .map { try XCTUnwrap(JSONSerialization.jsonObject(with: $0.1) as? [String: Any]) }
+    }
+
+    func testARefusedContinueShowsTheAgentsReasonAndNotTheRawBody() async {
+        StubURLProtocol.reset()
+        let model = stubbedModel()
+        model.selection = .stored("a")
+        model.mode = .copilot
+        let reason = "Copilot Fusion needs GitHub Copilot CLI 1.0.124 or later. This PC has 1.0.123."
+        StubURLProtocol.enqueue(status: 400, body: #"{"detail":""# + reason + #""}"#)
+
+        await model.continueSession(externalSession)
+
+        XCTAssertEqual(model.error, "Failed to continue the session: \(reason)")
+        XCTAssertFalse(model.submitting)
+
+        // A body without a detail still leaves the user something to report.
+        StubURLProtocol.enqueue(status: 500, body: "Internal Server Error")
+
+        await model.continueSession(externalSession)
+
+        XCTAssertEqual(model.error?.contains("500"), true, model.error ?? "no error shown")
     }
 
     func testSigningInRetriesTheSameCodexContinue() async throws {

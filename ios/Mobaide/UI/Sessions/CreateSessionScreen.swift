@@ -1196,6 +1196,9 @@ private struct CreateSessionContent: View {
             if model.copilotSandboxSupported {
                 CopilotSandboxRows(sandbox: $model.copilotSandbox)
             }
+            if model.copilotFusionSupported {
+                CopilotFusionRows(tier: $model.copilotFusionTier)
+            }
         }
         continueSessionSection(agentName: "GitHub Copilot")
     }

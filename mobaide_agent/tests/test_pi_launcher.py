@@ -92,9 +92,8 @@ async def test_code_mode_on_an_older_pi_fails_before_the_worktree(tmp_path: Path
     assert "1.0.9" in message
     assert "pi update" in message
     assert mgr.calls == []
-    # The launch env: an npm Pi finds its ``node`` only on that PATH. An old
-    # version is read again before the refusal.
-    assert len(asked) == 2
+    # The launch env: an npm Pi finds its ``node`` only on that PATH.
+    assert asked
     for cli_bin, env in asked:
         assert cli_bin == binary
         assert env is not None

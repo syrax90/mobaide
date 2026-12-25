@@ -200,6 +200,11 @@
             "codex": {
               "available": true,
               "auto_review": true
+            },
+            "copilot": {
+              "available": true,
+              "sandbox": true,
+              "fusion_tier": true
             }
           }
         },

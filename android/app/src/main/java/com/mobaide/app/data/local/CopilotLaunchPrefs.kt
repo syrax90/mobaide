@@ -12,5 +12,7 @@ import kotlinx.serialization.Serializable
 data class CopilotLaunchPrefs(
     val allowAll: Boolean = false,
     val sandbox: Boolean = false,
+    // null = Off.
+    val fusionTier: String? = null,
     val terminalUi: Boolean = false,
 )

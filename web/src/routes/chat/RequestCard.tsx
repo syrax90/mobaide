@@ -473,12 +473,13 @@ function SignInCard({
             {url === null ? 'Starting the sign-in…' : 'Waiting for you to finish on the sign-in page…'}
           </p>
         )}
-        {shownError !== null && shownError !== '' && (
-          <p className="field-error chat-signin-error" role="alert">
-            {shownError}
-          </p>
-        )}
       </div>
+      {shownError !== null && shownError !== '' && (
+        // Below the scroller, so a long method list never hides it.
+        <p className="field-error chat-signin-error" role="alert">
+          {shownError}
+        </p>
+      )}
       <div className="chat-request-actions">
         {!waiting && request.methods.length === 1 && request.methods[0] !== undefined && methodButton(request.methods[0], 0)}
         {waiting && request.input !== null && (

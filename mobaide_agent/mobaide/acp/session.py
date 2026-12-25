@@ -1613,6 +1613,9 @@ class ChatSession:
             hint = hints.get(str(exc.data.get("reason"))) or hints.get(str(exc.data.get("message")))
             if hint:
                 return hint
+        for text, hint in self._plan.error_text_hints.items():
+            if text in exc.message:
+                return hint
         detail = exc.message
         if isinstance(exc.data, dict):
             extra = exc.data.get("details") or exc.data.get("message")

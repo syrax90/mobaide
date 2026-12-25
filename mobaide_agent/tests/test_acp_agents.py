@@ -69,7 +69,11 @@ from mobaide.core.claude_launcher import (
 from mobaide.core import cli_launcher, codex_auth
 from mobaide.core.cli_launcher import AdHocLaunch, LaunchSpec
 from mobaide.core.codex_launcher import CodexBinaryNotFoundError, CodexOptions
-from mobaide.core.copilot_launcher import CopilotBinaryNotFoundError, CopilotOptions
+from mobaide.core.copilot_launcher import (
+    CopilotBinaryNotFoundError,
+    CopilotLauncher,
+    CopilotOptions,
+)
 from mobaide.core.cursor_launcher import CursorBinaryNotFoundError, CursorOptions
 from mobaide.core.junie_launcher import JunieBinaryNotFoundError, JunieOptions
 from mobaide.core.models import SessionConfig
@@ -1628,6 +1632,43 @@ class TestCopilotPrepare:
         # The stored-session list runs without the flag.
         assert (await spec.catalog_plan()).argv == ["/opt/copilot/bin/copilot", "--acp"]
 
+    async def test_a_fusion_tier_adds_its_flags_only_to_the_chat_it_was_picked_for(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "copilot-home"))
+        monkeypatch.setattr(cli_launcher, "cli_version", lambda _bin, _env=None: (1, 0, 124))
+        spec = CopilotChatSpec(CopilotLauncher())
+        target = AdHocLaunch(cwd=str(tmp_path))
+
+        fusion = await spec.prepare(target, CopilotOptions(sandbox=True, fusion_tier="high"))
+        plain = await spec.prepare(target, CopilotOptions())
+
+        assert fusion.argv == [
+            "copilot", "--acp", "--sandbox", "--model", "fusion", "--fusion-tier", "high",
+        ]
+        assert plain.argv == ["copilot", "--acp"]
+        assert (await spec.catalog_plan()).argv == ["copilot", "--acp"]
+
+    async def test_a_fusion_tier_on_an_old_copilot_fails_before_the_worktree(
+        self, tmp_path, monkeypatch
+    ):
+        """The refused chat never starts, so nothing would clean up a worktree
+        made for it."""
+
+        class NoWorktrees:
+            async def create_worktree(self, *_args, **_kwargs):
+                raise AssertionError("made a worktree for a chat that never starts")
+
+        monkeypatch.setattr(cli_launcher, "cli_version", lambda _bin, _env=None: (1, 0, 123))
+        (tmp_path / ".git").mkdir()
+        spec = CopilotChatSpec(CopilotLauncher(worktree_mgr=NoWorktrees()))
+
+        with pytest.raises(ValueError, match="1.0.124 or later. This PC has 1.0.123"):
+            await spec.prepare(
+                WorkspaceConfig(name="app", path=str(tmp_path)),
+                CopilotOptions(worktree=True, fusion_tier="standard"),
+            )
+
     async def test_only_a_chat_a_user_starts_auto_approves_read_only_commands(self, tmp_path):
         """An Auto Scan chat runs unattended on untrusted issue text, so
         Copilot must keep asking there before ``cat`` or ``env``."""
@@ -1658,13 +1699,18 @@ class TestCopilotPrepare:
             ),
         ],
     )
-    async def test_sandbox_never_reaches_a_fixed_command(self, tmp_path, make_spec):
+    async def test_launch_flags_never_reach_a_fixed_command(
+        self, tmp_path, monkeypatch, make_spec
+    ):
+        # The version of the installed Copilot says nothing about this command.
+        monkeypatch.setattr(cli_launcher, "cli_version", lambda _bin, _env=None: (1, 0, 0))
         spec = make_spec()
         fixed = spec.command()
 
-        plan = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), CopilotOptions(sandbox=True))
+        plan = await spec.prepare(
+            AdHocLaunch(cwd=str(tmp_path)), CopilotOptions(sandbox=True, fusion_tier="high")
+        )
 
-        assert "--sandbox" not in plan.argv
         assert plan.argv == fixed
 
     async def test_catalog_plan_finds_the_node_next_to_an_npm_copilot(self, bin_dir):
@@ -2480,25 +2526,28 @@ class TestSignInMethods:
         assert method.argv == [*fake_login_argv("cursor"), "--device"]
         assert method.env["NO_OPEN_BROWSER"] == "1"
 
-    def test_pi_signs_in_to_chatgpt_with_a_code_and_to_claude_with_a_pasted_one(self):
-        """The two account logins that need only a browser on any device."""
-        chatgpt, claude, *_keys = pi_sign_in_methods(
-            "/opt/pi/bin/pi", {"PI_CODING_AGENT_DIR": "/p"}
-        )
+    def test_pi_signs_in_to_claude_with_a_pasted_code_and_to_the_others_with_a_one_time_code(self):
+        """The account logins that need only a browser on any device."""
+        accounts = {
+            m.id: m
+            for m in pi_sign_in_methods("/opt/pi/bin/pi", {"PI_CODING_AGENT_DIR": "/p"})
+            if m.submit_secret is None
+        }
 
-        assert chatgpt.id == "openai-codex"
-        assert chatgpt.argv == ["/opt/pi/bin/pi", "auth", "login", "openai-codex", "--no-browser"]
-        assert chatgpt.user_code_pattern == CODEX_USER_CODE_PATTERN
-        assert chatgpt.reads_code is False
-        assert claude.id == "anthropic"
-        assert claude.argv == ["/opt/pi/bin/pi", "auth", "login", "anthropic", "--no-browser"]
+        assert list(accounts) == ["openai-codex", "anthropic", "github-copilot", "radius"]
+        claude = accounts["anthropic"]
         assert claude.user_code_pattern is None
         assert claude.reads_code is True
-        for method in (chatgpt, claude):
+        for provider in ("openai-codex", "github-copilot", "radius"):
+            assert accounts[provider].user_code_pattern == CODEX_USER_CODE_PATTERN
+            assert accounts[provider].reads_code is False
+        # Only Copilot asks something the PC agent answers for the user.
+        assert [m.id for m in accounts.values() if m.skip_question] == ["github-copilot"]
+        for provider, method in accounts.items():
+            assert method.argv == ["/opt/pi/bin/pi", "auth", "login", provider, "--no-browser"]
             # The login writes to the Pi the session starts.
             assert method.env == {"PI_CODING_AGENT_DIR": "/p"}
             assert method.cwd == os.path.expanduser("~")
-            assert method.submit_secret is None
 
     async def test_pi_saves_an_api_key_typed_at_its_prompt_never_in_argv_or_env(
         self, monkeypatch
@@ -2533,10 +2582,15 @@ class TestSignInMethods:
             assert "sk-test" not in kw["env"].values()
 
     async def test_the_fake_pi_login_is_the_fake_agent(self, tmp_path, monkeypatch):
-        chatgpt, claude, *keys = pi_sign_in_methods(None, {}, fake=True)
+        methods = pi_sign_in_methods(None, {}, fake=True)
+        keys = [m for m in methods if m.submit_secret is not None]
 
-        assert chatgpt.argv == [*fake_login_argv("pi"), "--device"]
-        assert claude.argv == fake_login_argv("pi")
+        assert {m.id: m.argv for m in methods if m.argv is not None} == {
+            "openai-codex": [*fake_login_argv("pi"), "--device"],
+            "anthropic": fake_login_argv("pi"),
+            "github-copilot": [*fake_login_argv("pi"), "--device", "--host-question"],
+            "radius": [*fake_login_argv("pi"), "--device"],
+        }
         marker = tmp_path / "signed-out"
         marker.write_text("", encoding="utf-8")
         monkeypatch.setenv(agents.FAKE_SIGNED_OUT_ENV, str(marker))
@@ -2625,6 +2679,8 @@ class TestPiPrepare:
         assert [(m.id, m.argv) for m in plan.sign_in] == [
             ("openai-codex", ["/opt/pi/bin/pi", "auth", "login", "openai-codex", "--no-browser"]),
             ("anthropic", ["/opt/pi/bin/pi", "auth", "login", "anthropic", "--no-browser"]),
+            ("github-copilot", ["/opt/pi/bin/pi", "auth", "login", "github-copilot", "--no-browser"]),
+            ("radius", ["/opt/pi/bin/pi", "auth", "login", "radius", "--no-browser"]),
             ("openrouter-key", None),
             ("google-key", None),
             ("openai-key", None),
@@ -2670,6 +2726,8 @@ class TestPiPrepare:
         assert [m.argv for m in plan.sign_in] == [
             [*fake_login_argv("pi"), "--device"],
             fake_login_argv("pi"),
+            [*fake_login_argv("pi"), "--device", "--host-question"],
+            [*fake_login_argv("pi"), "--device"],
             None,
             None,
             None,

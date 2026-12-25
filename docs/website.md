@@ -570,7 +570,7 @@ template fills the blocks.
 | *Three ways to work with …*: chat, voice input, terminal | Per-agent paragraph in each card |
 | *Made for …*: three cards, then the *at a glance* list. Its *Before you start* row sets the name of each control in bold, as the app shows it, with the CLI flag or value after it | Per agent |
 | *Set it up*: install commands, QR, start the agent | Shared, plus a per-agent note on what the computer needs |
-| *Also in every session*, FAQ, other agents, closing CTA | Shared, plus two or three per-agent FAQ answers |
+| *Also in every session*, FAQ, other agents, closing CTA | Shared, plus three or four per-agent FAQ answers |
 
 **The demo switch.** One clip at a time, behind Web app / Android / iPhone
 tabs; the page always opens on **Web app** (owner decision), whatever the
