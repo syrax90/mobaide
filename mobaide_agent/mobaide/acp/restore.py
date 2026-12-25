@@ -86,7 +86,7 @@ _OPTIONS: dict[str, tuple[type, tuple[str, ...]]] = {
         ("model", "skip_permissions", "sandbox", "add_dirs", "auto_scan"),
     ),
     "opencode": (OpenCodeOptions, ("auto_approve", "code_mode")),
-    "copilot": (CopilotOptions, ("allow_all", "sandbox", "auto_scan")),
+    "copilot": (CopilotOptions, ("allow_all", "sandbox", "fusion_tier", "auto_scan")),
     "cursor": (CursorOptions, ("force",)),
     "junie": (JunieOptions, ("plan_mode", "brave")),
     "pi": (PiOptions, ("code_mode",)),
