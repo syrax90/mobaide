@@ -1698,10 +1698,17 @@ class TestPrompt:
 
         assert response["error"] == {"code": -32000, "message": "Authentication required"}
 
-    async def test_a_login_pi_could_not_renew_needs_authentication(self, bridge, work):
+    @pytest.mark.parametrize(
+        "refusal",
+        [
+            'Authentication failed for "openai-codex". Sign in again with /login.',
+            "Provider is not configured: github-copilot",
+        ],
+        ids=["not renewed", "removed on the PC"],
+    )
+    async def test_a_login_pi_can_no_longer_use_needs_authentication(self, bridge, work, refusal):
         """Pi refuses the message itself. With this code the chat offers the
         sign-in and sends the message again after it."""
-        refusal = 'Authentication failed for "openai-codex". Sign in again with /login.'
         client = await bridge(turns={"hello": {"refuse": refusal}})
         session_id = await client.new_session(work)
 
@@ -1731,8 +1738,9 @@ class TestPrompt:
             'OpenAI API error (401): {"error":{"code":"invalid_api_key"}}',
             '401 {"type":"error","error":{"type":"authentication_error"}}',
             "[400] API key not valid. Please pass a valid API key.",
+            "401 Unauthorized: Invalid token (unauthorized)",
         ],
-        ids=["openrouter", "openai", "anthropic", "gemini"],
+        ids=["openrouter", "openai", "anthropic", "gemini", "radius"],
     )
     async def test_a_saved_api_key_the_provider_refuses_needs_authentication(
         self, bridge, work, error

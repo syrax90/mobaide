@@ -210,6 +210,10 @@ PI_KEY_PROVIDERS = (
 # fake login removes it.
 FAKE_SIGNED_OUT_ENV = "MOBAIDE_FAKE_ACP_SIGNED_OUT"
 CODEX_USER_CODE_PATTERN = r"\b[A-Z0-9]{4}-[A-Z0-9]{4,6}\b"
+# ``pi auth login github-copilot`` first asks for a GitHub Enterprise domain:
+# "GitHub Enterprise URL/domain (blank for github.com) (company.ghe.com): ".
+# Matched by what an empty answer means, so it is never sent to another question.
+PI_COPILOT_HOST_QUESTION = r"(?i)\bblank for github\.com\b[^\n]*:\s*$"
 # GitHub's device code, as ``copilot login --device-code`` prints it.
 COPILOT_USER_CODE_PATTERN = r"\b[A-Z0-9]{4}-[A-Z0-9]{4}\b"
 # The config option of ``copilot --acp`` that turns its approval requests off.
@@ -471,6 +475,10 @@ COPILOT_SIGN_IN_TEXT = (
     "Open the sign-in page, sign in to GitHub and enter the code below. "
     "The chat continues when you are done."
 )
+RADIUS_SIGN_IN_TEXT = (
+    "Open the sign-in page, sign in to Radius and enter the code below. "
+    "The chat continues when you are done."
+)
 CURSOR_SIGN_IN_TEXT = (
     "Open the sign-in page and sign in to Cursor. You can do that on this "
     "device. The chat continues when you are done."
@@ -713,12 +721,10 @@ def cursor_sign_in_methods(
 def pi_sign_in_methods(
     pi_bin: str | None, env: Mapping[str, str], *, fake: bool = False
 ) -> list[SignInMethod]:
-    """``pi auth login <provider> --no-browser`` for the two account logins
-    that need nothing but a browser on any device: ChatGPT prints a device
-    page and a one-time code, Claude prints a sign-in page and reads the code
-    that page shows. ``pi auth login <provider> --api-key`` saves the API key
-    of a few common providers: Pi reads it at its own prompt, in a PTY. Every
-    other provider is set up in Pi itself."""
+    """The account logins of ``pi auth login`` that need only a browser on any
+    device, and the API keys of a few common providers. Copilot is github.com
+    only: its question for a GitHub Enterprise domain gets an empty answer.
+    Every other provider is set up in Pi itself."""
     if pi_bin is None and not fake:
         return []
     home = os.path.expanduser("~")
@@ -766,6 +772,27 @@ def pi_sign_in_methods(
             env=dict(env),
             cwd=home,
             reads_code=True,
+        ),
+        SignInMethod(
+            "github-copilot",
+            "GitHub Copilot",
+            "The Copilot plan of your github.com account",
+            COPILOT_SIGN_IN_TEXT,
+            argv=login("github-copilot", "--device", "--host-question"),
+            env=dict(env),
+            cwd=home,
+            user_code_pattern=CODEX_USER_CODE_PATTERN,
+            skip_question=PI_COPILOT_HOST_QUESTION,
+        ),
+        SignInMethod(
+            "radius",
+            "Radius",
+            "Pi's model gateway. Also adds the Radius MCP server to Pi on the PC",
+            RADIUS_SIGN_IN_TEXT,
+            argv=login("radius", "--device"),
+            env=dict(env),
+            cwd=home,
+            user_code_pattern=CODEX_USER_CODE_PATTERN,
         ),
         *keys,
     ]

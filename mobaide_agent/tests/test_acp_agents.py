@@ -2369,25 +2369,28 @@ class TestSignInMethods:
         assert method.argv == [*fake_login_argv("cursor"), "--device"]
         assert method.env["NO_OPEN_BROWSER"] == "1"
 
-    def test_pi_signs_in_to_chatgpt_with_a_code_and_to_claude_with_a_pasted_one(self):
-        """The two account logins that need only a browser on any device."""
-        chatgpt, claude, *_keys = pi_sign_in_methods(
-            "/opt/pi/bin/pi", {"PI_CODING_AGENT_DIR": "/p"}
-        )
+    def test_pi_signs_in_to_claude_with_a_pasted_code_and_to_the_others_with_a_one_time_code(self):
+        """The account logins that need only a browser on any device."""
+        accounts = {
+            m.id: m
+            for m in pi_sign_in_methods("/opt/pi/bin/pi", {"PI_CODING_AGENT_DIR": "/p"})
+            if m.submit_secret is None
+        }
 
-        assert chatgpt.id == "openai-codex"
-        assert chatgpt.argv == ["/opt/pi/bin/pi", "auth", "login", "openai-codex", "--no-browser"]
-        assert chatgpt.user_code_pattern == CODEX_USER_CODE_PATTERN
-        assert chatgpt.reads_code is False
-        assert claude.id == "anthropic"
-        assert claude.argv == ["/opt/pi/bin/pi", "auth", "login", "anthropic", "--no-browser"]
+        assert list(accounts) == ["openai-codex", "anthropic", "github-copilot", "radius"]
+        claude = accounts["anthropic"]
         assert claude.user_code_pattern is None
         assert claude.reads_code is True
-        for method in (chatgpt, claude):
+        for provider in ("openai-codex", "github-copilot", "radius"):
+            assert accounts[provider].user_code_pattern == CODEX_USER_CODE_PATTERN
+            assert accounts[provider].reads_code is False
+        # Only Copilot asks something the PC agent answers for the user.
+        assert [m.id for m in accounts.values() if m.skip_question] == ["github-copilot"]
+        for provider, method in accounts.items():
+            assert method.argv == ["/opt/pi/bin/pi", "auth", "login", provider, "--no-browser"]
             # The login writes to the Pi the session starts.
             assert method.env == {"PI_CODING_AGENT_DIR": "/p"}
             assert method.cwd == os.path.expanduser("~")
-            assert method.submit_secret is None
 
     async def test_pi_saves_an_api_key_typed_at_its_prompt_never_in_argv_or_env(
         self, monkeypatch
@@ -2422,10 +2425,15 @@ class TestSignInMethods:
             assert "sk-test" not in kw["env"].values()
 
     async def test_the_fake_pi_login_is_the_fake_agent(self, tmp_path, monkeypatch):
-        chatgpt, claude, *keys = pi_sign_in_methods(None, {}, fake=True)
+        methods = pi_sign_in_methods(None, {}, fake=True)
+        keys = [m for m in methods if m.submit_secret is not None]
 
-        assert chatgpt.argv == [*fake_login_argv("pi"), "--device"]
-        assert claude.argv == fake_login_argv("pi")
+        assert {m.id: m.argv for m in methods if m.argv is not None} == {
+            "openai-codex": [*fake_login_argv("pi"), "--device"],
+            "anthropic": fake_login_argv("pi"),
+            "github-copilot": [*fake_login_argv("pi"), "--device", "--host-question"],
+            "radius": [*fake_login_argv("pi"), "--device"],
+        }
         marker = tmp_path / "signed-out"
         marker.write_text("", encoding="utf-8")
         monkeypatch.setenv(agents.FAKE_SIGNED_OUT_ENV, str(marker))
@@ -2514,6 +2522,8 @@ class TestPiPrepare:
         assert [(m.id, m.argv) for m in plan.sign_in] == [
             ("openai-codex", ["/opt/pi/bin/pi", "auth", "login", "openai-codex", "--no-browser"]),
             ("anthropic", ["/opt/pi/bin/pi", "auth", "login", "anthropic", "--no-browser"]),
+            ("github-copilot", ["/opt/pi/bin/pi", "auth", "login", "github-copilot", "--no-browser"]),
+            ("radius", ["/opt/pi/bin/pi", "auth", "login", "radius", "--no-browser"]),
             ("openrouter-key", None),
             ("google-key", None),
             ("openai-key", None),
@@ -2559,6 +2569,8 @@ class TestPiPrepare:
         assert [m.argv for m in plan.sign_in] == [
             [*fake_login_argv("pi"), "--device"],
             fake_login_argv("pi"),
+            [*fake_login_argv("pi"), "--device", "--host-question"],
+            [*fake_login_argv("pi"), "--device"],
             None,
             None,
             None,
