@@ -693,8 +693,7 @@ downloads) go through `mobaide._http`. It sends
 `User-Agent: mobaide-agent/<version>` (so Cloudflare does not classify it as
 generic `Python-urllib` bot traffic, error 1010) and pins TLS trust to the
 bundled `certifi` store, so HTTPS fetches verify regardless of the host's
-OpenSSL CA store (an operator-set `SSL_CERT_FILE` still takes precedence on the
-launcher's `wss://` path).
+OpenSSL CA store.
 
 ### Install layout
 

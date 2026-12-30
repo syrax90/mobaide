@@ -30,12 +30,14 @@ import contextlib
 import json
 import logging
 import re
+import ssl
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from collections.abc import Sequence
 from typing import AsyncIterator
 from urllib.parse import SplitResult, urlsplit
 
+import certifi
 import websockets
 
 from mobaide.manifest_signing import ManifestSignatureError, verify_signature_any
@@ -183,8 +185,17 @@ class PairingWsClient:
         """Open the WS, complete the ``"ready"`` handshake, yield a connection."""
         logger.info("pairing_ws.connecting ws_url=%s", ws_url)
         try:
+            # The same trust store as the REST calls before this step and the
+            # relay tunnel after it: the store of the interpreter can be empty.
+            # ``websockets`` refuses a context for a ``ws://`` URL.
+            ssl_context = (
+                ssl.create_default_context(cafile=certifi.where())
+                if urlsplit(ws_url).scheme == "wss"
+                else None
+            )
             async with websockets.connect(
                 ws_url,
+                ssl=ssl_context,
                 open_timeout=15,
                 close_timeout=5,
                 # Explicit keepalive: a Cloudflare-style idle drop
