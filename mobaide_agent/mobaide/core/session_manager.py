@@ -279,6 +279,8 @@ class SessionManager:
 
     async def _create_chat_session(self, config: SessionConfig) -> TerminalSession | ChatSession:
         """Create a chat (ACP) session; reuses the open one for a resume."""
+        from mobaide.acp.install import PROBE_POOL
+
         kind = config.kind.value if isinstance(config.kind, SessionKind) else config.kind
         spec = self._chat_agents.get(kind)
         if spec is None:
@@ -304,6 +306,7 @@ class SessionManager:
                 raise ValueError("cwd is required for a session without a workspace")
             target = AdHocLaunch(cwd=config.cwd)
         await refresh_login_path()
+        await asyncio.get_running_loop().run_in_executor(PROBE_POOL, spec.check_ready)
         plan = await spec.prepare(target, options)
         plan.rich_answers = config.rich_answers and spec.rich_answers
         if config.chat_initial_config is not None:

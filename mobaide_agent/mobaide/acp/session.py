@@ -51,7 +51,7 @@ from . import normalize as nz
 from . import restore as rs
 from . import subagents as sa
 from . import wake as wk
-from .agents import ChatLaunchPlan, ConfigIntent
+from .agents import ChatAgentUnavailableError, ChatLaunchPlan, ConfigIntent
 from .authenticate import (
     advertised_methods,
     authenticate,
@@ -865,6 +865,19 @@ class ChatSession:
             await asyncio.get_running_loop().run_in_executor(
                 PROBE_POOL, rs.end_leftover_adapter, *leftover
             )
+        check = self._plan.check_start
+        if check is not None:
+            try:
+                await asyncio.get_running_loop().run_in_executor(PROBE_POOL, check)
+            except ChatAgentUnavailableError as exc:
+                if self._restored is not None:
+                    # No process ran: this start is none of those that
+                    # RESTARTS_MAX counts.
+                    self._restarts = max(0, self._restarts - 1)
+                    self._save_soon()
+                    self._set_attention("turn_failed")
+                self._fail_start(str(exc))
+                return False
         ensure = self._plan.ensure_argv
         if ensure is not None:
             self._timeline.patch_state(status="starting", error=None, urgent=True)
@@ -1351,8 +1364,10 @@ class ChatSession:
                 )
             )
         if settings:
-            # claude-agent-acp hands these settings to the CLI as its
-            # ``--settings`` tier, for a new and for a loaded session.
+            # claude-agent-acp gives these settings to the session's CLI over
+            # stdin, for a new and for a loaded session, but to its short
+            # ``claude auth status`` checks as a process argument, which every
+            # local user can read: no secret may be in them.
             sdk_options["settings"] = settings
         self._card_server = None
         if plan.rich_answers and self._cards_allowed():
@@ -1943,12 +1958,15 @@ class ChatSession:
         mentions: Sequence[_Mention] = (),
         mode: str | None = None,
         auto: bool = False,
+        joins_turn: bool = False,
     ) -> None:
+        """``joins_turn``: the agent takes the message into a turn that it
+        started by itself."""
         self._note_prompt_source(auto)
         self._interrupted = None
         self._queue_held = False
         self._turn_text = text
-        self._close_streaming_items()
+        self._close_streaming_items(keep_named=joins_turn)
         self._withdraw_latest_fork_point()
         self._show_user_message(text, images, mentions)
         blocks = self._prompt_blocks(text, images, mentions)
@@ -2515,7 +2533,12 @@ class ChatSession:
             self._queue.remove(queued)
             self._publish_queue()
             self._start_prompt(
-                queued.text, queued.images, mentions=queued.mentions, mode=queued.mode, auto=queued.auto
+                queued.text,
+                queued.images,
+                mentions=queued.mentions,
+                mode=queued.mode,
+                auto=queued.auto,
+                joins_turn=True,
             )
             return {"steered": True}
         if self._steer_by_prompt and self._own_turn_running():
@@ -2552,7 +2575,7 @@ class ChatSession:
                 self._queue.remove(queued)
                 self._publish_queue()
             self._timeline.patch_state(prompt_suggestions=[])
-            self._close_streaming_items()
+            self._close_streaming_items(keep_named=True)
             self._show_user_message(queued.text, queued.images, queued.mentions)
             return {"steered": True}
         # The turn ended meanwhile: the message stays first in the queue.
@@ -4256,12 +4279,15 @@ class ChatSession:
             handle.cancel()
         self._output_touches.clear()
 
-    def _close_streaming_items(self) -> None:
-        self._current_agent_item = None
-        self._current_thought_item = None
+    def _close_streaming_items(self, *, keep_named: bool = False) -> None:
+        """``keep_named``: an item with a ``messageId`` stays open. An agent
+        that takes a message during a turn can finish the reply it streams
+        first, and the rest of that reply belongs above the new message."""
         self._current_user_item = None
-        self._last_agent_message_id = None
-        self._last_thought_message_id = None
+        if not keep_named or self._last_agent_message_id is None:
+            self._current_agent_item = self._last_agent_message_id = None
+        if not keep_named or self._last_thought_message_id is None:
+            self._current_thought_item = self._last_thought_message_id = None
 
     def _mark_running_tools(self, status: str, *, subagents: bool = True) -> None:
         """``subagents=False`` spares the subagents' tool calls: a subagent
