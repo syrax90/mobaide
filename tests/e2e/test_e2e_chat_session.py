@@ -15,11 +15,13 @@ import itertools
 import json
 import sys
 import time
+from pathlib import Path
 from urllib.parse import quote
 
 import pytest
 import websockets
 
+from mobaide.acp.cards.checker import check_show_card
 from mobaide.acp.wire import FRAME_CHAT, FRAME_CHAT_COMMAND, LEGACY_CLIENT_NOTICE
 from mobaide.agent.ws.session_io import FRAME_OUTPUT, FRAME_REPLAY_END
 
@@ -186,14 +188,14 @@ def test_chat_session_over_the_relay(e2e_stack, spawn_agent, tmp_path):
     version = client.proxy_request(agent_id, token, "GET", "api/version")
     assert version.status_code == 200
     assert version.json()["capabilities"]["chat"] == {
-        "claude": {"resume": True, "live": False, "code_mode": True},
-        "codex": {"resume": True, "live": False, "code_mode": False},
-        "antigravity": {"resume": True, "live": False, "code_mode": False},
-        "opencode": {"resume": True, "live": False, "code_mode": True},
-        "copilot": {"resume": True, "live": False, "code_mode": False},
-        "cursor": {"resume": True, "live": False, "code_mode": False},
-        "junie": {"resume": True, "live": False, "code_mode": False},
-        "pi": {"resume": True, "live": False, "code_mode": True},
+        "claude": {"resume": True, "live": False, "code_mode": True, "rich_answers": True},
+        "codex": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
+        "antigravity": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+        "opencode": {"resume": True, "live": False, "code_mode": True, "rich_answers": False},
+        "copilot": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+        "cursor": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+        "junie": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+        "pi": {"resume": True, "live": False, "code_mode": True, "rich_answers": False},
     }
 
     stored_path = f"api/chat/claude/sessions?cwd={quote(cwd)}"
@@ -255,6 +257,82 @@ def test_chat_session_over_the_relay(e2e_stack, spawn_agent, tmp_path):
     page = client.proxy_request(agent_id, token, "GET", stored_path).json()
     assert page["can_delete"] is True
     assert [r["session_id"] for r in page["sessions"]] == ["external-1111"]
+
+
+def _fixture_tool(case: str) -> dict:
+    """The tool item of a ``chat_frames.json`` server case, without its id. Its
+    card is as the check sends it: an older card lacks the defaults of later
+    options."""
+    path = Path(__file__).resolve().parents[1] / "protocol_fixtures" / "frames" / "chat_frames.json"
+    [frame] = [e["frame"] for e in json.loads(path.read_text(encoding="utf-8"))["server"] if e["name"] == case]
+    items = frame["items"] if frame["t"] == "snapshot" else [ev["item"] for ev in frame["events"] if ev["type"] == "item"]
+    [item] = [item for item in items if item["type"] == "tool"]
+    if "card" in item:
+        card = item["card"]
+        body = {"components": card["components"], "dataModel": card["dataModel"]}
+        checked = check_show_card({"title": card["title"], "text": "The card as text.", "card": body}).card
+        assert checked is not None
+        item["card"] = {**card, **checked}
+    return {key: value for key, value in item.items() if key != "id"}
+
+
+async def _ask_for_cards(url: str) -> ChatSocket:
+    async with websockets.connect(url, open_timeout=15, max_size=8 * 1024 * 1024) as ws:
+        chat = ChatSocket(ws)
+        await chat.attach()
+        await chat.send("sync")
+        await chat.until(lambda: chat.snapshots > 0 and chat.status == "ready")
+
+        sent = await chat.command("prompt", text="card permission")
+        assert sent["ok"] is True
+        await chat.until(
+            lambda: chat.status == "ready" and "Pick a planet in the card." in chat.texts("agent")
+        )
+        return chat
+
+
+def test_card_answers_over_the_relay(e2e_stack, spawn_agent, tmp_path):
+    """The fake agent's ``card`` scenario in a chat created with
+    ``rich_answers`` through the proxy: the checked cards reach the client
+    on the relay session socket, and the agent's ask to run the card tool is
+    answered without a request card."""
+    client = e2e_stack.client
+    agent = spawn_agent("e2e-card-agent", extra_env=_CHAT_AGENT_ENV)
+    agent_id = agent.agent_id
+    _wait_until(
+        lambda: any(a["agent_id"] == agent_id and a["online"] for a in client.list_agents())
+    )
+    token = client.mint_mobile_token(agent_id)
+    version = client.proxy_request(agent_id, token, "GET", "api/version")
+    assert version.json()["capabilities"]["chat"]["claude"]["rich_answers"] is True
+
+    created = client.proxy_request(
+        agent_id,
+        token,
+        "POST",
+        "api/sessions",
+        {
+            "cli": "claude",
+            "ui": "chat",
+            "cwd": str(tmp_path),
+            "claude_options": {"skip_permissions": False},
+            "rich_answers": True,
+        },
+    )
+    assert created.status_code == 201, created.text
+
+    url = f"{client.ws_base}/relay/ws/session/{agent_id}/{created.json()['session_id']}?token={token}"
+    chat = asyncio.run(_ask_for_cards(url))
+
+    assert chat.state["rich_answers"] is True
+    assert chat.state["requests"] == []
+    tools = {item["title"]: item for item in chat.items.values() if item["type"] == "tool"}
+    assert {title: {k: v for k, v in item.items() if k != "id"} for title, item in tools.items()} == {
+        "Release check": _fixture_tool("events_card"),
+        "Rollout plan": _fixture_tool("events_card_more_blocks"),
+        "Office map": _fixture_tool("events_card_failed"),
+        "Pick a planet": _fixture_tool("snapshot_card_replayed"),
+    }
 
 
 async def _fail_a_turn(client, url: str, session_id: str) -> dict:

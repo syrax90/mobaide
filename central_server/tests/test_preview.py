@@ -823,7 +823,8 @@ async def _real_tunnel(app, agent_id: str, token: str) -> AsgiSocket:
         text = message.get("text")
         if text and json.loads(text).get("type") == "auth_ok":
             assert json.loads(text)["capabilities"] == {
-                "plaintext_streams": True, "preview": True, "preview_strict": True,
+                "plaintext_streams": True, "rich_answers": True,
+                "preview": True, "preview_strict": True,
             }
             return tunnel
 
@@ -861,8 +862,8 @@ class TestSwitchOff:
             headers={"Authorization": f"Bearer {access}"},
         )
 
-        assert auth_ok["capabilities"] == {"plaintext_streams": True}
-        assert version["capabilities"] == {}
+        assert auth_ok["capabilities"] == {"plaintext_streams": True, "rich_answers": True}
+        assert version["capabilities"] == {"rich_answers": True}
         # Closed before accept: uvicorn answers the handshake with 403.
         assert refused["type"] == "websocket.close"
         assert refused["code"] == 1008

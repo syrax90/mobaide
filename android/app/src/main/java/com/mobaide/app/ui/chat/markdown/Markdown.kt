@@ -49,6 +49,31 @@ object Markdown {
 
     fun parseInline(text: String): List<MdInline> = InlineParser(text).parse()
 
+    /** [blocks] with every link as its plain label: an image's alt text, an autolink's address. */
+    fun withoutLinks(blocks: List<MdBlock>): List<MdBlock> = blocks.map { block ->
+        when (block) {
+            is MdBlock.Paragraph -> MdBlock.Paragraph(withoutLinkInlines(block.inlines))
+            is MdBlock.Heading -> block.copy(inlines = withoutLinkInlines(block.inlines))
+            is MdBlock.Quote -> MdBlock.Quote(withoutLinks(block.blocks))
+            is MdBlock.ListBlock -> block.copy(items = block.items.map { it.copy(blocks = withoutLinks(it.blocks)) })
+            is MdBlock.Table -> block.copy(
+                header = block.header.map(::withoutLinkInlines),
+                rows = block.rows.map { row -> row.map(::withoutLinkInlines) },
+            )
+            is MdBlock.Code, MdBlock.Rule -> block
+        }
+    }
+
+    private fun withoutLinkInlines(inlines: List<MdInline>): List<MdInline> = inlines.flatMap { inline ->
+        when (inline) {
+            is MdInline.Link -> withoutLinkInlines(inline.children)
+            is MdInline.Bold -> listOf(MdInline.Bold(withoutLinkInlines(inline.children)))
+            is MdInline.Italic -> listOf(MdInline.Italic(withoutLinkInlines(inline.children)))
+            is MdInline.Strike -> listOf(MdInline.Strike(withoutLinkInlines(inline.children)))
+            else -> listOf(inline)
+        }
+    }
+
     /** Plain text of [inlines], for copy and accessibility. */
     fun plain(inlines: List<MdInline>): String = buildString { appendPlain(inlines) }
 

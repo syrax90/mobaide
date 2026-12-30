@@ -99,9 +99,14 @@ struct ChatTimelineView: View, Equatable {
                             forkable: item.forkPoint && model.offersForkAtAnswer && onFork != nil,
                             forkEnabled: model.canFork,
                             forkingHere: model.forkingItemId == item.id,
+                            cardState: item.card == nil ? nil : model.cardState(item.id),
+                            cardsEnabled: model.canAct,
                             onToggle: { model.toggleExpanded(item.id) },
                             onRestart: { model.restart() },
-                            onFork: { onFork?(item.id) }
+                            onFork: { onFork?(item.id) },
+                            onCardPress: { card, buttonId in
+                                model.sendCardAction(card, itemId: item.id, buttonId: buttonId)
+                            }
                         )
                         .equatable()
                         .chatNestedStep(nested, rule: colors.surface2)
@@ -121,12 +126,12 @@ struct ChatTimelineView: View, Equatable {
             .scrollDismissesKeyboard(.interactively)
             // A tap hides the keyboard, as outside the field in other chat
             // apps, and clears a text selection; the tap that ends a long
-            // press (the selection) is skipped. Both are simultaneous, so row
-            // buttons and text selection keep their taps.
+            // press (the selection) and a tap in a card's field are skipped.
+            // Both gestures are simultaneous, so row buttons and text selection keep their taps.
             .simultaneousGesture(TapGesture().onEnded {
                 if press.heldLong {
                     press.heldLong = false
-                } else {
+                } else if !ChatCardTouch.take() {
                     ChatKeyboard.hide()
                 }
             })
@@ -136,13 +141,18 @@ struct ChatTimelineView: View, Equatable {
                     .onEnded { _ in press.heldLong = true }
             )
             .modifier(UserScrollPhase(
-                onStart: { tracker.setDriving(true) },
+                onStart: {
+                    tracker.setDriving(true)
+                    ChatCardTouch.clear()
+                },
                 onEnd: { flung in userScrollEnded(flung: flung) }
             ))
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
                 if follow.following, !tracker.userDriven { settleAtBottom(proxy) }
             }
             .onChange(of: model.itemsVersion) { _, _ in
+                // Each key press scrolls back to the field: following a growing answer would fight it.
+                if follow.following, ChatCardTouch.isEditing { follow.following = false }
                 if follow.following {
                     if !tracker.userDriven { scrollToBottom(proxy) }
                 } else if !follow.unseen {
@@ -154,6 +164,7 @@ struct ChatTimelineView: View, Equatable {
                 if loaded { landAtBottom(proxy) }
             }
             .onAppear { landAtBottom(proxy) }
+            .modifier(ChatCardPickerPresenter())
             .overlay(alignment: .bottomTrailing) {
                 if !follow.following {
                     jumpButton(proxy)

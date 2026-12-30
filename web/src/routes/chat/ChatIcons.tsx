@@ -24,7 +24,7 @@ function runs(rows: readonly string[]): Run[] {
   return out;
 }
 
-function glyph(rows: readonly string[]) {
+export function glyph(rows: readonly string[]) {
   const shape = runs(rows);
   return function PixelGlyph({ className = 'chat-icon' }: { className?: string }) {
     return (

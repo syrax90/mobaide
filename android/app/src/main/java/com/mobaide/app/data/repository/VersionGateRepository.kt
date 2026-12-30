@@ -3,6 +3,8 @@ package com.mobaide.app.data.repository
 import com.mobaide.app.BuildConfig
 import com.mobaide.app.data.network.CentralApi
 import com.mobaide.app.data.network.dto.VersionInfoResponse
+import com.mobaide.app.data.network.dto.richAnswersAllowed
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +40,18 @@ class VersionGateRepository(
 
     fun reset() {
         _state.value = ServerCompatibility.Unknown
+    }
+
+    /**
+     * The relay's rich-answers kill switch, read fresh so that a switch turned
+     * off reaches the next New session. False when the relay cannot be read.
+     */
+    suspend fun richAnswersAllowed(): Boolean = try {
+        centralApi.getVersion().richAnswersAllowed()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        false
     }
 
     companion object {

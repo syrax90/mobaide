@@ -124,6 +124,8 @@ class ChatRecord:
     worktree_branch: str | None = None
     worktree_workspace: str | None = None
     chat_path_append: str | None = None
+    # The chat gets the card tool (``SessionConfig.rich_answers``).
+    rich_answers: bool = False
     attention_quiet_seconds: float | None = None
     title: str | None = None
     title_prefix: str | None = None
@@ -194,6 +196,7 @@ class ChatRecord:
             _SESSION_ID.match(self.session_id) is not None
             and os.path.isabs(self.cwd)
             and all(text is None or isinstance(text, str) for text in texts)
+            and isinstance(self.rich_answers, bool)
             and (self.acp_session_id is None or nz.is_valid_chat_resume_id(self.acp_session_id))
             and all(isinstance(entry["value"], str | bool) for entry in self.config)
             and all(isinstance(entry["text"], str) for entry in self.queue)

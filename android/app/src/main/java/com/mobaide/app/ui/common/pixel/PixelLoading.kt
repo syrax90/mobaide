@@ -25,6 +25,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.mobaide.app.ui.theme.MobaideTheme
+import com.mobaide.app.ui.theme.pixel
 
 /**
  * The web system's loading cue: a blinking block cursor (hard on/off at
@@ -74,6 +75,7 @@ fun PixelProgressBar(
     progress: Float?,
     modifier: Modifier = Modifier,
     height: Dp = 6.dp,
+    color: Color = MaterialTheme.colorScheme.primary,
 ) {
     if (progress == null) {
         PixelBlinkCursor(modifier = modifier, height = 12.dp)
@@ -85,13 +87,13 @@ fun PixelProgressBar(
             .semantics { progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f) }
             .fillMaxWidth()
             .height(height)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            .background(MaterialTheme.pixel.surface2),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth(clamped)
                 .fillMaxHeight()
-                .background(MaterialTheme.colorScheme.primary),
+                .background(color),
         )
     }
 }

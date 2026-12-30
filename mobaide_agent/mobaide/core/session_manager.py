@@ -144,6 +144,11 @@ class SessionManager:
         # Fed by every terminal's client resizes; sizes the sessions the
         # agent starts with no client attached.
         self._terminal_sizes = terminal_sizes or TerminalSizeMemory(None)
+        # The relay's kill switch for rich answers (``auth_ok.capabilities``).
+        # Off, no chat session that starts or loads gets the card tool, and
+        # ``capabilities.chat`` reports ``rich_answers: false``. An agent that
+        # never hears from a relay keeps it on.
+        self.rich_answers_allowed = True
         # Keeps the open chats for the next start of the agent.
         self._chat_records = chat_records
         # Whether a chat may send a continue after a restart cut its turn.
@@ -303,6 +308,7 @@ class SessionManager:
         await refresh_login_path()
         await asyncio.get_running_loop().run_in_executor(PROBE_POOL, spec.check_ready)
         plan = await spec.prepare(target, options)
+        plan.rich_answers = config.rich_answers and spec.rich_answers
         if config.chat_initial_config is not None:
             # A fork goes on with the settings of the chat it came from.
             plan.initial_config = list(config.chat_initial_config)
@@ -364,6 +370,7 @@ class SessionManager:
             records=self._chat_records if config.restorable else None,
             restored=restored,
             continue_allowed=self._continue_interrupted,
+            cards_allowed=self._cards_allowed,
         )
 
     def _chats_changed(self) -> None:
@@ -484,6 +491,7 @@ class SessionManager:
 
         async def prepare() -> ChatLaunchPlan:
             plan = await spec.prepare(target, options)
+            plan.rich_answers = record.rich_answers and spec.rich_answers
             if record.chat_path_append:
                 append_path_dir(plan.env, record.chat_path_append)
             return plan
@@ -517,6 +525,7 @@ class SessionManager:
             chat_resume_id=resume_id,
             chat_path_append=record.chat_path_append,
             chat_title_prefix=record.title_prefix,
+            rich_answers=record.rich_answers,
             restorable=True,
         )
         setattr(config, f"{record.kind}_options", options)
@@ -602,10 +611,14 @@ class SessionManager:
             chat_initial_config=initial_config,
             chat_fork_answer=answer,
             chat_title_prefix="Fork: ",
+            rich_answers=source.rich_answers,
             restorable=True,
         )
         session = await self.create_session(fork)
         return self._session_dto_factory(session.to_info())
+
+    def _cards_allowed(self) -> bool:
+        return self.rich_answers_allowed
 
     async def _after_create(self, session: TerminalSession | ChatSession) -> None:
         # Eager hook (e.g. attach SessionEventFanout) so headless sessions

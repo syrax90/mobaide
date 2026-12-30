@@ -63,15 +63,19 @@ val CodeFontFamily: FontFamily = FontFamily.Monospace
 @Immutable
 private data class MdColors(val text: Color, val muted: Color, val link: Color, val codeBackground: Color)
 
-/** Renders [text] as Markdown; parsing is memoized on the text itself. */
+/**
+ * Renders [text] as Markdown; parsing is memoized on the text itself. With
+ * [links] off, links and images are plain text.
+ */
 @Composable
 fun MarkdownText(
     text: String,
     modifier: Modifier = Modifier,
     color: Color = LocalContentColor.current,
     style: TextStyle = MaterialTheme.typography.bodyMedium,
+    links: Boolean = true,
 ) {
-    val blocks = remember(text) { Markdown.parse(text) }
+    val blocks = remember(text, links) { Markdown.parse(text).let { if (links) it else Markdown.withoutLinks(it) } }
     MarkdownBlocks(blocks = blocks, modifier = modifier, color = color, style = style)
 }
 
@@ -287,31 +291,38 @@ private fun TableView(block: MdBlock.Table, colors: MdColors, style: TextStyle) 
     if (columns == 0) return
     val zebra = MaterialTheme.colorScheme.surfaceContainerHighest
     val headerFill = MaterialTheme.pixel.surface2
+    ScrollingTable(columns = columns) {
+        block.header.forEachIndexed { c, cell ->
+            TableCell(cell, colors, style, block.aligns.getOrNull(c), header = true, fill = headerFill)
+        }
+        block.rows.forEachIndexed { r, row ->
+            row.forEachIndexed { c, cell ->
+                TableCell(
+                    cell,
+                    colors,
+                    style,
+                    block.aligns.getOrNull(c),
+                    header = false,
+                    fill = if (r % 2 == 1) zebra else Color.Transparent,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * A framed grid that scrolls sideways when it is wider than its place. [cells]
+ * emits one layout per cell, row by row, with [columns] cells in each row.
+ */
+@Composable
+internal fun ScrollingTable(columns: Int, modifier: Modifier = Modifier, cells: @Composable () -> Unit) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
     ) {
         Box(modifier = Modifier.pixelFrame(MaterialTheme.colorScheme.outlineVariant).padding(2.dp)) {
-            Layout(
-                content = {
-                    block.header.forEachIndexed { c, cell ->
-                        TableCell(cell, colors, style, block.aligns.getOrNull(c), header = true, fill = headerFill)
-                    }
-                    block.rows.forEachIndexed { r, row ->
-                        row.forEachIndexed { c, cell ->
-                            TableCell(
-                                cell,
-                                colors,
-                                style,
-                                block.aligns.getOrNull(c),
-                                header = false,
-                                fill = if (r % 2 == 1) zebra else Color.Transparent,
-                            )
-                        }
-                    }
-                },
-            ) { measurables, _ ->
+            Layout(content = cells) { measurables, _ ->
                 val rows = measurables.size / columns
                 val maxCell = 280.dp.roundToPx()
                 val widths = IntArray(columns) { c ->

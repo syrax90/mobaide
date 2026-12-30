@@ -938,14 +938,14 @@ class TestChatRest:
         # The fake agent never joins a shared Codex app-server: not live.
         # Code Mode only where the chat honours the option.
         assert resp.json()["capabilities"]["chat"] == {
-            "claude": {"resume": True, "live": False, "code_mode": True},
-            "codex": {"resume": True, "live": False, "code_mode": False},
-            "antigravity": {"resume": True, "live": False, "code_mode": False},
-            "opencode": {"resume": True, "live": False, "code_mode": True},
-            "copilot": {"resume": True, "live": False, "code_mode": False},
-            "cursor": {"resume": True, "live": False, "code_mode": False},
-            "junie": {"resume": True, "live": False, "code_mode": False},
-            "pi": {"resume": True, "live": False, "code_mode": True},
+            "claude": {"resume": True, "live": False, "code_mode": True, "rich_answers": True},
+            "codex": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
+            "antigravity": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "opencode": {"resume": True, "live": False, "code_mode": True, "rich_answers": False},
+            "copilot": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "cursor": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "junie": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "pi": {"resume": True, "live": False, "code_mode": True, "rich_answers": False},
         }
 
     async def test_create_chat_session(self, client, auth_headers, tmp_path):
@@ -1098,7 +1098,7 @@ class TestChatRest:
             ("external-2222", str(tmp_path)),
         ]
         assert version.json()["capabilities"]["chat"]["copilot"] == {
-            "resume": True, "live": False, "code_mode": False,
+            "resume": True, "live": False, "code_mode": False, "rich_answers": False,
         }
 
 
@@ -1127,7 +1127,7 @@ class TestChatRest:
             ("external-2222", str(tmp_path)),
         ]
         assert version.json()["capabilities"]["chat"]["cursor"] == {
-            "resume": True, "live": False, "code_mode": False,
+            "resume": True, "live": False, "code_mode": False, "rich_answers": False,
         }
 
     async def test_junie_chat_session_and_its_stored_sessions(
