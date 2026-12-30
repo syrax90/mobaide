@@ -30,6 +30,7 @@ import com.mobaide.app.data.network.dto.CreateSessionRequest
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
 import com.mobaide.app.data.network.dto.FsDirsResponse
 import com.mobaide.app.data.network.dto.GitHubStatusDto
+import com.mobaide.app.data.network.dto.LinearLabelDto
 import com.mobaide.app.data.network.dto.OpenCodeOptionsModel
 import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.data.network.dto.SessionResponse
@@ -190,12 +191,13 @@ class CreateSessionViewModelTest {
         customTypes: CustomAgentTypesRepository = customTypesRepo,
         computerTypes: ComputerCustomTypesRepository = accountListOnly(),
         deepWorkspace: String? = null,
+        linearMetadata: LinearMetadataRepository = mockk(relaxed = true),
     ): CreateSessionViewModel =
         CreateSessionViewModel(
             workspacesRepo, sessionRepo, autoScanRepo, prefs, tokenStore, customTypes,
             PathSuggestionRepository(restApi, tokenStore),
             gitRepo,
-            mockk<LinearMetadataRepository>(relaxed = true),
+            linearMetadata,
             computerTypes,
             noAgents(),
             SavedStateHandle(mapOf(CreateSessionViewModel.ARG_WORKSPACE to deepWorkspace)),
@@ -5399,6 +5401,35 @@ class CreateSessionViewModelTest {
         advanceUntilIdle()
 
         assertFalse(requests.last().claude_options!!.code_mode)
+    }
+
+    @Test
+    fun loadLinearMetadata_showsCachedLists_thenTheComputersAnswer() = runTest {
+        val fx = newFixture(initialWorkspaces = listOf(workspace("alpha").copy(has_linear_key = true)))
+        val old = listOf(LinearLabelDto("Renamed since"))
+        val new = listOf(LinearLabelDto("AI-ready"))
+        coEvery { fx.prefs.getCachedLinearLabels("alpha") } returns old
+        coEvery { fx.prefs.getCachedLinearStates("alpha") } returns emptyList()
+        val answer = CompletableDeferred<Unit>()
+        coEvery { fx.restApi.getLinearStates("alpha") } returns emptyList()
+        coEvery { fx.restApi.getLinearLabels("alpha") } coAnswers {
+            answer.await()
+            new
+        }
+        val vm = fx.buildVm(linearMetadata = LinearMetadataRepository(fx.restApi, fx.prefs))
+        advanceUntilIdle()
+        vm.selectWorkspace("alpha")
+        vm.selectAutoScanMode()
+
+        vm.loadLinearMetadata()
+        advanceUntilIdle()
+        assertEquals(old, vm.uiState.value.autoScan.linearLabels)
+        assertTrue(vm.uiState.value.autoScan.linearMetadataLoading)
+
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(new, vm.uiState.value.autoScan.linearLabels)
+        assertFalse(vm.uiState.value.autoScan.linearMetadataLoading)
     }
 
     @Test

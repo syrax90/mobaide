@@ -277,7 +277,11 @@ class MainActivity : ComponentActivity() {
                     LocalSecureChannelBlock provides secureChannelBlock?.let(SecureChannelCopy::line),
                     LocalEnrolmentPromptBlockers provides enrolmentPromptBlockers,
                 ) {
-                    AppNotices(notices = chatForkWatcher.notices) {
+                    AppNotices(
+                        notices = chatForkWatcher.notices,
+                        updateReady = inAppUpdateManager.updateReady,
+                        onInstallUpdate = inAppUpdateManager::installDownloadedUpdate,
+                    ) {
                         AppNavigation(
                             sessionManager = sessionManager,
                             agentSwitchCoordinator = agentSwitchCoordinator,
