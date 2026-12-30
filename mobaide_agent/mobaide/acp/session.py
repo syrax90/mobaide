@@ -1243,8 +1243,10 @@ class ChatSession:
                     )
                 )
             if settings:
-                # claude-agent-acp gives these settings to the CLI over stdin,
-                # as its ``--settings`` tier, for a new and for a loaded session.
+                # claude-agent-acp gives these settings to the session's CLI over
+                # stdin, for a new and for a loaded session, but to its short
+                # ``claude auth status`` checks as a process argument, which every
+                # local user can read: no secret may be in them.
                 sdk_options["settings"] = settings
             if sdk_options:
                 setup_params["_meta"] = {"claudeCode": {"options": sdk_options}}
