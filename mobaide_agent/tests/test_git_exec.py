@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import signal
 import sys
 import time
 
@@ -30,9 +31,9 @@ from mobaide.core.git_exec import (
     run_git,
 )
 
-GIT_BIN = shutil.which("git")
+from .git_repo_support import init_repo, make_add_stall, posix_only, requires_git
+
 FAKE_GIT = os.path.abspath("/opt/git")
-requires_git = pytest.mark.skipif(GIT_BIN is None, reason="git binary not on PATH")
 
 
 @pytest.fixture(autouse=True)
@@ -239,7 +240,7 @@ class TestRunGit:
 
         def fake_run_capped(
             argv, *, cwd, timeout, max_bytes, env, stdin=None,
-            on_stderr=None, handle=None,
+            on_stderr=None, handle=None, term_grace=0.0,
         ):
             captured.update(argv=list(argv), cwd=cwd, env=env, stdin=stdin)
             return CmdResult(rc=0, stdout=b"", stderr=b"")
@@ -259,6 +260,24 @@ class TestRunGit:
         assert "GIT_DIR" not in env
         assert env["GIT_OPTIONAL_LOCKS"] == "0"
         assert env["X"] == "1"
+
+    @requires_git
+    @posix_only
+    async def test_a_cancelled_git_add_leaves_no_index_lock(self, tmp_path):
+        # A leftover lock fails every later write in the checkout.
+        repo = init_repo(str(tmp_path / "repo"))
+        make_add_stall(repo)
+        handle = ProcessHandle()
+
+        result = await run_git(
+            ["add", "--", "big.stall"],
+            cwd=repo, timeout=30.0, max_bytes=1024,
+            handle=handle, on_stderr=lambda _chunk: handle.cancel(),
+        )
+
+        assert result.stderr.startswith(b"locked")
+        assert result.rc != 0
+        assert not os.path.exists(os.path.join(repo, ".git", "index.lock"))
 
 
 class TestGitVersion:
@@ -368,3 +387,58 @@ class TestStreamingAndCancel:
             if time.monotonic() > deadline:
                 pytest.fail(f"grandchild {grandchild} survived the cancel")
             await asyncio.sleep(0.05)
+
+    @posix_only
+    @pytest.mark.parametrize(
+        ("stop", "lock_left"),
+        [
+            pytest.param({"term_grace": 10.0}, False, id="git"),
+            pytest.param({}, True, id="other-tools-die-at-once"),
+        ],
+    )
+    def test_a_term_grace_lasts_until_a_child_has_removed_its_lock(
+        self, tmp_path, stop, lock_left,
+    ):
+        # The shape of ``git pull``: the parent dies on SIGTERM at once, and
+        # the lock belongs to its child, which needs a moment more.
+        lock = tmp_path / "index.lock"
+        code = (
+            "import os, signal, sys, time\n"
+            f"lock = {str(lock)!r}\n"
+            "def stop(*_):\n"
+            "    time.sleep(0.2)\n"
+            "    os.unlink(lock)\n"
+            "    os._exit(1)\n"
+            "if os.fork() == 0:\n"
+            "    signal.signal(signal.SIGTERM, stop)\n"
+            "    open(lock, 'w').close()\n"
+            "    print('locked', file=sys.stderr, flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        handle = ProcessHandle()
+
+        result = run_capped(
+            _py(code), cwd=None, timeout=30.0, max_bytes=1024,
+            handle=handle, on_stderr=lambda _chunk: handle.cancel(), **stop,
+        )
+
+        assert result.stderr == b"locked\n"
+        assert lock.exists() is lock_left
+
+    @posix_only
+    def test_a_process_that_ignores_sigterm_is_killed_after_the_grace(self):
+        handle = ProcessHandle()
+
+        result = run_capped(
+            _py(
+                "import signal, sys, time\n"
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                "print('ready', file=sys.stderr, flush=True)\n"
+                "time.sleep(60)\n"
+            ),
+            cwd=None, timeout=30.0, max_bytes=1024, term_grace=0.2,
+            handle=handle, on_stderr=lambda _chunk: handle.cancel(),
+        )
+
+        assert result.timed_out is False
+        assert result.rc == -signal.SIGKILL

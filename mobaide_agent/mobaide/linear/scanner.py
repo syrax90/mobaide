@@ -37,6 +37,7 @@ from mobaide.core import (
     CursorOptions,
     GitHubScanFilter,
     JunieOptions,
+    MaxSessionsError,
     OpenCodeOptions,
     PiOptions,
     WorkspaceConfig,
@@ -609,6 +610,13 @@ class AutoScanInstance:
                     )
                     self._emit_error(f"Aborting scan cycle: {exc}")
                     break
+                except MaxSessionsError as exc:
+                    logger.warning(
+                        "autoscan.aborting_cycle reason=session_limit workspace=%s",
+                        self._workspace_name,
+                    )
+                    self._emit_error(f"Aborting scan cycle: {exc}")
+                    break
                 processed_count += 1
                 self._issues_processed += 1
         else:
@@ -652,7 +660,8 @@ class AutoScanInstance:
 
         launcher = self._launchers.get(self._cli, self._launcher)
         # Before the claim: a claimed issue no longer matches the filter, so
-        # with no agent able to run it, it would never be picked up again.
+        # with no agent or free session to run it, it would never be picked
+        # up again.
         try:
             launcher.resolve_binary()
             ensure_auth = getattr(launcher, "ensure_auth", None)
@@ -660,7 +669,8 @@ class AutoScanInstance:
                 await ensure_auth(self._launch_workspace())
             if self._ui == "chat":
                 await _check_chat_ready(self._session_manager, self._cli)
-        except ChatAgentUnavailableError as exc:
+            self._session_manager.check_session_limit()
+        except (ChatAgentUnavailableError, MaxSessionsError) as exc:
             self._emit_issue(issue, "session_spawn", "failed", error=str(exc))
             raise
         except CliBinaryNotFoundError:

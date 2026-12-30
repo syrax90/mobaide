@@ -22,17 +22,14 @@ logger = get_logger(__name__)
 
 _LINEAR_ENDPOINT = "https://api.linear.app/graphql"
 
-# Page sizes for the discovery queries. Linear's complexity calculator
-# multiplies per-connection page sizes (documented per-query cap: 10,000
-# complexity points). Both nested queries below have a single nested level,
-# so the budget is `_TEAMS_PAGE * _LABELS_PAGE` (or _STATES_PAGE).
-# Keeping all three at 50 yields 50*50 = 2,500 — comfortably below the cap
-# for any reasonably-sized workspace. Workspaces with more than 50 teams
-# would page off the end here; for the auto-scan use case (one user's
-# assigned issues) that surface is acceptable.
+# Linear refuses a query above 10,000 complexity points: an object costs 1, a
+# property 0.1, and a connection multiplies its children by the requested page
+# size. The label query costs about 50 * (2 + 100 * 1.3) + 250 * 1.3 = 6,900.
+# Workspaces with more than 50 teams page off the end.
 _TEAMS_PAGE = 50
 _STATES_PAGE = 50
-_LABELS_PAGE = 50
+_LABELS_PAGE = 100
+_ORG_LABELS_PAGE = 250  # the largest page Linear allows
 
 _QUERY_VIEWER = gql("""
 query {
@@ -107,7 +104,7 @@ query ($teamsFirst: Int!, $statesFirst: Int!) {
 """)
 
 _QUERY_LABELS = gql("""
-query ($teamsFirst: Int!, $labelsFirst: Int!) {
+query ($teamsFirst: Int!, $labelsFirst: Int!, $orgLabelsFirst: Int!) {
   viewer {
     teamMemberships(first: $teamsFirst) {
       nodes {
@@ -121,7 +118,7 @@ query ($teamsFirst: Int!, $labelsFirst: Int!) {
     }
   }
   organization {
-    labels(first: $labelsFirst) {
+    labels(first: $orgLabelsFirst) {
       nodes { id name color }
     }
   }
@@ -350,6 +347,7 @@ class LinearApiClient:
                 variable_values={
                     "teamsFirst": _TEAMS_PAGE,
                     "labelsFirst": _LABELS_PAGE,
+                    "orgLabelsFirst": _ORG_LABELS_PAGE,
                 },
             )
 
