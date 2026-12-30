@@ -734,19 +734,43 @@ def append_path_dir(env: dict[str, str], directory: str) -> None:
         env["PATH"] = os.pathsep.join([*parts, directory])
 
 
+def _conda_env_dirs(conda_env: str) -> list[Path]:
+    """The folders of a conda env given by name or absolute path, best first."""
+    path = Path(conda_env)
+    if path.is_absolute():
+        return [path]
+    dirs: list[Path] = []
+    for variable in ("CONDA_PREFIX", "CONDA_ROOT"):
+        if value := os.environ.get(variable):
+            # The base env holds the named ones; a named one is their sibling.
+            dirs += [Path(value, "envs", conda_env), Path(value).parent / conda_env]
+    # An agent that runs as a service has no ``CONDA_*`` variable. Conda lists
+    # every env it creates in this file.
+    try:
+        registry = (Path.home() / ".conda" / "environments.txt").read_text(
+            encoding="utf-8", errors="replace"
+        )
+    except OSError:
+        registry = ""
+    known = (Path(line.strip()) for line in registry.splitlines())
+    name = os.path.normcase(conda_env)
+    dirs += [env_dir for env_dir in known if os.path.normcase(env_dir.name) == name]
+    return [env_dir for env_dir in dirs if os.path.isdir(env_dir / "conda-meta")]
+
+
 def conda_env_bin(conda_env: str) -> str | None:
-    """Resolve the bin / Scripts dir for a conda env name or absolute path.
+    """The PATH entries, joined, of a conda env given by name or absolute path.
 
     Returns None if it cannot be resolved — the caller skips the PATH prepend
     rather than break the launch.
     """
-    candidate = Path(conda_env)
-    if not candidate.is_absolute():
-        base = os.environ.get("CONDA_PREFIX") or os.environ.get("CONDA_ROOT")
-        if base:
-            candidate = Path(base).parent / conda_env
-        else:
-            return None
-    sub = "Scripts" if platform.system() == "Windows" else "bin"
-    resolved = candidate / sub
-    return str(resolved) if resolved.exists() else str(resolved)
+    # On Windows ``python.exe`` is in the env's own folder, not in ``Scripts``.
+    subfolders = ("", "Library/bin", "Scripts") if platform.system() == "Windows" else ("bin",)
+    for env_dir in _conda_env_dirs(conda_env):
+        entries = [str(env_dir / sub) for sub in subfolders if os.path.isdir(env_dir / sub)]
+        if entries:
+            return os.pathsep.join(entries)
+    logger.warning(
+        "conda environment %r not found; the session starts without it", conda_env,
+    )
+    return None

@@ -399,3 +399,34 @@ def test_a_path_that_can_be_spawned_is_not_mapped(monkeypatch, tmp_path, platfor
     exe.write_bytes(b"MZ\x90\x00")
 
     assert claude_executable(str(tmp_path / name)) == str(tmp_path / name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_exe", [True, False], ids=["exe", "shim-only"])
+async def test_windows_terminal_session_starts_the_exe_behind_the_npm_shim(
+    monkeypatch, tmp_path, has_exe
+):
+    """Through ``claude.cmd``, cmd.exe ends the command at the first line break
+    of the system prompt, and Claude never gets the rest or the prompt."""
+    shim = tmp_path / "npm" / "claude.cmd"
+    exe = shim.parent / _NPM_EXE
+    exe.parent.mkdir(parents=True)
+    if has_exe:
+        exe.write_bytes(b"MZ\x90\x00")
+    monkeypatch.setattr(
+        claude_launcher, "_resolve_claude_binary", lambda *_a, **_kw: str(shim),
+    )
+    monkeypatch.setattr(sys, "platform", "win32")
+    launcher = ClaudeLauncher()
+
+    spec = await launcher.build(
+        WorkspaceConfig(name="test", path=str(tmp_path)),
+        ClaudeOptions(append_system_prompt="Be brief.\nUse uv.", initial_prompt="Fix it"),
+    )
+
+    assert spec.argv[0] == str(exe if has_exe else shim)
+    assert spec.argv[-4:] == [
+        "--append-system-prompt", "Be brief.\nUse uv.", "--", "Fix it",
+    ]
+    # The version checks and the chat's sign-in still get the shim.
+    assert launcher.resolve_binary() == str(shim)
