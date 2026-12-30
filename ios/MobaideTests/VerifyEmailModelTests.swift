@@ -84,6 +84,49 @@ final class VerifyEmailModelTests: XCTestCase {
         XCTAssertEqual(model.cooldownSeconds, 0)
     }
 
+    func testCooldownCatchesUpAfterTheAppWasSuspended() async {
+        StubURLProtocol.enqueue(status: 200, body: #"{"status":"sent"}"#)
+        let sleeper = ManualSleeper()
+        var now = ContinuousClock.now
+        let model = VerifyEmailModel(
+            email: "user@example.com", authRepository: harness.repository, sleeper: sleeper, now: { now }
+        )
+
+        await model.resend()
+        await sleeper.waitForSleep()
+        XCTAssertEqual(model.cooldownSeconds, 60)
+
+        // A real tick is always a little late.
+        now += .milliseconds(1010)
+        sleeper.tick()
+        await sleeper.waitForSleep()
+        XCTAssertEqual(model.cooldownSeconds, 59)
+
+        now += .seconds(40)
+        sleeper.tick()
+        await sleeper.waitForSleep()
+        XCTAssertEqual(model.cooldownSeconds, 19)
+
+        now += .seconds(600)
+        sleeper.release()
+        await model.cooldownTask?.value
+        XCTAssertEqual(model.cooldownSeconds, 0)
+        XCTAssertEqual(sleeper.durations.count, 3, "the first tick after the deadline ends the count")
+    }
+
+    func testNetworkFailureShowsTheSystemTextAfterThePrefix() async {
+        StubURLProtocol.enqueueFailure(.offline)
+        StubURLProtocol.enqueueFailure(.offline)
+        let model = makeModel()
+        model.code = "123456"
+
+        await model.submit()
+        XCTAssertEqual(model.error, "Verification failed: The Internet connection appears to be offline.")
+
+        await model.resend()
+        XCTAssertEqual(model.error, "Couldn't request a new code: The Internet connection appears to be offline.")
+    }
+
     func testResendIsGatedWhileCoolingDown() async {
         StubURLProtocol.enqueue(status: 200, body: #"{"status":"sent"}"#)
         // Real sleeper: the 60s countdown is still at ~60 when the second

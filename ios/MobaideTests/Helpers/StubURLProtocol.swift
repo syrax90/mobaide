@@ -7,6 +7,7 @@ final class StubURLProtocol: URLProtocol {
     struct StubResponse {
         let status: Int
         let body: Data
+        var failure: URLError?
     }
 
     private static let lock = NSLock()
@@ -61,6 +62,12 @@ final class StubURLProtocol: URLProtocol {
         }
     }
 
+    static func enqueueFailure(_ error: URLError) {
+        lock.withLock {
+            queue.append(StubResponse(status: 0, body: Data(), failure: error))
+        }
+    }
+
     static var requests: [URLRequest] {
         lock.withLock { recordedRequests }
     }
@@ -91,6 +98,10 @@ final class StubURLProtocol: URLProtocol {
     }
 
     private func deliver(_ response: StubResponse) {
+        if let failure = response.failure {
+            client?.urlProtocol(self, didFailWithError: failure)
+            return
+        }
         let http = HTTPURLResponse(
             url: request.url!,
             statusCode: response.status,
@@ -124,4 +135,12 @@ final class StubURLProtocol: URLProtocol {
         }
         return data
     }
+}
+
+extension URLError {
+    /// What a request gets without a network, with the text that iOS puts into it.
+    static let offline = URLError(
+        .notConnectedToInternet,
+        userInfo: [NSLocalizedDescriptionKey: "The Internet connection appears to be offline."]
+    )
 }

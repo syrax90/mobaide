@@ -125,17 +125,20 @@ final class VerifyEmailModel {
 
     private let authRepository: AuthRepository
     private let sleeper: any Sleeper
+    private let now: () -> ContinuousClock.Instant
     private let successBroadcaster = Broadcaster<Bool>(replay: .none)
     private let messageBroadcaster = Broadcaster<String>(replay: .none)
 
     init(
         email: String,
         authRepository: AuthRepository,
-        sleeper: any Sleeper = ContinuousSleeper()
+        sleeper: any Sleeper = ContinuousSleeper(),
+        now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
         self.email = email
         self.authRepository = authRepository
         self.sleeper = sleeper
+        self.now = now
     }
 
     func successEvents() -> AsyncStream<Bool> { successBroadcaster.subscribe() }
@@ -159,7 +162,7 @@ final class VerifyEmailModel {
             code = ""
             emitError(friendlyMessage(apiError))
         } catch {
-            emitError("Verification failed: \(String(describing: error))")
+            emitError("Verification failed: \(ErrorText.message(for: error))")
         }
     }
 
@@ -179,7 +182,7 @@ final class VerifyEmailModel {
                 )
             }
         } catch {
-            emitError("Couldn't request a new code: \(String(describing: error))")
+            emitError("Couldn't request a new code: \(ErrorText.message(for: error))")
         }
         isResending = false
     }
@@ -197,11 +200,15 @@ final class VerifyEmailModel {
         cooldownTask?.cancel()
         guard seconds > 0 else { return }
         cooldownSeconds = seconds
+        // iOS suspends the app while the user reads the mail, and no tick runs
+        // then, so the count follows a deadline.
+        let deadline = now() + .seconds(seconds)
         cooldownTask = Task { [weak self, sleeper] in
             while !Task.isCancelled {
                 guard (try? await sleeper.sleep(for: .seconds(1))) != nil else { return }
                 guard let self, !Task.isCancelled else { return }
-                self.cooldownSeconds -= 1
+                let left = Int(((deadline - self.now()) / .seconds(1)).rounded(.up))
+                self.cooldownSeconds = max(0, min(self.cooldownSeconds - 1, left))
                 if self.cooldownSeconds <= 0 { return }
             }
         }
