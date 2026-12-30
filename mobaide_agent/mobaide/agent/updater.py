@@ -46,7 +46,8 @@ State machine
 * Rolled-back release: after a crash-loop rollback the launcher writes the
   failing version to ``<prefix>/rolled_back_from``. The automatic paths do not
   stage that exact version again, so the rollback holds while the manifest
-  still names it; a higher version installs as usual and deletes the record.
+  still names it; a higher version installs as usual and deletes that release
+  and the record.
 * Dependencies install only at the versions and hashes of the lock file
   that the signed manifest names.
 * Managed Python: an agent that runs on the CPython that ``deploy/install.sh``
@@ -738,6 +739,12 @@ class StagedBinaryUpdater:
                     self._note_stage_failure(signature_b64)
                     return "signature_failed"
                 self._built_for = signature_b64
+            if (
+                rolled_back_from is not None
+                and rolled_back_from != self._current_version
+                and _is_version_newer(target_version, rolled_back_from)
+            ):
+                await asyncio.to_thread(self._remove_rolled_back_release, rolled_back_from)
             if not force and not self._is_idle():
                 # The install took a minute or more, and an idle chat was open:
                 # the user went on in it meanwhile.
@@ -799,6 +806,22 @@ class StagedBinaryUpdater:
         except OSError:
             return None
         return text.strip() or None
+
+    def _remove_rolled_back_release(self, version: str) -> None:
+        """Delete the release that the launcher rolled back from.
+
+        The launcher keeps the highest previous version as the rollback target.
+        Once the record is gone it would keep this broken release and prune the
+        working one.
+        """
+        try:
+            _assert_safe_version(version)
+        except ValueError:
+            return
+        release_dir = self._layout.releases_dir / version
+        if release_dir.is_dir():
+            shutil.rmtree(release_dir, ignore_errors=True)
+            logger.info("updater.rolled_back_release_removed version=%s", version)
 
     def _clear_rolled_back_from(self) -> None:
         try:

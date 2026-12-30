@@ -873,6 +873,10 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
     again, about every 10 s on macOS.
   * A higher version installs as usual. A successful install of `<X>` or a
     higher version deletes the record.
+  * The install of a higher version also deletes `releases/<X>/`. Otherwise
+    the prune at the next start would keep `<X>` as the rollback target,
+    because it is the highest previous version, and delete the release that
+    works.
   * **Override:** operator "Install now" (the apps' banner or
     `POST /api/agent/update/force_now`) and `mobaide-agent update` install
     `<X>` anyway. If it crash-loops again, the launcher rolls back and writes
@@ -1154,7 +1158,14 @@ Both scripts are auto-published from `deploy/` to the root of the
 [release-publishing.md](release-publishing.md) for the runbook. They:
 
 1. Detect the OS and locate / create `<prefix>` (`/opt/mobaide`,
-   `/usr/local/mobaide`, or `%ProgramFiles%\MobaideAgent`).
+   `/usr/local/mobaide`, or `%ProgramFiles%\MobaideAgent`). `install.sh` also
+   resolves the user that the agent runs as, before any download:
+   * **Linux** — `MOBAIDE_RUN_AS_USER` → `$SUDO_USER`. The agent never runs as
+     root. A root login has no `$SUDO_USER`, so there the script stops and asks
+     for the user:
+     `curl -fsSL https://get.mobaide.com/install.sh | MOBAIDE_RUN_AS_USER=<user> bash`.
+   * **macOS** — `MOBAIDE_RUN_AS_USER` → `$SUDO_USER` → the invoking user, or
+     the console owner in a root shell.
 2. Pull the manifest from
    `https://api.mobaide.com/api/v1/agent/manifest.json` (override via
    `MOBAIDE_AGENT_MANIFEST_URL`).
@@ -1268,14 +1279,11 @@ the elevation re-launch re-fetches the installer from
    - Re-running never overwrites an already-paired `.env` (pass `--force` to
      regenerate; paired credentials are preserved regardless).
 8. Register the service:
-   * **Linux** — resolve the runtime user from `$SUDO_USER` (or
-     `MOBAIDE_RUN_AS_USER`), substitute `__RUN_USER__`/`__RUN_GROUP__`/`__RUN_HOME__`
-     placeholders in the service template, write `/etc/systemd/system/mobaide-agent.service`,
-     `daemon-reload`, `enable`, `restart`. The unit runs as the invoking
-     user (not a `mobaide` system account), uses `ProtectSystem=strict` with
+   * **Linux** — write `/etc/systemd/system/mobaide-agent.service`,
+     `daemon-reload`, `enable`, `restart`. The unit runs as the user from
+     step 1 (not a `mobaide` system account), uses `ProtectSystem=strict` with
      `ReadWritePaths=$HOME /opt/mobaide`, and sets `RestartForceExitStatus=75`.
-   * **macOS** — resolve the runtime user (`MOBAIDE_RUN_AS_USER` →
-     `$SUDO_USER` → console owner), `chown` the prefix to that user, write
+   * **macOS** — `chown` the prefix to the user from step 1, write
      `~/Library/LaunchAgents/com.mobaide.agent.plist`, and load it into the
      user's GUI domain via `launchctl bootstrap gui/<uid>` (run with
      `launchctl asuser` from root), falling back to a legacy `launchctl load`
@@ -1307,8 +1315,8 @@ The first install needs the public key that signs every manifest. Two paths:
    public half of the signing key.
 2. **Operator-pinned via env var (self-hosted release pipeline):**
    ```bash
-   MOBAIDE_AGENT_TRUST_KEY_B64=<base64> \
-     curl -fsSL https://get.mobaide.com/install.sh | sudo bash
+   curl -fsSL https://get.mobaide.com/install.sh \
+     | sudo MOBAIDE_AGENT_TRUST_KEY_B64=<base64> bash
    ```
    The variable overrides the built-in key. Use it when you sign releases with
    your own key.

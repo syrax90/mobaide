@@ -1004,7 +1004,7 @@ The sentinel is the same "complete release" contract the auto-updater uses — s
   * `ExecStart` is the generated `<prefix>/bin/mobaide-agent-launcher.sh` wrapper (the same wrapper macOS launchd uses).
   * The wrapper self-heals a missing, corrupt, or incomplete current-release venv by rolling `current_version` forward to the newest complete sibling release before exec. The in-venv launcher then does the 3-strike crash-loop rollback.
   * The unit sets `StartLimitBurst=10 / StartLimitIntervalSec=600` so those recovery paths can retry before systemd stops the unit, and `RestartForceExitStatus=75` so the updater's restart trigger is honoured.
-  * The agent runs as the user who invoked `sudo` (resolved from `$SUDO_USER`) so it can read/write the developer's `/home/<user>/<repo>` source trees. Override with `MOBAIDE_RUN_AS_USER=<user>` for CI / non-interactive provisioning.
+  * The agent runs as the user who invoked `sudo` (resolved from `$SUDO_USER`) so it can read/write the developer's `/home/<user>/<repo>` source trees. Override with `MOBAIDE_RUN_AS_USER=<user>` for CI / non-interactive provisioning. A root login (for example on a new VPS) must name the user: `curl -fsSL https://get.mobaide.com/install.sh | MOBAIDE_RUN_AS_USER=<user> bash`. Without it, the installer stops before any download and prints this command.
 * **macOS** — installs `~/Library/LaunchAgents/com.mobaide.agent.plist` (launchd).
   * `ThrottleInterval=10` gives the boot journal the same rollback window on macOS.
   * The agent runs as the logged-in GUI user (not root). The installer resolves the target user (`MOBAIDE_RUN_AS_USER` → `$SUDO_USER` → console owner) and `chown`s the install prefix to that user.

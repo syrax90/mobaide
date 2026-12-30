@@ -54,6 +54,7 @@ from mobaide.agent.updater import (
 from mobaide.core.models import SessionInfo, SessionState
 from mobaide.launcher import __main__ as launcher
 from mobaide.manifest_signing import canonical_json
+from tests.conftest import make_release, release_names
 
 # Stands in for the hash-pinned lock at the tarball root. The stubbed
 # finalizer never gives it to pip, so the pinned name and hash are not real.
@@ -930,15 +931,21 @@ async def test_automatic_paths_do_not_reinstall_the_release_rolled_back_from(
     assert install_now == "staged"
     assert len(builds) == 1
     assert layout.current_version_file.read_text().strip() == "0.2.0"
+    assert is_release_complete(layout.releases_dir / "0.2.0")
     assert not layout.rolled_back_from_file.exists()
 
 
 async def test_a_newer_release_installs_over_the_rollback_record_and_clears_it(
     layout,
 ) -> None:
+    """Regression: the launcher keeps the highest previous release as the
+    rollback target. That was the broken 0.2.0, so the first start of 0.3.0
+    deleted the working 0.1.0, and a crash loop of 0.3.0 had no way back."""
     public_key_b64, body, signature_b64 = _signed_manifest(
         layout.prefix / "tmp", version="0.3.0",
     )
+    make_release(layout.prefix, "0.1.0")
+    make_release(layout.prefix, "0.2.0")
     launcher._write_rolled_back_from(layout.prefix, "0.2.0")
     exits: list[int] = []
     updater, builds = _counting_updater(layout, public_key_b64, exits)
@@ -950,6 +957,32 @@ async def test_a_newer_release_installs_over_the_rollback_record_and_clears_it(
     assert exits == [75]
     assert layout.current_version_file.read_text().strip() == "0.3.0"
     assert not layout.rolled_back_from_file.exists()
+
+    launcher._prune_old_releases(layout.prefix, "0.3.0", keep=2)
+    assert release_names(layout.prefix) == {"0.1.0", "0.3.0"}
+    assert launcher._find_rollback_target(layout.prefix, "0.3.0") == "0.1.0"
+
+
+@pytest.mark.parametrize(
+    "record", ["0.1.0", "0.2.0/../../trust"], ids=["running-version", "path-escape"],
+)
+async def test_the_rollback_record_never_deletes_the_running_release_or_another_folder(
+    layout, record: str,
+) -> None:
+    """The user can put the recorded version back with the installer, so the
+    agent can run from the release that the record names."""
+    public_key_b64, body, signature_b64 = _signed_manifest(
+        layout.prefix / "tmp", version="0.3.0",
+    )
+    make_release(layout.prefix, "0.1.0")
+    make_release(layout.prefix, "0.2.0")
+    launcher._write_rolled_back_from(layout.prefix, record)
+    updater, _ = _counting_updater(layout, public_key_b64)
+
+    assert await updater.consider_manifest(body, signature_b64, "0.3.0") == "staged"
+
+    assert release_names(layout.prefix) == {"0.1.0", "0.2.0", "0.3.0"}
+    assert layout.trust_dir.is_dir()
 
 
 class _IdleTicks:
