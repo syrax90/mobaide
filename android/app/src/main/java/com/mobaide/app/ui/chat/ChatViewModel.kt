@@ -179,6 +179,12 @@ class ChatViewModel @Inject constructor(
     private var everSeenAlive = false
     private var sessionEndedEmitted = false
     private var paused = false
+
+    /**
+     * The open or a resume has just started a connection attempt. Consumed by
+     * the ON_START nudge, so it does not replace that attempt with a second one.
+     */
+    private var freshAttempt = true
     private var pauseJob: Job? = null
     private var nextImageId = 0L
 
@@ -296,11 +302,13 @@ class ChatViewModel @Inject constructor(
 
     private suspend fun onSocketOpen() {
         if (paused) return
+        freshAttempt = false
         _ui.update { it.copy(live = true) }
         sendSync(reducerLock.withLock { reducer.onOpen() })
     }
 
     private suspend fun onSocketDown() {
+        freshAttempt = false
         reducerLock.withLock { reducer.onClose() }
         // A prompt the dead socket took has no result coming on the next one.
         val lostPrompts = pending.values.filterIsInstance<PendingCommand.Prompt>()
@@ -926,6 +934,10 @@ class ChatViewModel @Inject constructor(
     /** Screen back on: skip the reconnect backoff a dropped socket may be sitting in. */
     fun onScreenVisible() {
         if (paused || _ui.value.live) return
+        if (freshAttempt) {
+            freshAttempt = false
+            return
+        }
         connection?.forceReconnect()
     }
 
@@ -945,6 +957,7 @@ class ChatViewModel @Inject constructor(
         pauseJob = null
         if (!paused) return
         paused = false
+        freshAttempt = true
         connection?.connect()
     }
 
