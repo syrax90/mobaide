@@ -16,6 +16,7 @@
 import { z } from 'zod';
 import { sessionResponseSchema, type SessionResponse } from '../protocol/dto/session';
 import { decodeTerminalState } from '../protocol/dto/terminalState';
+import { decodeCard } from './cards/cardModel';
 
 export const CHAT_FRAME_TYPE = {
   command: 0x63,
@@ -168,6 +169,16 @@ const toolItemSchema = z.object({
   input: nullableText,
   /** The subagent that owns this tool call; an older agent leaves it out. */
   subagent_id: z.string().nullable().optional().catch(null),
+  /**
+   * The checked card of a completed `show_card` call; `undefined` on every
+   * other item. `null` = a card this client must not draw: the row then shows
+   * the card's text version from `content`, but the item is still part of the
+   * answer and no step.
+   */
+  card: z
+    .unknown()
+    .transform((raw) => decodeCard(raw) ?? (isRecord(raw) ? null : undefined))
+    .optional(),
 });
 const noticeItemSchema = z.object({
   id: z.string(),

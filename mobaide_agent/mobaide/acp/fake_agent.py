@@ -89,6 +89,15 @@ prompt text picks the scenario:
   ``clientCapabilities.session.promptSuggestions``, sends a predicted next
   prompt (``prompt_suggestions_update``) a moment after the reply. The next
   prompt withdraws it (an empty list) before its turn starts;
+* ``card`` — the Claude and Codex flavors call ``show_card`` of the card
+  server lent in ``mcpServers``, each in its adapter's form (Claude: ``name``
+  and ``_meta.claudeCode.toolName`` ``mcp__<server>__show_card``; Codex:
+  ``rawInput`` ``{server, tool, arguments}`` and the result in
+  ``rawOutput.result``), with the tool server's own answer: two valid cards
+  that use all 19 blocks, a card the tool refuses (an unknown block), and a
+  form whose input comes partial first, then whole. With ``permission`` in
+  the prompt, the agent asks to run the form's call first, as an ask rule
+  of the user would make it. Without a lent card server it says so;
 * ``fail`` — the turn fails (the Codex flavor first streams the provider's
   reason as text, then fails the prompt, as codex-acp ≥ 2.16);
 * ``crash`` — the process exits;
@@ -335,6 +344,115 @@ AGY_AVAILABLE_MODELS = [
     *({"modelId": f"gemini-3.8-flash-{lvl}", "name": f"Gemini 3.8 Flash ({lvl.capitalize()})"} for lvl in ("high", "medium", "low")),
     {"modelId": "claude-sonnet-4-6", "name": "Claude Sonnet 4.6 (Thinking)"},
 ]
+
+# The ``card`` scenario's calls: a card with the first 14 blocks, a card with
+# the other five and every option of a block, a block the catalog does not
+# have, and a short form.
+CARD_ALL_BLOCKS: dict[str, Any] = {
+    "title": "Release check",
+    "text": (
+        "Release check: 128 tests passed, 2 failed (test_login on Windows, test_upload).\n"
+        "The docs are out of date.\n"
+        "Next step: fix the failures or ship anyway."
+    ),
+    "card": {
+        "components": [
+            {"id": "root", "component": "Column",
+             "children": ["head", "summary", "stats", "box", "rule", "fails", "next", "notify", "note", "go"]},
+            {"id": "head", "component": "Heading", "text": "Release check", "level": 1},
+            {"id": "summary", "component": "Text", "text": "The build is **green**, but two tests fail."},
+            {"id": "stats", "component": "Row", "children": ["passed", "failed"]},
+            {"id": "passed", "component": "Stat", "text": "128", "label": "Passed", "tone": "ok"},
+            {"id": "failed", "component": "Stat", "text": "2", "label": "Failed", "tone": "bad"},
+            {"id": "box", "component": "Card", "child": "docs_row"},
+            {"id": "docs_row", "component": "Row", "children": ["docs_icon", "docs"]},
+            {"id": "docs_icon", "component": "Icon", "name": "warning", "@accessibility": {"label": "Warning"}},
+            {"id": "docs", "component": "Tag", "text": "Docs out of date", "tone": "warn"},
+            {"id": "rule", "component": "Divider"},
+            {"id": "fails", "component": "List", "children": ["fail_login", "fail_upload"]},
+            {"id": "fail_login", "component": "Text", "text": "`test_login` fails on Windows", "variant": "caption"},
+            {"id": "fail_upload", "component": "Text", "text": "`test_upload` times out", "variant": "caption"},
+            {"id": "next", "component": "ChoicePicker", "label": "Next step",
+             "options": [{"label": "Fix the failures", "value": "fix"}, {"label": "Ship anyway", "value": "ship"}],
+             "value": {"@path": "/next"}},
+            {"id": "notify", "component": "CheckBox", "label": "Tell the team", "value": {"@path": "/notify"}},
+            {"id": "note", "component": "TextField", "label": "Note", "value": {"@path": "/note"}},
+            {"id": "go", "component": "Button", "label": "Continue"},
+        ],
+        "dataModel": {"next": ["fix"], "notify": True},
+    },
+}
+CARD_MORE_BLOCKS: dict[str, Any] = {
+    "title": "Rollout plan",
+    "text": (
+        "Rollout plan: 75% of the checks are done.\n"
+        "Canary: 2 days, low risk. Blue-green: 4 hours, medium risk. All at once: 10 minutes, high risk.\n"
+        "Pick the share of users, the start, the regions and the budget."
+    ),
+    "card": {
+        "components": [
+            {"id": "root", "component": "Column",
+             "children": ["ready", "compare", "plans", "share", "start", "regions", "budget", "notes", "go"]},
+            {"id": "ready", "component": "Progress", "label": "Checks done", "percent": 75, "tone": "ok"},
+            {"id": "compare", "@accessibility": {"label": "Rollout plans compared"}, "component": "Table",
+             "columns": ["Plan", "Time", "Risk", "Rollback"],
+             "rows": [["Canary", "2 days", "Low", "One command"],
+                      ["Blue-green", "4 hours", "Medium", "Switch the traffic back"],
+                      ["All at once", "10 minutes", "High", ""]]},
+            {"id": "plans", "component": "Tabs",
+             "tabs": [{"title": "Canary", "child": "canary"}, {"title": "Blue-green", "child": "blue_green"}]},
+            {"id": "canary", "component": "Column", "children": ["canary_text", "canary_ready"]},
+            {"id": "canary_text", "component": "Text", "text": "A **small share** of users gets the new version first."},
+            {"id": "canary_ready", "component": "Progress", "label": "Canary hosts ready", "percent": 100},
+            {"id": "blue_green", "component": "Column", "children": ["blue_green_text", "blue_green_go"]},
+            {"id": "blue_green_text", "component": "Text",
+             "text": "Two full copies run, and the traffic moves in one step."},
+            {"id": "blue_green_go", "component": "Button", "label": "Use blue-green"},
+            {"id": "share", "component": "Slider", "label": "Share of users in %", "max": 100, "steps": 20,
+             "value": {"@path": "/share"}},
+            {"id": "start", "component": "DateTimeInput", "label": "Start", "enableDate": True, "enableTime": True,
+             "value": {"@path": "/start"}},
+            {"id": "regions", "component": "ChoicePicker", "label": "Regions", "variant": "multipleSelection",
+             "displayStyle": "chips", "filterable": True,
+             "options": [{"label": "US East", "value": "us_east"}, {"label": "US West", "value": "us_west"},
+                         {"label": "Canada", "value": "canada"}, {"label": "Brazil", "value": "brazil"},
+                         {"label": "Ireland", "value": "ireland"}, {"label": "Frankfurt", "value": "frankfurt"},
+                         {"label": "Stockholm", "value": "stockholm"}, {"label": "Bahrain", "value": "bahrain"},
+                         {"label": "Mumbai", "value": "mumbai"}, {"label": "Singapore", "value": "singapore"},
+                         {"label": "Sydney", "value": "sydney"}, {"label": "Tokyo", "value": "tokyo"},
+                         {"label": "Seoul", "value": "seoul"}, {"label": "Cape Town", "value": "cape_town"}],
+             "value": {"@path": "/regions"}},
+            {"id": "budget", "component": "TextField", "label": "Budget in $", "variant": "number",
+             "placeholder": "For example 250", "value": {"@path": "/budget"}},
+            {"id": "notes", "component": "TextField", "label": "Notes", "variant": "longText",
+             "placeholder": "What must the team know?", "value": {"@path": "/notes"}},
+            {"id": "go", "component": "Button", "label": "Start the rollout", "variant": "primary"},
+        ],
+        "dataModel": {"share": 25, "start": "2027-01-15T09:30", "regions": ["frankfurt", "us_east"],
+                      "notes": "Watch the error rate.\nStop at 1%."},
+    },
+}
+CARD_UNKNOWN_BLOCK: dict[str, Any] = {
+    "title": "Office map",
+    "text": "A map of the office.",
+    "card": {"components": [{"id": "root", "component": "Map"}]},
+}
+CARD_FORM: dict[str, Any] = {
+    "title": "Pick a planet",
+    "text": "Pick a planet: Mercury, Venus or Mars. Say if you want its moons too.",
+    "card": {
+        "components": [
+            {"id": "root", "component": "Column", "children": ["planet", "moons", "pick"]},
+            {"id": "planet", "component": "ChoicePicker", "label": "Planet",
+             "options": [{"label": "Mercury", "value": "mercury"}, {"label": "Venus", "value": "venus"},
+                         {"label": "Mars", "value": "mars"}],
+             "value": {"@path": "/planet"}},
+            {"id": "moons", "component": "CheckBox", "label": "Show moons", "value": {"@path": "/moons"}},
+            {"id": "pick", "component": "Button", "label": "Pick"},
+        ],
+    },
+}
+CARD_SERVER_PREFIX = "mobaide_cards_"
 
 MARKDOWN = """## Result
 
@@ -847,6 +965,7 @@ class FakeAgent:
         if method == "session/new":
             # agy works in its own working directory, whatever ``cwd`` says.
             sid = self.new_session(os.getcwd() if self.agy else params.get("cwd") or os.getcwd())
+            self.note_card_server(sid, params)
             self.hold_writer(sid)
             self.history[sid] = []
             self.loop.call_later(0.05, self.commands, sid)
@@ -888,6 +1007,7 @@ class FakeAgent:
             if read_thread(sid) is not None:
                 self.hold_writer(sid)
             self.new_session(params.get("cwd") or os.getcwd(), sid=sid, title="Earlier session")
+            self.note_card_server(sid, params)
             self.history[sid] = []
             stored = load_stored(sid)
             if stored is not None:
@@ -1362,7 +1482,10 @@ class FakeAgent:
         if self.junie and "nomodel" in lower:
             raise _RpcError(-32002, "No models are currently available for submission", {"reason": "model_not_available"})
         ok = True
-        if "subagent" in lower and self.cursor:
+        words = {word.strip(".,:;!?") for word in lower.split()}
+        if words & {"card", "cards"} and (self.codex or not (self.agy or self.opencode or self.copilot or self.cursor or self.junie or self.pi)):
+            ok = await self.cards(sid, ask="permission" in lower)
+        elif "subagent" in lower and self.cursor:
             ok = await self.cursor_subagents(sid)
         elif "subagent" in lower:
             ok = await self.rfd_subagents(sid, ask="permission" in lower)
@@ -1531,6 +1654,85 @@ class FakeAgent:
     def tool_id(self, name: str) -> str:
         self.tool_seq += 1
         return f"{name}-{self.tool_seq}"
+
+    def note_card_server(self, sid: str, params: dict[str, Any]) -> None:
+        """The card server that the client lent in ``mcpServers``, if any."""
+        for server in params.get("mcpServers") or []:
+            name = server.get("name") if isinstance(server, dict) else None
+            if isinstance(name, str) and name.startswith(CARD_SERVER_PREFIX):
+                self.sessions[sid]["card_server"] = name
+
+    async def cards(self, sid: str, *, ask: bool) -> bool:
+        server = self.sessions[sid].get("card_server")
+        if server is None:
+            return await self.stream(sid, "This chat has no card tool.")
+        if not await self.stream(sid, "Here is the release check."):
+            return False
+        for arguments in (CARD_ALL_BLOCKS, CARD_MORE_BLOCKS, CARD_UNKNOWN_BLOCK, CARD_FORM):
+            partial = arguments is CARD_FORM
+            if not await self.card_call(sid, server, arguments, partial=partial, ask=ask and partial):
+                return False
+        return await self.stream(sid, "Pick a planet in the card.")
+
+    async def card_call(self, sid: str, server: str, arguments: dict[str, Any], *, partial: bool, ask: bool) -> bool:
+        """One ``show_card`` call, answered by the tool server's own code."""
+        from mobaide.acp.cards.server import handle
+
+        tool = self.tool_id("card")
+        title = f"{server}: show_card"
+        name = f"mcp__{server}__show_card"
+        first = {"title": arguments["title"]} if partial else arguments
+
+        def raw_input(args: dict[str, Any]) -> dict[str, Any]:
+            return {"server": server, "tool": "show_card", "arguments": args} if self.codex else args
+
+        start: dict[str, Any] = {"sessionUpdate": "tool_call", "toolCallId": tool, "title": title,
+                                 "kind": "execute" if self.codex else "other", "status": "pending",
+                                 "rawInput": raw_input(first)}
+        if not self.codex:
+            start.update({"name": name, "_meta": {"claudeCode": {"toolName": name}}})
+        self.update(sid, start)
+        await asyncio.sleep(0.1)
+        if partial:
+            self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tool, "rawInput": raw_input(arguments)})
+            await asyncio.sleep(0.1)
+        if ask and not await self.ask_card(sid, tool, title, name, server, arguments):
+            self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "failed",
+                              "rawOutput": "The user refused the card"})
+            return not self.stopped(sid)
+        self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "in_progress"})
+        reply = handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": "show_card", "arguments": arguments}})
+        result = (reply or {}).get("result") or {}
+        status = "failed" if result.get("isError") else "completed"
+        if self.codex:
+            done: dict[str, Any] = {"rawOutput": {"result": result}}
+        else:
+            done = {"content": [{"type": "content", "content": block} for block in result.get("content") or []]}
+        self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tool, "status": status, **done})
+        return not self.stopped(sid)
+
+    async def ask_card(self, sid: str, tool: str, title: str, name: str, server: str, arguments: dict[str, Any]) -> bool:
+        """Ask to run a card call, as each adapter asks for an MCP tool."""
+        if self.codex:
+            params: dict[str, Any] = {
+                "sessionId": sid,
+                "toolCall": {"toolCallId": tool, "kind": "execute", "status": "pending"},
+                "_meta": {"is_mcp_tool_approval": True},
+                "options": [{"optionId": "approve_once", "name": "Allow", "kind": "allow_once"},
+                            {"optionId": "cancel", "name": "Cancel", "kind": "reject_once"}],
+            }
+        else:
+            params = {
+                "sessionId": sid,
+                "toolCall": {"toolCallId": tool, "title": title, "kind": "other", "rawInput": arguments,
+                             "_meta": {"claudeCode": {"toolName": name, "mcpServer": {"name": server, "source": "dynamic"}}}},
+                "options": [{"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+                            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}],
+            }
+        result = await self.call("session/request_permission", params)
+        outcome = (result or {}).get("outcome") or {}
+        return outcome.get("outcome") == "selected" and outcome.get("optionId") in ("allow", "approve_once")
 
     async def tools(self, sid: str) -> bool:
         read, edit, run, search = (self.tool_id(n) for n in ("read", "edit", "exec", "search"))

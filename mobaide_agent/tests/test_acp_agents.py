@@ -479,6 +479,9 @@ class TestPrepare:
         assert plan.title == "Tests"
         assert plan.created_files == ["/work/.mcp.json"]
         assert launcher.built[0][2] is None
+        # No chat gets the card tool by itself; a Claude chat that gets it
+        # names it in the Agent SDK's allowedTools.
+        assert (plan.rich_answers, plan.sdk_allowed_tools) == (False, True)
 
     async def test_missing_claude_binary_leaves_the_adapter_default(self, bin_dir):
         spec = ClaudeChatSpec(FakeLauncher(binary=None), command_override="adapter")
@@ -716,10 +719,11 @@ class TestClaudeConfigIntents:
 
 
 class _StubSpec:
-    def __init__(self, available, resume=True, live=False):
+    def __init__(self, available, resume=True, live=False, rich_answers=False):
         self._available = available
         self.supports_resume = resume
         self.live_sessions = live
+        self.rich_answers = rich_answers
 
     def available(self):
         if isinstance(self._available, Exception):
@@ -736,12 +740,24 @@ class TestCapabilitiesAndRegistry:
                 "broken": _StubSpec(RuntimeError("probe failed")),
                 "other": _StubSpec(True, resume=False),
                 "live": _StubSpec(True, live=True),
+                "cards": _StubSpec(True, rich_answers=True),
             }
         )
         assert caps == {
-            "claude": {"resume": True, "live": False, "code_mode": False},
-            "other": {"resume": False, "live": False, "code_mode": False},
-            "live": {"resume": True, "live": True, "code_mode": False},
+            "claude": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "other": {"resume": False, "live": False, "code_mode": False, "rich_answers": False},
+            "live": {"resume": True, "live": True, "code_mode": False, "rich_answers": False},
+            "cards": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
+        }
+
+    def test_the_relay_switch_turns_rich_answers_off_for_every_kind(self):
+        specs = {"claude": _StubSpec(True, rich_answers=True), "other": _StubSpec(True)}
+
+        caps = build_chat_capabilities(specs, rich_answers=False)
+
+        assert caps == {
+            "claude": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "other": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
         }
 
     def test_capabilities_say_which_chats_honour_code_mode(self, bin_dir):
@@ -912,6 +928,7 @@ class TestCodexPrepare:
         assert plan.shared_host is False
         assert isinstance(plan.trust, CodexFolderTrust)
         assert plan.trust.is_trusted() is True
+        assert (plan.rich_answers, plan.sdk_allowed_tools) == (False, False)
 
     async def test_a_chat_is_built_without_the_sign_in_check(self, bin_dir, tmp_path):
         launcher = FakeCodexLauncher()
@@ -1401,7 +1418,9 @@ class TestOpenCodePrepare:
         # Stored sessions can be continued; a session open in the terminal UI
         # too is not kept in sync live.
         assert build_chat_capabilities(found) == {
-            "opencode": {"resume": True, "live": False, "code_mode": True}
+            "opencode": {
+                "resume": True, "live": False, "code_mode": True, "rich_answers": False,
+            }
         }
         assert build_chat_capabilities(missing) == {}
 

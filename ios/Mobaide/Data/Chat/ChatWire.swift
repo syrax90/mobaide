@@ -139,6 +139,18 @@ struct ChatToolCall: Equatable, Sendable {
     var content: [ChatContentPart]
     var input: String?
     var subagentId: String? = nil
+    /// The checked card of a completed `show_card` call; nil on every other
+    /// item and for a card this client must not draw (the row then shows the
+    /// card's text version from `content`).
+    var card: ChatCard? = nil
+    /// The item has a `card` that this client does not draw (a newer catalog,
+    /// or over a limit): it shows as a tool row, but it is still part of the
+    /// answer and no step.
+    var unreadCard = false
+
+    /// The item has a `card` on the wire, drawn or not: part of the answer, so
+    /// no step (PROTOCOL.md "Rich answers", Steps).
+    var hasCard: Bool { card != nil || unreadCard }
 
     var diffStats: (added: Int, removed: Int)? {
         guard ["edit", "delete", "move"].contains(kind) else { return nil }
@@ -219,6 +231,10 @@ struct ChatItem: Identifiable, Equatable, Sendable, Decodable {
         case "thought":
             body = .thought(text: text)
         case "tool":
+            let rawCard = c.value(JSONValue.self, "card")
+            let card = rawCard.flatMap(ChatCard.init(json:))
+            var unreadCard = false
+            if case .object? = rawCard { unreadCard = card == nil }
             body = .tool(ChatToolCall(
                 title: c.string("title") ?? "",
                 kind: c.string("kind") ?? "other",
@@ -227,7 +243,9 @@ struct ChatItem: Identifiable, Equatable, Sendable, Decodable {
                 locations: c.list(ChatLocation.self, "locations"),
                 content: c.list(ChatContentPart.self, "content"),
                 input: c.string("input"),
-                subagentId: c.string("subagent_id")
+                subagentId: c.string("subagent_id"),
+                card: card,
+                unreadCard: unreadCard
             ))
         case "notice":
             body = .notice(severity: c.string("severity") ?? "info", title: c.string("title") ?? "", text: text)

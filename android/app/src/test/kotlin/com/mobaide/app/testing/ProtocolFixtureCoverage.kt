@@ -1,5 +1,6 @@
 package com.mobaide.app.testing
 
+import com.mobaide.app.data.chat.CardActionFixtureTest
 import com.mobaide.app.data.chat.ChatFramesFixtureTest
 import com.mobaide.app.data.network.AutoScanFramesFixtureTest
 import com.mobaide.app.data.network.RelayMappingFixtureTest
@@ -29,6 +30,7 @@ internal object ProtocolFixtureCoverage {
      */
     val covered: Map<String, String> = mapOf(
         "ansi/ansi_sgr.json" to AnsiSgrFixtureTest::class.java.name,
+        "cards/actions.json" to CardActionFixtureTest::class.java.name,
         "frames/autoscan_frames.json" to AutoScanFramesFixtureTest::class.java.name,
         "frames/chat_frames.json" to ChatFramesFixtureTest::class.java.name,
         "frames/terminal_frames.json" to TerminalFramesFixtureTest::class.java.name,

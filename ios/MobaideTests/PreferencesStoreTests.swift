@@ -125,6 +125,20 @@ final class PreferencesStoreTests: XCTestCase {
         XCTAssertEqual(older?.terminalUI, false)
     }
 
+    func testRichAnswersRoundTripInTheClaudeCodeAndCodexBucketsAndAnOlderBlobReadsAsOff() {
+        store.setLastUsedClaudeOptions(ClaudeLaunchPrefs(richAnswers: true))
+        store.setLastUsedCodexOptions(CodexLaunchPrefs(richAnswers: true))
+        XCTAssertEqual(store.getLastUsedClaudeOptions()?.richAnswers, true)
+        XCTAssertEqual(store.getLastUsedCodexOptions()?.richAnswers, true)
+
+        defaults.set(#"{"effort":"medium","codeMode":true}"#, forKey: PreferencesStore.keyLastUsedClaudeOptions)
+        defaults.set(#"{"sandbox":"read-only"}"#, forKey: PreferencesStore.keyLastUsedCodexOptions)
+        let olderClaude = store.getLastUsedClaudeOptions()
+        XCTAssertEqual(olderClaude?.codeMode, true)
+        XCTAssertEqual(olderClaude?.richAnswers, false)
+        XCTAssertEqual(store.getLastUsedCodexOptions()?.richAnswers, false)
+    }
+
     func testCodexBlobSavedWithRetiredUntrustedApprovalRestoresAsOnRequest() {
         defaults.set(
             #"{"sandbox":"read-only","approval":"untrusted","reasoningEffort":"medium"}"#,

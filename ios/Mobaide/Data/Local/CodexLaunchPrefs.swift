@@ -12,6 +12,8 @@ struct CodexLaunchPrefs: Codable, Equatable, Sendable {
     let reasoningEffort: String
     /// The classic terminal instead of the chat view.
     let terminalUI: Bool
+    /// Rich answers (beta) for a chat session; an older blob reads as off.
+    let richAnswers: Bool
 
     init(
         model: String? = nil,
@@ -20,7 +22,8 @@ struct CodexLaunchPrefs: Codable, Equatable, Sendable {
         fullAuto: Bool = false,
         autoReview: Bool = false,
         reasoningEffort: String = "high",
-        terminalUI: Bool = false
+        terminalUI: Bool = false,
+        richAnswers: Bool = false
     ) {
         self.model = model
         self.sandbox = sandbox
@@ -29,6 +32,7 @@ struct CodexLaunchPrefs: Codable, Equatable, Sendable {
         self.autoReview = autoReview
         self.reasoningEffort = reasoningEffort
         self.terminalUI = terminalUI
+        self.richAnswers = richAnswers
     }
 }
 
@@ -44,6 +48,7 @@ extension CodexLaunchPrefs {
         autoReview = try container.decodeIfPresent(Bool.self, forKey: .autoReview) ?? false
         reasoningEffort = try container.decodeIfPresent(String.self, forKey: .reasoningEffort) ?? "high"
         terminalUI = try container.decodeIfPresent(Bool.self, forKey: .terminalUI) ?? false
+        richAnswers = try container.decodeIfPresent(Bool.self, forKey: .richAnswers) ?? false
     }
 }
 

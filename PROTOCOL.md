@@ -1184,6 +1184,88 @@ No version change: one additive flag in ``capabilities.chat``, and one refusal r
 * Continue sends the toggle as it stands, as for Pi and OpenCode: with Code Mode on it also checks the version, and a New conversation in that chat starts in Code Mode.
 * Clients send ``code_mode: true`` with ``ui: "chat"`` (new session, Continue, Auto Scan) only when ``capabilities.chat.claude.code_mode`` is ``true``, and show the Claude Code Mode toggle in the chat view only then. An old agent answers ``422`` to a session start and ignores the field in an Auto Scan start.
 
+### Delta 2026-12-21: Rich answers (cards)
+
+No version change: one optional create field, one chat state key, one optional `tool` item field and two capability keys. The relay adds one `auth_ok` capability key. Old clients keep working: they show the text version.
+
+A chat session of Claude Code or Codex can get the `show_card` tool (an MCP stdio server that the PC agent lends to the session, `mobaide/acp/cards/`). The model calls it to add a card to its answer: a small layout in A2UI v1.0 shape with blocks from one fixed catalog. The card is model output: the PC agent checks every card again before it goes on the wire.
+
+| Where | Change |
+|-------|--------|
+| `POST /api/sessions`, `create_session` | `rich_answers`: `true` \| `false` \| null (null = off). Chat only: lend the tool to this session. Ignored for a terminal session and for an agent kind whose capability is not `true`. Auto Scan never sets it. A fork copies it; Restart and New conversation keep it, and so does a chat that comes back after an agent restart. There is no toggle in a running session. |
+| Agent `GET /api/version` | `capabilities.chat.<kind>.rich_answers`: `true` for `claude` and `codex` while the relay's kill switch allows it, else `false`. Missing = an older agent: no cards. |
+| Central `GET /api/version` | `capabilities.rich_answers`: the kill switch `RICH_ANSWERS_ENABLED` (default `true`). |
+| Relay `auth_ok` | `capabilities.rich_answers`: the same switch. Only an explicit `false` turns cards off on the agent; a relay that sends no key allows them. An agent that clients reach only on the LAN never sees the switch and keeps cards on. |
+| State key `rich_answers` | `true` when the agent process of this session got the tool, else `false`. Set at each start (also Restart and New conversation). Missing = an older agent. |
+| `tool` item field `card` | The checked card of a `show_card` call that completed: `{version: "1.0", catalogId: "mobaide.com:cards.v1", title, components, dataModel}`. Absent on every other item. |
+
+* **Kill switch.** When the relay reports `false`, the agent reports `rich_answers: false` for every kind and lends the tool to no session that starts, restarts or loads from then on. A session that runs keeps its tool until its agent process restarts. A chat that was open when the PC agent stopped while the switch was `false` comes back without the tool, also when the switch is `true` again. Clients offer the opt-in only when the central capability and the agent capability of that kind are both `true`.
+* **Which calls.** A tool call is a card call when it names `show_card` of a server named `mobaide_cards_<6 hex>`: claude-agent-acp in `name` or `_meta.claudeCode.toolName` (`mcp__<server>__show_card`), codex-acp in `rawInput` `{server, tool, arguments}`. The server name of any session counts: a reloaded or forked chat replays its calls under the name they had then.
+* **The item of a card call.** `kind: "other"` and no `input` or `subtitle`, at every status. While it runs, the input can still be partial: `title` is "Show card" and there is no `card`. At `completed`, the PC agent checks the whole input from the raw update (not the 2 KB `input` cut) with the tool server's own checker, once. When it passes, the item gets `title` = the card's title, `card`, and `content` = one `text` part with the card's text version. A `failed` or `cancelled` call, a call that fails the check, a card over 32 KB as JSON (the defaults the check fills in count), and the call of a subagent (a child session, or a Claude call with `_meta.claudeCode.parentToolUseId`) get no `card`: their `content` is the text version, or "The card was not shown:" and the reasons when the text version fails its own check. Later updates of a call that ended change nothing. A call that the PC agent ends itself (a stopped turn, a dead agent) shows its text version and still takes the adapter's own end if one comes.
+* **Replay.** A `session/load` replay rebuilds each card from the replayed input and checks it again. Cards in the history show whatever `rich_answers` is now.
+* **Steps.** A `tool` item with `card` is not a step: a snapshot drops it only after the other tool calls and thoughts, and clients do not fold it into a group of steps. Its size counts against the snapshot bound as for any item.
+* **Permission fallback.** A permission request for the card tool of this session's own server is answered with the `allow_once` option, without a request card or an alert: the user's own settings can still ask for it (an ask rule wins over `allowedTools`; Codex asks for MCP tools by its own rules). Only for the exact server and tool (Claude: `toolCall._meta.claudeCode.toolName` and `mcpServer.name`; Codex: `_meta.is_mcp_tool_approval` and the tool call it reported before with `rawInput.server` and `rawInput.tool`), never for a decision request, and never for a subagent's request. Every other request is asked as before.
+
+#### The card
+
+A2UI v1.0 shape: `components` is a flat list; each component has `id` (a UAX #31 identifier, at most 64 characters), `component` (the block name), its own fields, and optionally `@accessibility` `{label?, description?}`. The component with the id `root` is drawn first. A container names its children by id. Every component except `root` has exactly one parent, and the tree is at most 8 levels deep. `dataModel` maps a path name to the start value of the input bound to `{"@path": "/<name>"}`.
+
+| Block | Fields (default) |
+|-------|------------------|
+| `Text` | `text` (Markdown, ≤ 2,000 characters), `variant`: `body` \| `caption` (`body`) |
+| `Heading` | `text` (one line), `level`: 1 \| 2 \| 3 (2) |
+| `Row`, `Column`, `List` | `children`: 1–20 ids |
+| `Card` | `child`: one id |
+| `Divider` | — |
+| `Icon` | `name`: one of `add`, `arrowForward`, `attachFile`, `check`, `close`, `delete`, `download`, `edit`, `error`, `folder`, `help`, `info`, `lock`, `play`, `refresh`, `search`, `settings`, `star`, `stop`, `warning` |
+| `Button` | `label` (one line), `variant`: `default` \| `primary` (`default`). No action: every button sends the action message below. |
+| `ChoicePicker` | `label`, `variant`: `mutuallyExclusive` \| `multipleSelection` (`mutuallyExclusive`), `displayStyle`: `checkbox` \| `chips` (`checkbox`), `filterable` (`false`): a search field above the options, `options`: 2–12 `{label, value}`, or 2–30 when `filterable`, `value`: a binding. Start value: a list of option values. |
+| `CheckBox` | `label`, `value`: a binding. Start value: `true` \| `false`. |
+| `TextField` | `label`, `variant`: `shortText` \| `longText` (many lines) \| `number` (a numeric keyboard) (`shortText`), `placeholder` (one line, optional: a hint, never a value and never sent), `value`: a binding. Start value: a string on one line, ≤ 500 characters; for `longText` ≤ 2,000 characters with line breaks allowed; for `number` a decimal number such as `"2.5"`. |
+| `Slider` | `label`, `min` (0), `max`, `steps` (optional), `value`: a binding. Whole numbers from −1,000,000,000 to 1,000,000,000, `min` < `max`. `steps` is the number of equal parts, 1–100, and divides `max` − `min` evenly: the stops are `min`, `min` + (`max` − `min`) / `steps`, … `max`. Without it each whole number is a stop, and the range is at most 100 wide. Start value: a whole number that is a stop. |
+| `DateTimeInput` | `label`, `enableDate` (`false`), `enableTime` (`false`), at least one of them `true`, `value`: a binding. Start value: a string in the form the flags name: `YYYY-MM-DD`, `HH:mm` or `YYYY-MM-DDTHH:mm`, with a real date. Local wall-clock time, no time zone. |
+| `Stat` | `text` (the figure, ≤ 40 characters), `label`, `tone` (`neutral`) |
+| `Tag` | `text` (≤ 40 characters), `tone`: `neutral` \| `ok` \| `warn` \| `bad` (`neutral`) |
+| `Progress` | `label`, `percent`: a whole number 0–100, `tone` (`neutral`) |
+| `Tabs` | `tabs`: 2–6 `{title, child}` (`title` one line, ≤ 40 characters; `child` one id). One tab is drawn at a time, the first one at the start. No input and no `Tabs` under it, at any depth. |
+| `Table` | `columns`: 2–5 header texts, `rows`: 1–15 lists of cell texts, each with one cell per column. Plain text on one line, ≤ 80 characters; a cell can be empty, a header cannot. |
+
+* The agent sends every default filled in. Labels are one line of at most 120 characters, a card title at most 80, the text version at most 4,000.
+* The inputs are `ChoicePicker`, `CheckBox`, `TextField`, `Slider` and `DateTimeInput`. Each has its own path.
+* Limits of a card: at most 60 components, 4 buttons, one of them `primary`, and 8,000 characters of text in all: texts, labels, option labels, tab titles, headers, cells, placeholders, `@accessibility` texts and the string start values. A card with inputs has a Button. No string holds a URL, a control character or a hidden character (bidi overrides and the like), so a card has no links: they go in the answer.
+* The tool input is at most 32 KB as compact JSON, and so is `card` on the wire.
+* **Clients** ignore every key they do not know, in `card`, a component, an option or `@accessibility`: a newer agent can add one. A card whose `version` is not `1.0` or whose `catalogId` is another, or that has a component of a type the client does not know, is not drawn: the client shows the item as a normal tool row with its text version. Markdown in `Text` is drawn as in agent messages, without links or images.
+* Clients check each component again with the rules above. A component that fails them is left out with the blocks under it, and so is an input or a `Tabs` under a `Tabs`; a tab whose `child` is left out goes too. A fixed value that the client does not know (`variant`, `displayStyle`, `tone`, `level`) takes the default, a bad `placeholder` or `@accessibility` text is dropped, and a bad start value counts as none.
+* Inputs are local to the client's view. They are not sent until a Button is tapped, not synced to other clients and not stored. The same holds for the selected tab and the filter text of a `filterable` picker. The filter matches a part of an option label in any case; an option it hides stays chosen.
+* Clients cap what the user types: 2,000 characters for `longText`, 500 for the other fields. They do not check that a `number` field holds a number.
+* A `Table` that is wider than the card scrolls sideways in a region of its own.
+* Differences from the A2UI basic catalog: `Heading`, `Stat`, `Tag`, `Progress` and `Table` are Mobaide's own blocks; `Slider` values are whole numbers; `DateTimeInput` has no `min` / `max`; every input needs a `label`; `Tabs` has 2–6 tabs; there is no `@checks`, no `weight`, no `obscured` field and no `borderless` Button.
+
+#### Action message rule
+
+A tap on a Button sends one `prompt` command (never `respond`), so it queues while a turn runs. Its `text`:
+
+* line 1: the label of the tapped Button;
+* then one line per input of the card, in tree order (depth first from `root`, children in order), as `<label>: <value>`:
+  * `CheckBox`: `Yes` or `No`;
+  * `ChoicePicker`: the labels of the chosen options in the order of `options`, joined by `, `, or `None`;
+  * `TextField` of any variant: the text with each line break made a space, then trimmed; no line when it is empty;
+  * `Slider`: the whole number, without separators;
+  * `DateTimeInput`: the value in the fixed form of its flags; no line when it is unset.
+* An input the user did not change has its start value from `dataModel`, else the empty value (`false`, none, empty, `min` for a `Slider`, unset for a `DateTimeInput`).
+* Only labels and visible text: never ids, option values or paths. No input can be under `Tabs`, so a tap never sends a value from a tab that is not drawn.
+* The text is cut to its first 4,000 Unicode code points.
+
+After a tap, the client disables the buttons of that card in its own view. It does not send or store that state.
+
+#### Old clients
+
+A client that knows no `card` field shows the item as a tool row: the title of the card and its text version. A client that does not know the `rich_answers` key or capability never sends the field, so its sessions get no tool.
+
+#### Fixtures
+
+`tests/protocol_fixtures/frames/chat_frames.json`: `events_card` (a card with the first 14 blocks and the state key; it names none of the later options, so they take their defaults), `events_card_more_blocks` (the other five blocks and every option), `events_card_unknown_fields` (keys a client must ignore), `events_card_failed` (a refused call: no `card`), `snapshot_card_replayed` (a card in a reloaded chat with `rich_answers: false`). `tests/protocol_fixtures/cards/actions.json`: cards, the user's values and the tapped Button → the action message. The fake agent's `card` scenario (`MOBAIDE_ENV=test`) makes the calls of those two cards, a call the tool refuses, and a form call whose input comes partial first; `card permission` asks for the form's call first.
+
 ### Delta 2026-12-22: read-only shell commands and Send now in Copilot chats
 
 No version change and no wire change between the clients and the agent. Only what the agent sends to ``copilot --acp`` changes.
@@ -2290,8 +2372,8 @@ Chat sessions use the same `/ws/session/{id}` and `CH_SESSION_IO` channel. Two f
 | `events` | `epoch`, `seq`, `events[]` with own `seq` | Apply in order: `item` (upsert by `id`), `append` (add `text` to an item), `remove` (drop the item with that `id`; an unknown `id` is a no-op), `state` (shallow-merge `patch`). Skip an unknown event type but count its `seq`. On a gap or another epoch, send `sync`. |
 | `result` | `id`, `ok`, `data?`, `error?` | Resolve the command with that `id`; ignore others. |
 
-* State keys: `status`, `error`, `agent`, `title`, `cwd`, `acp_session_id`, `config`, `commands`, `usage`, `plan`, `requests`, `queue`, `prompt_caps`, `turn_started_at`, `cancelling`, `steering` (Delta 2026-11-08), `background` (Delta 2026-11-16), `new_conversation` (Delta 2026-11-18), `limit_wait` (Delta 2026-11-21), `prompt_suggestions` (Delta 2026-11-27), `fork` (Delta 2026-11-27 "fork a chat"), `retry` (Delta 2026-12-08 "chat retry status"), `queue_held` (Delta 2026-12-24 "open chats come back"), `plan_usage` (Delta 2026-12-24 "plan usage in chat").
-* Item types: `user`, `agent` (`fork_point`: Delta 2026-11-27 "fork a chat"), `thought`, `tool`, `notice`, `compaction`, `turn_end`, `error`, `subagent` (Delta 2026-11-25). Tool content parts: `text`, `diff` (a unified diff the agent computes), `image`, `link`, `resource`, `terminal`.
+* State keys: `status`, `error`, `agent`, `title`, `cwd`, `acp_session_id`, `config`, `commands`, `usage`, `plan`, `requests`, `queue`, `prompt_caps`, `turn_started_at`, `cancelling`, `steering` (Delta 2026-11-08), `background` (Delta 2026-11-16), `new_conversation` (Delta 2026-11-18), `limit_wait` (Delta 2026-11-21), `prompt_suggestions` (Delta 2026-11-27), `fork` (Delta 2026-11-27 "fork a chat"), `retry` (Delta 2026-12-08 "chat retry status"), `rich_answers` (Delta 2026-12-21 "Rich answers (cards)"), `queue_held` (Delta 2026-12-24 "open chats come back"), `plan_usage` (Delta 2026-12-24 "plan usage in chat").
+* Item types: `user`, `agent` (`fork_point`: Delta 2026-11-27 "fork a chat"), `thought`, `tool` (`card`: Delta 2026-12-21 "Rich answers (cards)"), `notice`, `compaction`, `turn_end`, `error`, `subagent` (Delta 2026-11-25). Tool content parts: `text`, `diff` (a unified diff the agent computes), `image`, `link`, `resource`, `terminal`.
 * Bounds: text parts 32 KB, message texts 256 KB, diffs 48 KB / 1 200 lines, a snapshot ~2 MB (`truncated` marks dropped older items).
 * Attention works as for terminal sessions: a pending request raises `awaiting_permission`, a finished turn `turn_finished`, an agent exit `ended` (`exit_reason: process_exited`). A Claude chat raises `turn_finished` from Claude Code hooks (Delta 2026-11-15). An RPC error on the user's own prompt raises `turn_failed` (not after Stop, not on process death, not when a queued prompt starts next, not when a usage-limit wait is armed (Delta 2026-11-21)).
 

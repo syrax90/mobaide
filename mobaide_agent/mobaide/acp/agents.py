@@ -368,6 +368,15 @@ class ChatLaunchPlan:
     # blocks next to the text. Off for an agent that mishandles them: it then
     # gets the ``@path`` in the text only.
     prompt_links: bool = True
+    # Lend the ``show_card`` tool to the session (see :mod:`.cards.lend`):
+    # the agent can then add a card to its answer. The user's choice at
+    # create time (``SessionConfig.rich_answers``), for an agent whose spec
+    # has ``rich_answers``.
+    rich_answers: bool = False
+    # The agent takes the Agent SDK's ``allowedTools`` (claude-agent-acp): a
+    # tool that Mobaide lends is named there, so the agent runs it without
+    # asking. A deny or ask rule in the user's own settings still wins.
+    sdk_allowed_tools: bool = False
     # The least time the agent process gets to exit once its input is closed,
     # on every close but the user's Force stop (seconds).
     min_close_grace: float = 0.0
@@ -385,6 +394,9 @@ class ChatAgentSpec(Protocol):
     lists_all_folders: bool
     # ``session/list`` matches its ``cwd`` filter to the exact real path.
     lists_real_folder: bool
+    # A chat of this agent may get the ``show_card`` tool
+    # (``ChatLaunchPlan.rich_answers``): checked with the real agent.
+    rich_answers: bool
 
     def available(self) -> bool: ...
 
@@ -865,6 +877,7 @@ class _ChatSpecBase:
     live_sessions = False
     lists_all_folders = False
     lists_real_folder = False
+    rich_answers = False
     command_env = ""
     fake_flavor: str | None = None
 
@@ -996,6 +1009,7 @@ class ClaudeChatSpec(_AdapterSpec):
 
     kind = "claude"
     display_name = "Claude Code"
+    rich_answers = True
     supports_code_mode = True
     adapter = CLAUDE_ADAPTER
     command_env = CLAUDE_ACP_COMMAND_ENV
@@ -1098,6 +1112,7 @@ class ClaudeChatSpec(_AdapterSpec):
             ),
             subagents=True,
             fork_at_answer=True,
+            sdk_allowed_tools=True,
         )
 
     def _claude_bin(self) -> str | None:
@@ -1134,6 +1149,7 @@ class CodexChatSpec(_AdapterSpec):
 
     kind = "codex"
     display_name = "Codex"
+    rich_answers = True
     adapter = CODEX_ADAPTER
     command_env = CODEX_ACP_COMMAND_ENV
     fake_flavor = "codex"
@@ -2166,9 +2182,12 @@ def build_chat_agents(
     return specs
 
 
-def build_chat_capabilities(specs: Mapping[str, ChatAgentSpec]) -> dict[str, dict[str, bool]]:
+def build_chat_capabilities(
+    specs: Mapping[str, ChatAgentSpec], *, rich_answers: bool = True
+) -> dict[str, dict[str, bool]]:
     """``capabilities.chat`` for ``GET /api/version``: one entry per agent
-    kind that can start in the chat UI on this host."""
+    kind that can start in the chat UI on this host. ``rich_answers`` False
+    (the relay's kill switch) turns that key off for every kind."""
     caps: dict[str, dict[str, bool]] = {}
     for kind, spec in specs.items():
         try:
@@ -2176,6 +2195,7 @@ def build_chat_capabilities(specs: Mapping[str, ChatAgentSpec]) -> dict[str, dic
                 caps[kind] = {
                     "resume": spec.supports_resume,
                     "live": bool(getattr(spec, "live_sessions", False)),
+                    "rich_answers": rich_answers and bool(getattr(spec, "rich_answers", False)),
                     "code_mode": bool(getattr(spec, "supports_code_mode", False)),
                 }
         except Exception:

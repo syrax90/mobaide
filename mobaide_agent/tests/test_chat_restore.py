@@ -169,6 +169,7 @@ class _Spec:
 
     display_name = "Fake Agent"
     supports_resume = True
+    rich_answers = False
 
     def __init__(self, kind: str) -> None:
         self.kind = kind
@@ -409,6 +410,21 @@ class TestIdleChat:
 
         assert (_state(back)["status"], back.to_info().attention) == ("ready", None)
         assert _alerts(back) == []
+
+    @pytest.mark.parametrize("allowed", [True, False])
+    async def test_it_keeps_rich_answers_unless_the_relay_had_turned_them_off(
+        self, computer, allowed
+    ):
+        computer.specs["claude"].rich_answers = True
+        chat = await computer.open(rich_answers=True)
+        await _ran_a_turn(chat)
+        assert _state(chat)["rich_answers"] is True
+        computer.manager.rich_answers_allowed = allowed
+
+        # The new process has not heard from the relay yet.
+        chat = await computer.reboot()
+
+        assert _state(chat)["rich_answers"] is allowed
 
     async def test_it_is_listed_before_its_agent_starts(self, computer):
         """A client that connects now must find the chat, or it closes the

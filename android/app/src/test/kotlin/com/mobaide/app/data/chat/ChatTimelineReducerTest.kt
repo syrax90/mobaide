@@ -1,7 +1,9 @@
 package com.mobaide.app.data.chat
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -34,6 +36,27 @@ class ChatTimelineReducerTest {
         content = emptyList(),
         input = null,
     )
+
+    /** A completed `show_card` call whose card is drawn. */
+    private fun cardTool(id: String) = tool(id, "completed").copy(
+        kind = "other",
+        card = ChatCard(
+            title = "Release check",
+            root = ChatCardNode(ChatCardBlock.Divider(ChatCard.ROOT_ID, null), emptyList()),
+            inputs = emptyList(),
+            blocks = mapOf(ChatCard.ROOT_ID to ChatCardBlock.Divider(ChatCard.ROOT_ID, null)),
+        ),
+    )
+
+    /** A completed `show_card` call whose card this client cannot draw (a newer catalog), decoded from the wire. */
+    private fun unreadCardTool(id: String) = ChatJson.item(
+        Json.parseToJsonElement(
+            """{"id":"$id","type":"tool","title":"Office map","kind":"other","status":"completed",""" +
+                """"content":[{"type":"text","text":"A map of the office."}],""" +
+                """"card":{"version":"2.0","catalogId":"mobaide.com:cards.v2","title":"Office map",""" +
+                """"components":[{"id":"root","component":"Map"}],"dataModel":{}}}""",
+        ).jsonObject,
+    ) as ChatItem.Tool
 
     private fun state(vararg pairs: Pair<String, Any>): JsonObject = JsonObject(
         pairs.associate { (key, value) ->
@@ -306,6 +329,32 @@ class ChatTimelineReducerTest {
         val timeline = reducer.timeline!!
         assertEquals(listOf("m:2"), timeline.items.map { it.id })
         assertFalse(timeline.truncated)
+    }
+
+    @Test
+    fun cap_dropsAToolCallWithACard_drawnOrNot_onlyAfterTheOtherSteps() {
+        val unread = unreadCardTool("card-2")
+        assertNull(unread.card)
+        assertTrue(unread.unreadCard)
+        assertEquals("A map of the office.", unread.cardText)
+        val reducer = loaded(
+            1,
+            listOf(user("u:0"), cardTool("card-1"), unread, tool("call-3", "completed"), thought("h:4"), agent("m:5")),
+            maxItems = 4,
+        )
+
+        val timeline = reducer.timeline!!
+        assertEquals(listOf("u:0", "card-1", "card-2", "m:5"), timeline.items.map { it.id })
+        assertFalse(timeline.truncated)
+
+        reducer.apply(events(ChatEvent.Upsert(2, agent("m:6"))))
+
+        assertEquals(
+            "a card is part of the answer",
+            listOf("card-1", "card-2", "m:5", "m:6"),
+            reducer.timeline!!.items.map { it.id },
+        )
+        assertTrue(reducer.timeline!!.truncated)
     }
 
     @Test
