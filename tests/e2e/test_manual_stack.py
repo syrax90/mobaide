@@ -466,6 +466,48 @@ def test_devices_command_runs_against_the_stack_agent_and_leaves_no_env_file(
     assert not env_file.exists()
 
 
+@pytest.mark.parametrize(
+    ("flags", "strict"),
+    [([], True), (["--compatible"], False), (["--unpaired", "--pairing-qr-v1"], False)],
+)
+def test_up_agents_accept_only_encrypted_devices_unless_asked(tmp_path, flags, strict):
+    """The mode of an earlier run in the same prefix must not leak into this one,
+    and browsers stay allowed: `--web` needs them."""
+    from mobaide.secure_channel.store import SecureSettings, secure_channel_dir
+
+    args = ms.build_parser().parse_args(["up", *flags])
+    stored = SecureSettings(secure_channel_dir(tmp_path))
+    for earlier in (None, not strict):
+        if earlier is not None:
+            stored.set_strict_mode(earlier)
+        ms.set_agent_mode(tmp_path, strict=ms.wants_strict_mode(args), allow_previews=False)
+        settings = SecureSettings(secure_channel_dir(tmp_path))
+        assert settings.strict_mode is strict
+        assert settings.refuse_browsers is False
+
+
+def test_devices_wsl_keeps_the_agent_token_off_the_command_line(monkeypatch, tmp_path):
+    state = {**ms.default_state(), "wsl_agent_id": "wsl-id", "wsl_agent_token": "wsl-secret",
+             "server_host": "0.0.0.0", "server_port": 9123,
+             "runtime": {"wsl_agent": {"distro": "Ubuntu", "user": "", "work": "/home/u/w"}}}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    seen = {}
+
+    def fake_call(command, *, env):
+        seen.update(command=command, env=env)
+        return 0
+
+    monkeypatch.setattr(ms.subprocess, "call", fake_call)
+    args = ms.build_parser().parse_args(
+        ["devices", "--state-dir", str(tmp_path), "--wsl", "remove", "1", "--yes"])
+
+    assert ms.cmd_devices(args) == 0
+    assert seen["command"][-4:] == ["/home/u/w", "remove", "1", "--yes"]
+    assert not any("wsl-secret" in part for part in seen["command"])
+    assert seen["env"]["RELAY_AGENT_TOKEN"] == "wsl-secret"
+    assert "RELAY_AGENT_TOKEN/u" in seen["env"]["WSLENV"].split(":")
+
+
 def _record_calls(monkeypatch) -> list:
     calls = []
 

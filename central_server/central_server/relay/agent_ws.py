@@ -239,11 +239,17 @@ async def agent_tunnel(websocket: WebSocket) -> None:
             # agent can stop sending a stream in plaintext when nobody reads it.
             # "preview": the agent may dial /ws/agent-preview; "preview_strict":
             # in strict mode too, which relays from before it refuse.
-            "capabilities": (
-                {"plaintext_streams": True, "preview": True, "preview_strict": True}
-                if preview_service is not None and preview_service.enabled
-                else {"plaintext_streams": True}
-            ),
+            # "rich_answers" false (the kill switch) stops the agent lending
+            # the card tool to chat sessions.
+            "capabilities": {
+                "plaintext_streams": True,
+                "rich_answers": config.rich_answers_enabled,
+                **(
+                    {"preview": True, "preview_strict": True}
+                    if preview_service is not None and preview_service.enabled
+                    else {}
+                ),
+            },
             "latest_agent_version": None,
             "manifest_body": None,
             "manifest_signature": None,

@@ -211,6 +211,9 @@ CODE_MODE_MIN_VERSION = (2, 1, 323)
 # The first release whose changelog names Code Mode sessions in the Agent SDK,
 # which the chat view runs on.
 CHAT_CODE_MODE_MIN_VERSION = (2, 1, 332)
+# The first release that reads a session's settings from stdin, where the
+# pinned chat adapter sends them. An older one exits at the start.
+CHAT_MIN_VERSION = (2, 1, 327)
 
 
 class ClaudeLauncher:

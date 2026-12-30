@@ -1,6 +1,12 @@
 package com.mobaide.app.ui.chat
 
+import com.mobaide.app.data.chat.ChatCard
+import com.mobaide.app.data.chat.ChatCardBlock
+import com.mobaide.app.data.chat.ChatCardNode
 import com.mobaide.app.data.chat.ChatItem
+import com.mobaide.app.data.chat.ChatJson
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -33,6 +39,18 @@ class ChatFocusViewTest {
 
     private fun ownedTool(id: String, subagentId: String) = tool(id).copy(subagentId = subagentId)
 
+    /** A completed `show_card` call whose card is drawn. */
+    private fun cardTool(id: String) = tool(id, "Release check").copy(
+        kind = "other",
+        status = "completed",
+        card = ChatCard(
+            title = "Release check",
+            root = ChatCardNode(ChatCardBlock.Divider(ChatCard.ROOT_ID, null), emptyList()),
+            inputs = emptyList(),
+            blocks = mapOf(ChatCard.ROOT_ID to ChatCardBlock.Divider(ChatCard.ROOT_ID, null)),
+        ),
+    )
+
     private fun card(subagentId: String, parent: String? = null, state: String = "running") = ChatItem.Subagent(
         id = "sa:$subagentId",
         subagentId = subagentId,
@@ -46,6 +64,16 @@ class ChatFocusViewTest {
         canCancel = false,
         plan = emptyList(),
     )
+
+    /** A completed `show_card` call whose card this client cannot draw (a newer catalog), decoded from the wire. */
+    private fun unreadCardTool(id: String) = ChatJson.item(
+        Json.parseToJsonElement(
+            """{"id":"$id","type":"tool","title":"Office map","kind":"other","status":"completed",""" +
+                """"content":[{"type":"text","text":"A map of the office."}],""" +
+                """"card":{"version":"2.0","catalogId":"mobaide.com:cards.v2","title":"Office map",""" +
+                """"components":[{"id":"root","component":"Map"}],"dataModel":{}}}""",
+        ).jsonObject,
+    ) as ChatItem.Tool
 
     private fun notice(id: String) = ChatItem.Notice(id, "info", "Loaded", "")
 
@@ -194,6 +222,29 @@ class ChatFocusViewTest {
         val loop = listOf(card("c1", "c2"), card("c2", "c1"), card("c3", "c1"))
         assertEquals(listOf("subagents:sa:c1 [sa:c1 sa:c2 sa:c3]"), outline(rows(loop, focus = false)))
         assertEquals(emptyMap<String, List<ChatItem.Subagent>>(), chatSubagentTree(loop).children)
+    }
+
+    @Test
+    fun aToolCallWithACard_showsInPlace_andTheMessageBeforeItFoldsOnlyWhenWorkFollows() {
+        val last = rows(listOf(user("u:1"), thought("t:2"), agent("m:3"), cardTool("card-4"), agent("m:5")))
+        assertEquals(listOf("u:1", "steps:t:2 ×1", "m:3", "card-4", "m:5"), outline(last))
+
+        val workAfter = rows(listOf(user("u:1"), agent("m:2"), cardTool("card-3"), tool("tool-4"), agent("m:5")))
+        assertEquals(listOf("u:1", "steps:m:2 ×1", "card-3", "steps:tool-4 ×1", "m:5"), outline(workAfter))
+
+        // A card this client cannot draw shows as a tool row, but it is still no step.
+        val unread = rows(listOf(user("u:1"), thought("t:2"), agent("m:3"), unreadCardTool("card-4"), agent("m:5")))
+        assertEquals(listOf("u:1", "steps:t:2 ×1", "m:3", "card-4", "m:5"), outline(unread))
+    }
+
+    @Test
+    fun aToolCallWithACard_isNoWork_andEndsARunOfSubagentCards() {
+        for (show in listOf(cardTool("show-2"), unreadCardTool("show-2"))) {
+            val items = listOf(user("u:1"), card("c1"), show, card("c3"), agent("m:4"))
+
+            assertEquals(listOf("u:1", "sa:c1", "show-2", "sa:c3", "m:4"), outline(rows(items, focus = false)))
+            assertEquals(listOf("u:1", "sa:c1", "show-2", "sa:c3", "m:4"), outline(rows(items)))
+        }
     }
 
     @Test

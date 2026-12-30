@@ -178,14 +178,21 @@ class TestLifecycle:
 
 
 class TestMessages:
-    def test_a_task_goes_to_the_recipient_and_an_answer_back_to_the_sender(self):
+    @pytest.mark.parametrize(
+        "above_the_answer",
+        ["", "<tools-used-before-summary>Bash</tools-used-before-summary>\n\n"],
+        ids=["answer-only", "claude-tools-line"],
+    )
+    def test_a_task_goes_to_the_recipient_and_an_answer_back_to_the_sender(self, above_the_answer):
+        """Claude Code stores a line for the model above the answer: a
+        reopened chat must not show it."""
         subs = Subagents()
         child = _announced(subs)
 
         assert subs.message(_message(ROOT, "c1", "Find the handler.")) is child
         # The child's own view of the same message changes nothing.
         assert subs.message(_message(ROOT, "c1", "Find the handler.")) is None
-        assert subs.message(_message("c1", ROOT, "It is in login.py.")) is child
+        assert subs.message(_message("c1", ROOT, f"{above_the_answer}It is in login.py.")) is child
 
         assert (child.task, child.result) == ("Find the handler.", "It is in login.py.")
 

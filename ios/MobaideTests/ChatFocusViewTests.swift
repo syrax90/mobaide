@@ -57,6 +57,31 @@ final class ChatFocusViewTests: XCTestCase {
         )))
     }
 
+    /// A finished `show_card` call whose card is drawn.
+    private func cardTool(_ id: String) -> ChatItem {
+        ChatItem(id: id, body: .tool(ChatToolCall(
+            title: "Pick a planet",
+            kind: "other",
+            status: "completed",
+            subtitle: nil,
+            locations: [],
+            content: [],
+            input: nil,
+            card: ChatCard(json: [
+                "version": "1.0", "catalogId": "mobaide.com:cards.v1", "title": "Pick a planet",
+                "components": [["id": "root", "component": "Button", "label": "Pick"]], "dataModel": [:],
+            ])
+        )))
+    }
+
+    /// A finished `show_card` call whose card this client cannot draw.
+    private func unreadCardTool(_ id: String) -> ChatItem {
+        guard case .tool(var call) = cardTool(id).body else { fatalError("not a tool item") }
+        call.card = nil
+        call.unreadCard = true
+        return ChatItem(id: id, body: .tool(call))
+    }
+
     private func notice(_ id: String) -> ChatItem {
         ChatItem(id: id, body: .notice(severity: "info", title: "Loaded", text: ""))
     }
@@ -186,6 +211,26 @@ final class ChatFocusViewTests: XCTestCase {
             ["u:1", "steps:t:2 ×3", "  t:2", "  m:3", "  tool-4", "m:5", "u:6", "steps:tool-7 ×1", "m:8"]
         )
         XCTAssertEqual(steps(result).map(\.open), [true, false])
+    }
+
+    func testAToolCallWithACardShowsInPlaceAndTheMessageBeforeItFoldsOnlyWhenWorkFollows() {
+        let last = rows([user("u:1"), thought("t:2"), agent("m:3"), cardTool("card-4"), agent("m:5")])
+        XCTAssertEqual(outline(last), ["u:1", "steps:t:2 ×1", "m:3", "card-4", "m:5"])
+
+        let workAfter = rows([user("u:1"), agent("m:2"), cardTool("card-3"), tool("tool-4"), agent("m:5")])
+        XCTAssertEqual(outline(workAfter), ["u:1", "steps:m:2 ×1", "card-3", "steps:tool-4 ×1", "m:5"])
+
+        let unread = rows([user("u:1"), thought("t:2"), agent("m:3"), unreadCardTool("card-4"), agent("m:5")])
+        XCTAssertEqual(outline(unread), ["u:1", "steps:t:2 ×1", "m:3", "card-4", "m:5"])
+    }
+
+    func testAToolCallWithACardIsNoWorkAndEndsARunOfSubagentCards() {
+        for show in [cardTool("show-2"), unreadCardTool("show-2")] {
+            let items = [user("u:1"), card("c1"), show, card("c3"), agent("m:4")]
+
+            XCTAssertEqual(outline(rows(items, focus: false)), ["u:1", "sa:c1", "show-2", "sa:c3", "m:4"])
+            XCTAssertEqual(outline(rows(items)), ["u:1", "sa:c1", "show-2", "sa:c3", "m:4"])
+        }
     }
 
     func testACardTakesItsToolCallsAndTheCardsNestedInItOutOfTheMainFlow() throws {

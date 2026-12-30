@@ -76,8 +76,10 @@ from mobaide.core.copilot_launcher import (
 )
 from mobaide.core.cursor_launcher import CursorBinaryNotFoundError, CursorOptions
 from mobaide.core.junie_launcher import JunieBinaryNotFoundError, JunieOptions
+from mobaide.core.models import SessionConfig
 from mobaide.core.opencode_launcher import OpenCodeBinaryNotFoundError, OpenCodeOptions
 from mobaide.core.pi_launcher import PiBinaryNotFoundError, PiOptions
+from mobaide.core.session_manager import SessionManager
 from mobaide.core.workspaces_config import WorkspaceConfig
 from tests.conftest import skip_if_not_linux
 from tests.git_repo_support import init_repo, requires_git, run_git_sync
@@ -479,6 +481,9 @@ class TestPrepare:
         assert plan.title == "Tests"
         assert plan.created_files == ["/work/.mcp.json"]
         assert launcher.built[0][2] is None
+        # No chat gets the card tool by itself; a Claude chat that gets it
+        # names it in the Agent SDK's allowedTools.
+        assert (plan.rich_answers, plan.sdk_allowed_tools) == (False, True)
 
     async def test_missing_claude_binary_leaves_the_adapter_default(self, bin_dir):
         spec = ClaudeChatSpec(FakeLauncher(binary=None), command_override="adapter")
@@ -679,6 +684,115 @@ class TestPrepare:
         assert plan.initial_config == []
 
 
+@skip_if_not_linux
+class TestClaudeMinimumVersion:
+    """The pinned adapter gives the chat's settings to Claude Code over stdin.
+    An older Claude Code exits at the start, and the adapter's error then names
+    a variable the user never set."""
+
+    @staticmethod
+    def _claude(tmp_path: Path, body: str) -> str:
+        """A Claude Code that runs ``body`` for ``claude --version``."""
+        path = tmp_path / "claude"
+        path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        return str(path)
+
+    @pytest.mark.parametrize("installed", [True, False], ids=["installed", "first-use"])
+    async def test_a_new_chat_on_an_older_claude_is_refused_before_the_worktree(
+        self, bin_dir, tmp_path, installed
+    ):
+        _install(bin_dir, "node")
+        _install(bin_dir, "npm")
+        adapters = tmp_path / "adapters"
+        if installed:
+            _installed_adapter(adapters, agents.CLAUDE_ADAPTER)
+        launcher = FakeLauncher(binary=self._claude(tmp_path, 'echo "2.1.326 (Claude Code)"'))
+        spec = ClaudeChatSpec(launcher, adapters_dir=adapters)
+        manager = SessionManager(chat_agents={"claude": spec})
+
+        with pytest.raises(ChatAgentUnavailableError) as excinfo:
+            await manager.create_session(
+                SessionConfig(
+                    session_id="chat-1", command=[], cwd="/work", ui="chat",
+                    claude_options=ClaudeOptions(worktree=True),
+                )
+            )
+
+        message = str(excinfo.value)
+        assert "2.1.326" in message
+        assert "2.1.327" in message
+        assert "claude update" in message
+        assert "CLAUDE_CODE_EXECUTABLE" not in message
+        assert launcher.built == []
+        assert manager.list_sessions() == []
+
+    @pytest.mark.parametrize(
+        "body", ['echo "2.1.327 (Claude Code)"', "exit 1"], ids=["minimum", "unreadable"]
+    )
+    async def test_the_minimum_or_an_unreadable_version_starts(self, bin_dir, tmp_path, body):
+        node = _install(bin_dir, "node")
+        adapters = tmp_path / "adapters"
+        entry = _installed_adapter(adapters, agents.CLAUDE_ADAPTER)
+        spec = ClaudeChatSpec(
+            FakeLauncher(binary=self._claude(tmp_path, body)), adapters_dir=adapters
+        )
+
+        spec.check_ready()
+        plan = await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
+        plan.check_start()
+
+        assert plan.argv == [node, str(entry)]
+
+    async def test_an_open_chat_starts_once_the_claude_behind_a_wrapper_is_updated(
+        self, bin_dir, tmp_path
+    ):
+        """A chat that comes back after an agent restart is prepared on an old
+        Claude Code too, and refused only at its start: Restart then opens it.
+        A Volta shim or a wrapper script stays as it is when the Claude Code
+        behind it is updated: the user must not have to restart the agent."""
+        _install(bin_dir, "node")
+        adapters = tmp_path / "adapters"
+        _installed_adapter(adapters, agents.CLAUDE_ADAPTER)
+        behind = tmp_path / "versions"
+        behind.mkdir()
+        real = self._claude(behind, 'echo "2.1.326 (Claude Code)"')
+        launcher = FakeLauncher(binary=self._claude(tmp_path, f'exec "{real}" "$@"'))
+        spec = ClaudeChatSpec(launcher, adapters_dir=adapters)
+        plan = await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
+        with pytest.raises(ChatAgentUnavailableError, match="2.1.326"):
+            plan.check_start()
+
+        self._claude(behind, 'echo "2.1.327 (Claude Code)"')
+
+        plan.check_start()
+        spec.check_ready()
+
+    @pytest.mark.parametrize("own", ["adapter-command", "adapter-on-path", "claude-executable"])
+    async def test_an_adapter_or_claude_of_the_users_own_is_not_checked(
+        self, bin_dir, tmp_path, monkeypatch, own
+    ):
+        """The minimum is the pinned adapter's, and the version read is of the
+        Claude Code the agent found: neither says anything about these."""
+        _install(bin_dir, "node")
+        adapters = tmp_path / "adapters"
+        _installed_adapter(adapters, agents.CLAUDE_ADAPTER)
+        if own == "adapter-command":
+            monkeypatch.setenv(agents.CLAUDE_ACP_COMMAND_ENV, "my-adapter")
+        elif own == "adapter-on-path":
+            _install(bin_dir, agents.CLAUDE_ACP_BIN)
+        else:
+            monkeypatch.setenv("CLAUDE_CODE_EXECUTABLE", "/custom/claude")
+        launcher = FakeLauncher(binary=self._claude(tmp_path, 'echo "2.1.326 (Claude Code)"'))
+        spec = ClaudeChatSpec(launcher, adapters_dir=adapters)
+
+        spec.check_ready()
+        plan = await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
+        plan.check_start()
+
+        assert len(launcher.built) == 1
+
+
 class TestClaudeConfigIntents:
     def test_plan_mode_wins_over_skip_permissions(self):
         intents = claude_config_intents(ClaudeOptions(plan_mode=True, skip_permissions=True))
@@ -716,10 +830,11 @@ class TestClaudeConfigIntents:
 
 
 class _StubSpec:
-    def __init__(self, available, resume=True, live=False):
+    def __init__(self, available, resume=True, live=False, rich_answers=False):
         self._available = available
         self.supports_resume = resume
         self.live_sessions = live
+        self.rich_answers = rich_answers
 
     def available(self):
         if isinstance(self._available, Exception):
@@ -736,12 +851,24 @@ class TestCapabilitiesAndRegistry:
                 "broken": _StubSpec(RuntimeError("probe failed")),
                 "other": _StubSpec(True, resume=False),
                 "live": _StubSpec(True, live=True),
+                "cards": _StubSpec(True, rich_answers=True),
             }
         )
         assert caps == {
-            "claude": {"resume": True, "live": False, "code_mode": False},
-            "other": {"resume": False, "live": False, "code_mode": False},
-            "live": {"resume": True, "live": True, "code_mode": False},
+            "claude": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "other": {"resume": False, "live": False, "code_mode": False, "rich_answers": False},
+            "live": {"resume": True, "live": True, "code_mode": False, "rich_answers": False},
+            "cards": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
+        }
+
+    def test_the_relay_switch_turns_rich_answers_off_for_every_kind(self):
+        specs = {"claude": _StubSpec(True, rich_answers=True), "other": _StubSpec(True)}
+
+        caps = build_chat_capabilities(specs, rich_answers=False)
+
+        assert caps == {
+            "claude": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "other": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
         }
 
     def test_capabilities_say_which_chats_honour_code_mode(self, bin_dir):
@@ -912,6 +1039,7 @@ class TestCodexPrepare:
         assert plan.shared_host is False
         assert isinstance(plan.trust, CodexFolderTrust)
         assert plan.trust.is_trusted() is True
+        assert (plan.rich_answers, plan.sdk_allowed_tools) == (False, False)
 
     async def test_a_chat_is_built_without_the_sign_in_check(self, bin_dir, tmp_path):
         launcher = FakeCodexLauncher()
@@ -1401,7 +1529,9 @@ class TestOpenCodePrepare:
         # Stored sessions can be continued; a session open in the terminal UI
         # too is not kept in sync live.
         assert build_chat_capabilities(found) == {
-            "opencode": {"resume": True, "live": False, "code_mode": True}
+            "opencode": {
+                "resume": True, "live": False, "code_mode": True, "rich_answers": False,
+            }
         }
         assert build_chat_capabilities(missing) == {}
 

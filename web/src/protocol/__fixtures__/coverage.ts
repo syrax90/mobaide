@@ -89,6 +89,7 @@ const OWNER = {
 /** Fixture files this milestone's tests read and assert. */
 export const COVERED_FIXTURES: readonly string[] = [
   'ansi/ansi_sgr.json',
+  'cards/actions.json',
   'frames/terminal_frames.json',
   'frames/autoscan_frames.json',
   'frames/chat_frames.json',

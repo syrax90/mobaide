@@ -41,6 +41,11 @@ export interface ServerInfo {
    */
   appleWebClientId: string | null;
   /**
+   * `capabilities.rich_answers`, the server's kill switch of cards in chat
+   * answers. Only an explicit `true` lets the create wizard offer them.
+   */
+  richAnswers: boolean;
+  /**
    * `capabilities.preview`: the relay offers dev-server previews (the launch
    * route and the preview hosts). Without it the session menus hide Preview.
    */
@@ -61,6 +66,7 @@ export async function fetchServerInfo(): Promise<ServerInfo> {
     minClientVersion: parsed.min_client_version,
     googleClientId: parsed.google_client_id ?? null,
     appleWebClientId: parsed.apple_web_client_id ?? null,
+    richAnswers: parsed.capabilities?.rich_answers === true,
     preview: parsed.capabilities?.preview === true,
   };
 }

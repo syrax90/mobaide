@@ -10,7 +10,8 @@ signing in from the chat (``sign_in`` and ``/login``),
 turns that another app on the PC runs in a shared Codex session (a Stop it
 never answers, a turn already running when the chat opens), Codex's async
 questions (a card that does not hold the turn), extra folders
-(``additionalDirectories``), the Antigravity model name resolved into the
+(``additionalDirectories``), the ``show_card`` tool server lent with the
+session (``mcpServers``), the Antigravity model name resolved into the
 session's options, Antigravity's "conversation already open" lock,
 Cursor's own requests (questions, a plan to accept or to start, tasks), and
 Claude Code's hooks in a Claude chat (work a turn leaves behind, turns the
@@ -63,6 +64,10 @@ from mobaide.acp.agents import (
     pi_sign_in_methods,
     resolve_antigravity_config,
 )
+from mobaide.acp.cards import checker as card_checker
+from mobaide.acp.cards import lend as card_lend
+from mobaide.acp.cards.checker import check_show_card
+from mobaide.acp.fake_agent import CARD_ALL_BLOCKS, CARD_FORM, CARD_UNKNOWN_BLOCK
 from mobaide.acp.fork import STALE_POINT, answer_fingerprint
 from mobaide.acp.install import AdapterInstallError
 from mobaide.acp.presence import ConversationPresence
@@ -615,6 +620,7 @@ async def open_chat(tmp_path):
         fork_opener: Callable[..., Awaitable[dict[str, Any]]] | None = None,
         fork_answer: str | None = None,
         title_prefix: str | None = None,
+        cards_allowed: Callable[[], bool] | None = None,
         **plan_fields: Any,
     ) -> TimelineMirror:
         config = SessionConfig(
@@ -636,6 +642,7 @@ async def open_chat(tmp_path):
             load_session_id=load_session_id,
             attention_dedupe=attention_dedupe,
             fork_opener=fork_opener,
+            cards_allowed=cards_allowed,
         )
         sessions.append(session)
         await session.start()
@@ -3172,6 +3179,14 @@ class TestSteering:
             lambda: any("(Noted mid-turn: also check the README)" in t for t in m.texts("agent"))
         )
         assert m.status == "running"
+        # The reply that was streaming goes on in its own item, above the new
+        # message, and only the next one lands below.
+        assert [i["type"] for i in m.items.values() if i["type"] in ("user", "agent")] == [
+            "user", "agent", "user", "agent",
+        ]
+        reply, answer = m.texts("agent")
+        assert reply.startswith("Working slowly")
+        assert answer.startswith("(Noted mid-turn: also check the README)")
 
         await m.command("cancel")
         await m.until(lambda: m.status == "ready")
@@ -3957,6 +3972,491 @@ class TestAdditionalDirectories:
         params = _setup_params(log)
         assert params["cwd"] == str(tmp_path)
         assert params["additionalDirectories"] == ["/srv/shared", "/srv/docs"]
+
+
+class TestRichAnswers:
+    """The ``show_card`` tool server (``mobaide/acp/cards``) in the session setup."""
+
+    @pytest.mark.parametrize("load_session_id", [None, "conv-9"], ids=["new", "load"])
+    async def test_no_server_is_lent_unless_the_plan_asks(self, open_chat, tmp_path, load_session_id):
+        log = tmp_path / "agent.log"
+
+        m = await open_chat(
+            load_session_id=load_session_id,
+            argv=_params_agent(log, advertises_dirs=False),
+            sdk_allowed_tools=True,
+        )
+
+        assert m.status == "ready"
+        params = _setup_params(log)
+        assert params["mcpServers"] == []
+        assert "_meta" not in params
+
+    @pytest.mark.parametrize("load_session_id", [None, "conv-9"], ids=["new", "load"])
+    @pytest.mark.parametrize("names_allowed_tools", [True, False], ids=["claude", "codex"])
+    async def test_the_card_server_goes_to_the_agent_with_the_session(
+        self, open_chat, tmp_path, load_session_id, names_allowed_tools
+    ):
+        """Only an agent that takes the Agent SDK's ``allowedTools`` gets the
+        tool named there, so that it runs the tool without asking."""
+        log = tmp_path / "agent.log"
+
+        m = await open_chat(
+            load_session_id=load_session_id,
+            argv=_params_agent(log, advertises_dirs=False),
+            rich_answers=True,
+            sdk_allowed_tools=names_allowed_tools,
+        )
+
+        assert m.status == "ready"
+        params = _setup_params(log)
+        [server] = params["mcpServers"]
+        assert server == card_lend.stdio_server(m.session.session_id)
+        assert re.fullmatch(r"mobaide_cards_[0-9a-f]{6}", server["name"])
+        assert (server["command"], server["args"][0], server["env"]) == (sys.executable, "-I", [])
+        if names_allowed_tools:
+            tool = f"mcp__{server['name']}__show_card"
+            assert params["_meta"] == {"claudeCode": {"options": {"allowedTools": [tool]}}}
+        else:
+            assert "_meta" not in params
+
+    async def test_the_card_tool_joins_the_sdk_options_of_the_plan(self, open_chat, tmp_path):
+        log = tmp_path / "agent.log"
+        sdk_options = {"debug": True, "allowedTools": ["Read"]}
+
+        m = await open_chat(
+            argv=_params_agent(log, advertises_dirs=False),
+            hook_port=HOOK_PORT,
+            claude_sdk_options=sdk_options,
+            rich_answers=True,
+            sdk_allowed_tools=True,
+        )
+
+        assert m.status == "ready"
+        params = _setup_params(log)
+        tool = f"mcp__{params['mcpServers'][0]['name']}__show_card"
+        assert params["_meta"]["claudeCode"]["options"] == {
+            "debug": True,
+            "settings": chat_hook_settings(m.session.session_id, HOOK_PORT),
+            "allowedTools": ["Read", tool],
+        }
+        # The plan serves every restart of the chat: the tool is not added to it.
+        assert sdk_options == {"debug": True, "allowedTools": ["Read"]}
+
+    @pytest.mark.parametrize("load_session_id", [None, "conv-9"], ids=["new", "load"])
+    async def test_no_server_is_lent_while_the_relay_switch_is_off(
+        self, open_chat, tmp_path, load_session_id
+    ):
+        log = tmp_path / "agent.log"
+
+        m = await open_chat(
+            load_session_id=load_session_id,
+            argv=_params_agent(log, advertises_dirs=False),
+            rich_answers=True,
+            sdk_allowed_tools=True,
+            cards_allowed=lambda: False,
+        )
+
+        assert m.status == "ready"
+        params = _setup_params(log)
+        assert params["mcpServers"] == []
+        assert "_meta" not in params
+        assert m.state["rich_answers"] is False
+
+    async def test_a_running_agent_keeps_its_tool_and_a_restart_follows_the_switch(self, open_chat):
+        allowed = True
+        m = await open_chat(rich_answers=True, sdk_allowed_tools=True, cards_allowed=lambda: allowed)
+        assert m.state["rich_answers"] is True
+
+        allowed = False
+        await m.command("prompt", text="card")
+        await m.until(_turn_done(m, "Pick a planet in the card."))
+        assert any("card" in item for item in m.of_type("tool"))
+
+        await m.command("prompt", text="crash now")
+        await m.until(lambda: m.status == "error")
+        assert (await m.command("restart"))["ok"] is True
+        await m.until(lambda: m.status == "ready" and m.state.get("title") == "Earlier session")
+        assert m.state["rich_answers"] is False
+        await m.command("prompt", text="card")
+        await m.until(_turn_done(m, "This chat has no card tool."))
+
+
+_FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "protocol_fixtures"
+# The card server of another session: a reloaded or forked chat replays its
+# calls under the name they had then.
+_OTHER_CARD_SERVER = "mobaide_cards_0a1b2c"
+_ALLOW_OR_REJECT = [
+    {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+    {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+]
+_ALLOWED = '{"result": {"outcome": {"optionId": "allow", "outcome": "selected"}}}'
+
+
+def _fixture_tool(case: str) -> dict[str, Any]:
+    """The tool item of a ``chat_frames.json`` server case, without its id. Its
+    card is as the check sends it: an older card lacks the defaults of later
+    options (``test_card_fixtures.py``)."""
+    frames = orjson.loads((_FIXTURES / "frames" / "chat_frames.json").read_bytes())
+    [frame] = [entry["frame"] for entry in frames["server"] if entry["name"] == case]
+    if frame["t"] == "snapshot":
+        items = frame["items"]
+    else:
+        items = [ev["item"] for ev in frame["events"] if ev["type"] == "item"]
+    [item] = [item for item in items if item["type"] == "tool"]
+    if "card" in item:
+        card = item["card"]
+        body = {"components": card["components"], "dataModel": card["dataModel"]}
+        checked = check_show_card({"title": card["title"], "text": "The card as text.", "card": body}).card
+        assert checked is not None
+        item["card"] = {**card, **checked}
+    return _without_id(item)
+
+
+def _without_id(item: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in item.items() if key != "id"}
+
+
+def _claude_card_call(
+    tool: str, arguments: Any, *, server: str = _OTHER_CARD_SERVER, parent: str | None = None, **fields: Any
+) -> dict[str, Any]:
+    """A ``show_card`` call as claude-agent-acp reports it."""
+    name = f"mcp__{server}__show_card"
+    claude: dict[str, Any] = {"toolName": name}
+    if parent is not None:
+        claude["parentToolUseId"] = parent
+    return {
+        "sessionUpdate": "tool_call",
+        "toolCallId": tool,
+        "title": f"{server}: show_card",
+        "kind": "other",
+        "status": "pending",
+        "name": name,
+        "_meta": {"claudeCode": claude},
+        "rawInput": arguments,
+        **fields,
+    }
+
+
+def _codex_card_call(
+    tool: str, arguments: Any, *, server: str = _OTHER_CARD_SERVER, name: str = "show_card", **fields: Any
+) -> dict[str, Any]:
+    """A ``show_card`` call as codex-acp reports it."""
+    return {
+        "sessionUpdate": "tool_call",
+        "toolCallId": tool,
+        "title": f"{server}: {name}",
+        "kind": "execute",
+        "status": "pending",
+        "rawInput": {"server": server, "tool": name, "arguments": arguments},
+        **fields,
+    }
+
+
+# What each adapter reports as the tool's result.
+_TOOL_RESULT = {
+    "claude": {"content": [{"type": "content", "content": {"type": "text", "text": "The card is shown."}}]},
+    "codex": {"rawOutput": {"result": {"content": [{"type": "text", "text": "The card is shown."}]}}},
+}
+
+
+def _card_input_of_size(size: int) -> dict[str, Any]:
+    """A valid ``show_card`` input whose card on the wire is ``size`` bytes
+    as compact JSON. It sets every default itself, so the check adds nothing."""
+    texts = [{"id": f"t{i}", "component": "Text", "text": "\U0001F600" * 2000, "variant": "body"} for i in range(3)]
+    last = {"id": "t3", "component": "Text", "text": "", "variant": "body"}
+    pads = [{"id": f"pad{i}" + "x" * 56, "component": "Divider"} for i in range(10)]
+    blocks = [*texts, last, *pads]
+    root = {"id": "root", "component": "Column", "children": [block["id"] for block in blocks]}
+    card = {
+        "version": "1.0",
+        "catalogId": "mobaide.com:cards.v1",
+        "title": "Big card",
+        "components": [root, *blocks],
+        "dataModel": {},
+    }
+
+    def compact_size() -> int:
+        return len(orjson.dumps(card))
+
+    emoji, rest = divmod(size - compact_size(), 4)
+    last["text"] = "\U0001F600" * emoji + "x" * rest
+    assert compact_size() == size
+    return {"title": "Big card", "text": "A big card.", "card": {"components": card["components"], "dataModel": {}}}
+
+
+class TestCardCalls:
+    """``show_card`` calls on the timeline: a call of a ``mobaide_cards_`` server
+    that completes gets the checked card, checked once at its end; every other
+    end shows the text version."""
+
+    @pytest.mark.parametrize("flavor", [None, "codex"], ids=["claude", "codex"])
+    async def test_the_card_scenario_gives_the_fixture_items(self, open_chat, flavor):
+        """The fake agent's ``card`` scenario, answered by the tool server's
+        own code, in each adapter's shape. ``permission`` makes the agent ask
+        to run the form's call: the session allows it without a request card."""
+        m = await open_chat(argv=fake_agent_argv(flavor), rich_answers=True, sdk_allowed_tools=flavor is None)
+
+        await m.command("prompt", text="card permission")
+        await m.until(_turn_done(m, "Pick a planet in the card."))
+
+        assert m.state["rich_answers"] is True
+        assert not _asked(m.frames)
+        assert "awaiting_permission" not in m.attention
+        tools = {item["title"]: item for item in m.of_type("tool")}
+        assert _without_id(tools["Release check"]) == _fixture_tool("events_card")
+        assert _without_id(tools["Rollout plan"]) == _fixture_tool("events_card_more_blocks")
+        assert _without_id(tools["Office map"]) == _fixture_tool("events_card_failed")
+        assert _without_id(tools["Pick a planet"]) == _fixture_tool("snapshot_card_replayed")
+        for item in tools.values():
+            for sent in _sent_items(m, item["id"]):
+                if sent["status"] not in ("completed", "failed"):
+                    assert "card" not in sent
+                    assert (sent["title"], sent["kind"], sent["input"]) == ("Show card", "other", None)
+
+    @pytest.mark.parametrize("shape", ["claude", "codex"])
+    async def test_the_input_is_checked_once_when_the_call_completes(self, open_chat, monkeypatch, shape):
+        checked: list[Any] = []
+        check = card_checker.check_show_card
+
+        def counted(arguments: Any) -> Any:
+            checked.append(arguments)
+            return check(arguments)
+
+        monkeypatch.setattr(card_checker, "check_show_card", counted)
+        call = {"claude": _claude_card_call, "codex": _codex_card_call}[shape]
+        m = await open_chat(argv=MINI_AGENT_ARGV)
+
+        _agent_sends(m, call("c1", {"title": "Pick a planet"}))
+        whole = call("c1", CARD_FORM)["rawInput"]
+        _agent_sends(m, {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "rawInput": whole})
+        _agent_sends(m, {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "in_progress"})
+        await m.until(lambda: m.items.get("c1", {}).get("status") == "in_progress")
+
+        assert checked == []
+        assert "card" not in m.items["c1"]
+        assert (m.items["c1"]["title"], m.items["c1"]["input"]) == ("Show card", None)
+
+        done = {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", **_TOOL_RESULT[shape]}
+        _agent_sends(m, done)
+        await m.until(lambda: m.items["c1"]["status"] == "completed")
+
+        assert checked == [CARD_FORM]
+        assert _without_id(m.items["c1"]) == _fixture_tool("snapshot_card_replayed")
+        shown = dict(m.items["c1"])
+
+        # A late copy of the result must not put the agent's text over the card.
+        _agent_sends(m, {**done, **_TOOL_RESULT["claude"], "status": "failed"})
+        _agent_sends(m, _AGENT_TEXT)
+        await m.until(lambda: "Still running." in m.texts("agent"))
+        assert checked == [CARD_FORM]
+        assert m.items["c1"] == shown
+
+    @pytest.mark.parametrize(
+        ("update", "title", "text"),
+        [
+            (_codex_card_call("c1", CARD_FORM, status="failed"), "Pick a planet", CARD_FORM["text"]),
+            (_claude_card_call("c1", CARD_UNKNOWN_BLOCK, status="completed"), "Office map", CARD_UNKNOWN_BLOCK["text"]),
+            (
+                _claude_card_call("c1", CARD_FORM, parent="toolu_parent", status="completed"),
+                "Pick a planet",
+                CARD_FORM["text"],
+            ),
+            (
+                _claude_card_call("c1", {"card": CARD_FORM["card"]}, status="completed"),
+                "Show card",
+                "The card was not shown:\n- ",
+            ),
+        ],
+        ids=["failed", "refused", "claude subagent", "no text version"],
+    )
+    async def test_a_call_that_ends_without_a_card_shows_its_text(self, open_chat, update, title, text):
+        m = await open_chat(argv=MINI_AGENT_ARGV)
+
+        _agent_sends(m, update)
+        await m.until(lambda: m.items.get("c1", {}).get("status") in ("completed", "failed"))
+
+        tool = m.items["c1"]
+        assert "card" not in tool
+        assert (tool["title"], tool["kind"], tool["input"]) == (title, "other", None)
+        [part] = tool["content"]
+        assert part["type"] == "text"
+        assert part["text"].startswith(text)
+
+    async def test_a_child_session_s_card_shows_its_text_only(self, open_chat):
+        m = await open_chat(argv=MINI_AGENT_ARGV, subagents=True)
+        _agent_sends(
+            m,
+            {"sessionUpdate": "subagent_update", "sessionId": "mini-agent-1", "title": "Explore",
+             "state": {"state": "running"}},
+        )
+
+        m.session._on_notification(
+            "session/update",
+            {"sessionId": "mini-agent-1", "update": _codex_card_call("c1", CARD_FORM, status="completed")},
+        )
+        await m.until(lambda: any(item["status"] == "completed" for item in m.of_type("tool")))
+
+        [tool] = m.of_type("tool")
+        assert "card" not in tool
+        assert tool["content"] == [{"type": "text", "text": CARD_FORM["text"]}]
+
+    async def test_a_card_call_of_a_stopped_turn_shows_its_text_until_the_agent_ends_it(
+        self, open_chat, tmp_path
+    ):
+        m = await open_chat(argv=_logging_agent(tmp_path / "agent.log"))
+
+        def agent_sends(update: dict[str, Any]) -> None:
+            m.session._on_notification("session/update", {"sessionId": "logged", "update": update})
+
+        await m.command("prompt", text="show the card")
+        await m.until(lambda: "Working" in m.texts("agent"))
+        agent_sends(_claude_card_call("c1", CARD_FORM))
+        await m.until(lambda: "c1" in m.items)
+        assert (await m.command("cancel"))["data"] == {"cancelled": True}
+        await m.until(lambda: m.status == "ready" and m.items["c1"]["status"] == "cancelled")
+
+        stopped = m.items["c1"]
+        assert "card" not in stopped
+        assert (stopped["title"], stopped["content"]) == ("Pick a planet", [{"type": "text", "text": CARD_FORM["text"]}])
+
+        agent_sends({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", **_TOOL_RESULT["claude"]})
+        await m.until(lambda: m.items["c1"]["status"] == "completed")
+        assert _without_id(m.items["c1"]) == _fixture_tool("snapshot_card_replayed")
+
+    @pytest.mark.parametrize(("size", "shown"), [(32 * 1024, True), (32 * 1024 + 1, False)], ids=["32 KB", "over"])
+    async def test_the_card_on_the_wire_is_at_most_32_kb_as_compact_json(self, open_chat, size, shown):
+        arguments = _card_input_of_size(size)
+        assert check_show_card(arguments).ok
+        m = await open_chat(argv=MINI_AGENT_ARGV)
+
+        _agent_sends(m, _claude_card_call("c1", arguments, status="completed"))
+        await m.until(lambda: m.items.get("c1", {}).get("status") == "completed")
+
+        tool = m.items["c1"]
+        assert ("card" in tool) is shown
+        assert tool["content"] == [{"type": "text", "text": "A big card."}]
+        if shown:
+            assert len(orjson.dumps(tool["card"])) == size
+
+    async def test_a_replayed_card_is_built_and_checked_again(self, open_chat):
+        components = [
+            {**block, "text": "See https://example.com"} if block["id"] == "summary" else block
+            for block in CARD_ALL_BLOCKS["card"]["components"]
+        ]
+        tampered = {**CARD_ALL_BLOCKS, "card": {**CARD_ALL_BLOCKS["card"], "components": components}}
+        replayed = [
+            _claude_card_call("r-all", CARD_ALL_BLOCKS, status="completed", **_TOOL_RESULT["claude"]),
+            _codex_card_call("r-form", CARD_FORM, status="completed", **_TOOL_RESULT["codex"]),
+            _claude_card_call("r-tampered", tampered, status="completed", **_TOOL_RESULT["claude"]),
+        ]
+
+        m = await open_chat(argv=_replay_agent(replayed), load_session_id="stored-1")
+        await m.until(lambda: {"r-all", "r-form", "r-tampered"} <= m.items.keys())
+
+        assert m.state["rich_answers"] is False
+        assert _without_id(m.items["r-all"]) == _fixture_tool("events_card")
+        assert _without_id(m.items["r-form"]) == _fixture_tool("snapshot_card_replayed")
+        assert "card" not in m.items["r-tampered"]
+        assert m.items["r-tampered"]["content"] == [{"type": "text", "text": CARD_ALL_BLOCKS["text"]}]
+
+
+def _own_claude_ask(server: str, **claude: Any) -> dict[str, Any]:
+    """A permission request of claude-agent-acp for ``show_card`` of ``server``;
+    ``claude`` overrides keys of ``_meta.claudeCode``."""
+    meta = {"toolName": f"mcp__{server}__show_card", "mcpServer": {"name": server, "source": "dynamic"}, **claude}
+    return {
+        "updates": [],
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": "asks",
+            "toolCall": {"toolCallId": "c1", "title": f"{server}: show_card", "kind": "other",
+                         "rawInput": CARD_FORM, "_meta": {"claudeCode": meta}},
+            "options": _ALLOW_OR_REJECT,
+        },
+    }
+
+
+def _own_codex_ask(server: str, *, called: dict[str, Any] | None = None, mcp: bool = True) -> dict[str, Any]:
+    """codex-acp's request: the call it reported before, then an approval that
+    names only that call."""
+    params: dict[str, Any] = {
+        "sessionId": "asks",
+        "toolCall": {"toolCallId": "c1", "kind": "execute", "status": "pending"},
+        "options": _ALLOW_OR_REJECT,
+    }
+    if mcp:
+        params["_meta"] = {"is_mcp_tool_approval": True}
+    return {
+        "updates": [called or _codex_card_call("c1", CARD_FORM, server=server)],
+        "method": "session/request_permission",
+        "params": params,
+    }
+
+
+def _from_child(request: dict[str, Any]) -> dict[str, Any]:
+    announce = {"sessionUpdate": "subagent_update", "sessionId": "asks-agent-1", "title": "Explore",
+                "state": {"state": "running"}}
+    return {**request, "updates": [announce], "params": {**request["params"], "sessionId": "asks-agent-1"}}
+
+
+class TestCardPermission:
+    """A permission request for the card tool this session lent is answered
+    "allow once" without a request card, only for the exact server and tool."""
+
+    @pytest.mark.parametrize("ask", [_own_claude_ask, _own_codex_ask], ids=["claude", "codex"])
+    async def test_the_own_card_tool_is_allowed_without_asking(self, open_chat, ask):
+        m = await open_chat(argv=CLIENT_REQUEST_AGENT_ARGV, rich_answers=True)
+        server = card_lend.stdio_server(m.session.session_id)["name"]
+
+        await m.command("prompt", text=orjson.dumps(ask(server)).decode())
+        await m.until(_turn_done(m, _ALLOWED))
+
+        assert not _asked(m.frames)
+        assert "awaiting_permission" not in m.attention
+
+    @pytest.mark.parametrize(
+        ("ask", "plan_fields"),
+        [
+            (lambda s: _own_claude_ask("mobaide_cards_000000"), {}),
+            (lambda s: _own_claude_ask(s, toolName=f"mcp__{s}__other_tool"), {}),
+            (lambda s: _own_claude_ask(s, mcpServer={"name": "mobaide_cards_000000"}), {}),
+            (lambda s: _own_claude_ask(s, parentToolUseId="toolu_parent"), {}),
+            (lambda s: _own_codex_ask("mobaide_cards_000000"), {}),
+            (lambda s: _own_codex_ask(s, called=_codex_card_call("c1", CARD_FORM, server=s, name="run")), {}),
+            (lambda s: _own_codex_ask(s, mcp=False), {}),
+            (lambda s: _own_claude_ask(s), {"rich_answers": False}),
+            (
+                lambda s: {**_own_claude_ask(s), "params": {**_own_claude_ask(s)["params"],
+                           "toolCall": {**_own_claude_ask(s)["params"]["toolCall"], "toolCallId": "plan-1"}}},
+                {"decision_tool_prefixes": ("plan-",)},
+            ),
+            (lambda s: _from_child(_own_claude_ask(s)), {"subagents": True}),
+        ],
+        ids=[
+            "claude other server",
+            "claude other tool",
+            "claude other mcp server",
+            "claude subagent",
+            "codex other server",
+            "codex other tool",
+            "codex not an mcp approval",
+            "no tool lent",
+            "decision",
+            "child session",
+        ],
+    )
+    async def test_every_other_request_is_asked(self, open_chat, ask, plan_fields):
+        m = await open_chat(argv=CLIENT_REQUEST_AGENT_ARGV, **{"rich_answers": True, **plan_fields})
+        server = card_lend.stdio_server(m.session.session_id)["name"]
+
+        await m.command("prompt", text=orjson.dumps(ask(server)).decode())
+        await m.until(lambda: bool(m.state.get("requests")))
+
+        [request] = m.state["requests"]
+        assert request["kind"] == "permission"
+        await m.command("respond", request_id=request["id"], option_id="reject")
+        await m.until(_turn_done(m, '{"result": {"outcome": {"optionId": "reject", "outcome": "selected"}}}'))
 
 
 class TestAntigravityModel:
@@ -6334,15 +6834,17 @@ import json, os, sys, time
 release = sys.argv[1]
 options = dict(arg.split("=", 1) for arg in sys.argv[2:])
 after_answer = options.get("after_answer")
+rest_of_reply = options.get("rest_of_reply")
 log = open(options["log"], "a", encoding="utf-8") if "log" in options else None
 
 def send(message):
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
     sys.stdout.flush()
 
-def chunk(text):
+def chunk(text, message_id="held-1"):
     send({"method": "session/update", "params": {"sessionId": "held", "update": {
-        "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+        "sessionUpdate": "agent_message_chunk", "messageId": message_id,
+        "content": {"type": "text", "text": text}}}})
 
 for line in sys.stdin:
     msg = json.loads(line)
@@ -6359,6 +6861,8 @@ for line in sys.stdin:
     elif method == "_session/steering":
         result = {"outcome": "promptRequired"}
     elif method == "session/prompt":
+        if rest_of_reply:
+            chunk(rest_of_reply, "own-reply")
         chunk("Working")
         while not os.path.exists(release):
             time.sleep(0.02)
@@ -6785,10 +7289,19 @@ class TestClaudeHooks:
             assert m.session.to_info().activity == "idle"
             assert m.attention == ["turn_finished"]
 
-    async def test_a_sub_agent_that_hands_back_before_the_answer_ends_the_turn_once(
-        self, open_chat, gate_windows, tmp_path
+    @pytest.mark.parametrize(
+        ("first_stop", "next_prompt", "last_stop"),
+        [
+            (_background("subagent"), "<agent-message from=", _background("subagent", "completed")),
+            ({"background_tasks": []}, "also check the README", {"background_tasks": []}),
+        ],
+        ids=["sub-agent-hands-back", "send-now-during-a-reply"],
+    )
+    async def test_a_second_cycle_inside_one_prompt_ends_the_turn_once(
+        self, open_chat, gate_windows, tmp_path, first_stop, next_prompt, last_stop
     ):
-        """The prompt is held open across the hand-back: the second ``Stop``
+        """The prompt is held open across a sub-agent's hand-back, and across
+        a Send now that Claude Code reads after its reply: the second ``Stop``
         is the one that counts, and the prompt answer ends the turn as usual."""
         release = tmp_path / "release"
         m = await open_chat(argv=_held_turn_agent(release), hook_port=HOOK_PORT)
@@ -6797,9 +7310,9 @@ class TestClaudeHooks:
             m,
             release,
             (HookKind.PROMPT_SUBMIT, {"prompt_id": "p1", "prompt": "work"}),
-            (HookKind.STOP, {"prompt_id": "p1", **_background("subagent")}),
-            (HookKind.PROMPT_SUBMIT, {"prompt_id": "p2", "prompt": "<agent-message from="}),
-            (HookKind.STOP, {"prompt_id": "p2", **_background("subagent", "completed")}),
+            (HookKind.STOP, {"prompt_id": "p1", **first_stop}),
+            (HookKind.PROMPT_SUBMIT, {"prompt_id": "p2", "prompt": next_prompt}),
+            (HookKind.STOP, {"prompt_id": "p2", **last_stop}),
         )
 
         assert m.session.to_info().attention is None
@@ -7011,9 +7524,13 @@ class TestClaudeHooks:
         the turn the agent runs, and this session's turn takes it over."""
         release = tmp_path / "release"
         log = tmp_path / "agent.log"
-        m = await open_chat(argv=_held_turn_agent(release, log=log), hook_port=HOOK_PORT)
+        m = await open_chat(
+            argv=_held_turn_agent(release, log=log, rest_of_reply="tests passed."), hook_port=HOOK_PORT
+        )
         assert m.state["steering"] is True
         await self._agent_starts_a_turn(m)
+        first_half = {**_AGENT_TEXT, "messageId": "own-reply", "content": {"type": "text", "text": "The "}}
+        m.session._on_notification("session/update", {"sessionId": "held", "update": first_half})
         queued = await m.command("prompt", text="also check the README")
         assert queued["data"]["queued"] is True
 
@@ -7022,7 +7539,10 @@ class TestClaudeHooks:
 
         assert steered["data"] == {"steered": True}
         assert m.state["queue"] == []
-        assert m.texts("user") == ["also check the README"]
+        # The reply that was streaming ends above the message.
+        assert [i["text"] for i in m.items.values() if i["type"] in ("user", "agent")] == [
+            "The tests passed.", "also check the README", "Working",
+        ]
         assert m.status == "running"
         sent = [x for x in _methods(log) if x in ("session/prompt", "_session/steering")]
         assert sent == ["session/prompt"]

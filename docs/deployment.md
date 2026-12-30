@@ -819,7 +819,8 @@ The mobile and web apps never talk to the agent directly; they always go through
 - `git`, `curl`
 - Claude CLI installed on the same machine (the agent spawns `claude` via PTY — see https://claude.ai/code).
   - **v2.1.108 or newer is recommended.** The agent presets `ENABLE_PROMPT_CACHING_1H=1` on every spawn to enable the 1-hour prompt-cache TTL introduced in that release ([release notes](https://github.com/anthropics/claude-code/releases/tag/v2.1.108)); older CLIs ignore the variable.
-  - The CLI must be on the agent's `PATH`. Windows installs auto-detect `claude.cmd` from the installing user's `%APPDATA%\npm` and pin it as `MOBAIDE_CLAUDE_BIN` in `<prefix>\mobaide_agent\.env`. Terminal sessions run that shim. Chat sessions need the `claude.exe` that npm installs with it, in Claude Code 2.1.113 or newer. The Linux/macOS unit files ship with `%h/.npm-global/bin` and `%h/.local/bin` already appended.
+  - **Chat sessions need v2.1.327 or newer.** With an older one a Claude chat does not start, and the error says to run `claude update`. Terminal sessions still work.
+  - The CLI must be on the agent's `PATH`. Windows installs auto-detect `claude.cmd` from the installing user's `%APPDATA%\npm` and pin it as `MOBAIDE_CLAUDE_BIN` in `<prefix>\mobaide_agent\.env`. Terminal sessions run that shim. Chat sessions need the `claude.exe` that npm installs with it. The Linux/macOS unit files ship with `%h/.npm-global/bin` and `%h/.local/bin` already appended.
   - For a non-standard location set `MOBAIDE_CLAUDE_BIN=/absolute/path/to/claude` in `<prefix>/agent.env`.
 - Codex CLI (optional — the second managed agent; install with `npm install -g @openai/codex`). Windows installs auto-detect `codex` the same way and pin `MOBAIDE_CODEX_BIN`; otherwise the agent probes the same npm-global locations on `PATH`. For a non-standard location set `MOBAIDE_CODEX_BIN=/absolute/path/to/codex` in `<prefix>/agent.env`.
 - Antigravity CLI (optional — the third managed agent; binary `agy`, a standalone install — **not** an npm package). Windows installs auto-detect `agy` from the installing user's `%USERPROFILE%\.local\bin` or the `Antigravity` program folders and pin `MOBAIDE_AGY_BIN`; otherwise the agent probes `~/.local/bin` and the standard install locations on `PATH`. For a non-standard location set `MOBAIDE_AGY_BIN=/absolute/path/to/agy` in `<prefix>/agent.env`.
@@ -1190,6 +1191,10 @@ The feature is on when the first three are set and `CLOUD_VOICE_ENABLED` is not 
 #### Testing it
 
 `tests/e2e/manual_stack.py up --fake-cloud-voice` starts a built-in fake speech service (transcript `fake cloud transcript <ms> ms`). Creating the file `fake-cloud-voice.down` in the state folder makes it answer 503, which shows the "unavailable" flows. `up --cloud-voice` uses the real service named by `CLOUD_VOICE_URL`, `CLOUD_VOICE_API_KEY` and `CLOUD_VOICE_MODEL` in your shell environment. See [manual-e2e-testing.md](manual-e2e-testing.md).
+
+### Rich answers (cards)
+
+Claude Code and Codex chat sessions can add a card to an answer (see "Rich answers" in [features.md](features.md)). The central server's `RICH_ANSWERS_ENABLED` (default `true`) is the kill switch. `false` tells clients and agents at their next connect: clients hide the opt-in, and agents lend the card tool to no chat session that starts, restarts or reloads from then on. A session that runs keeps the tool until its agent process restarts. Cards already in a conversation still show. The server reads it at startup, so a change needs a restart (`docker compose up -d`). An agent that clients reach only on the LAN never hears the switch.
 
 ### Threat model
 

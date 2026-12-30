@@ -196,10 +196,10 @@ class TestChatHookSettings:
         assert list(tmp_path.iterdir()) == []
 
     def test_the_token_is_a_header_the_cli_fills_from_its_environment(self):
-        # The adapter hands the object to the CLI as a ``--settings`` argument,
-        # which every local user can read: a token in the URL, as in a terminal
-        # session's file, would be public. The CLI expands ``$VAR`` in a header
-        # only for a variable the hook lists in ``allowedEnvVars``.
+        # The adapter hands the object to ``claude auth status`` as a ``--settings``
+        # argument, which every local user can read: a token in the URL, as in a
+        # terminal session's file, would be public. The CLI expands ``$VAR`` in a
+        # header only for a variable the hook lists in ``allowedEnvVars``.
         doc = hook_settings.chat_hook_settings("sid-1", port=9100)
 
         for hook in _registrations(doc).values():

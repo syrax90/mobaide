@@ -1,8 +1,8 @@
 name: Claude adapter smoke
 
 # Opens a chat session through the real, pinned Claude ACP adapter with a
-# Claude Code that npm installed (claude.cmd). Started by hand, because it
-# downloads both packages: run it before a bump of the adapter pin.
+# Claude Code that npm installed (claude.cmd on Windows). Started by hand,
+# because it downloads both packages: run it before a bump of the adapter pin.
 on:
   workflow_dispatch:
 
@@ -11,11 +11,24 @@ permissions:
 
 jobs:
   smoke:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            npm-prefix: '\npm prefix'
+            claude: '\claude.cmd'
+          - os: ubuntu-latest
+            npm-prefix: '/npm prefix'
+            claude: '/bin/claude'
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
     env:
       # The space in the path is part of the test.
-      NPM_PREFIX: ${{ github.workspace }}\npm prefix
+      NPM_PREFIX: ${{ github.workspace }}${{ matrix.npm-prefix }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -35,13 +48,14 @@ jobs:
           npm --version
           npm install -g --prefix "$env:NPM_PREFIX" "@anthropic-ai/claude-code"
           # npm 12 skips the install script, which puts the real claude.exe in place.
-          node "$env:NPM_PREFIX\node_modules\@anthropic-ai\claude-code\install.cjs"
+          $modules = npm root -g --prefix "$env:NPM_PREFIX"
+          node "$modules/@anthropic-ai/claude-code/install.cjs"
 
       - name: Open a chat session
         env:
-          MOBAIDE_CLAUDE_BIN: ${{ env.NPM_PREFIX }}\claude.cmd
+          MOBAIDE_CLAUDE_BIN: ${{ env.NPM_PREFIX }}${{ matrix.claude }}
           # No login and no API traffic.
           ANTHROPIC_API_KEY: smoke-test-no-login
           ANTHROPIC_BASE_URL: http://127.0.0.1:9
-          CLAUDE_CONFIG_DIR: ${{ runner.temp }}\claude-config
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}/claude-config
         run: python tests/e2e/smoke_claude_adapter.py
