@@ -38,6 +38,11 @@ function tool(id: string, title = 'Run tests'): ChatItem {
   };
 }
 
+/** A finished `show_card` call whose card this client cannot draw. */
+function undrawnCardTool(id: string): ChatItem {
+  return { ...cardTool(id), card: null } as ChatItem;
+}
+
 /** A finished `show_card` call whose card is drawn. */
 function cardTool(id: string): ChatItem {
   const card = decodeCard({
@@ -158,6 +163,9 @@ describe('timelineRows', () => {
 
     const workAfter = rows([user('u:1'), agent('m:2'), cardTool('card-3'), tool('tool-4'), agent('m:5')]);
     expect(outline(workAfter)).toEqual(['u:1', 'steps:m:2 ×1', 'card-3', 'steps:tool-4 ×1', 'm:5']);
+
+    const undrawn = rows([user('u:1'), thought('t:2'), agent('m:3'), undrawnCardTool('card-4'), agent('m:5')]);
+    expect(outline(undrawn)).toEqual(['u:1', 'steps:t:2 ×1', 'm:3', 'card-4', 'm:5']);
   });
 
   it('shows notices, compaction and errors in place between runs', () => {

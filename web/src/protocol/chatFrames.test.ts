@@ -608,7 +608,7 @@ describe('rich-answer card frames', () => {
     const card = toolOf(decodeServer('events_card_unknown_fields')).card;
 
     expect(card?.blocks.get('moons')?.['@accessibility']).toEqual({ label: 'Show the moons' });
-    expect(card === undefined ? null : actionMessage(card, 'pick', { planet: ['mercury'] })).toBe(
+    expect(card ? actionMessage(card, 'pick', { planet: ['mercury'] }) : null).toBe(
       'Pick\nPlanet: Mercury\nShow moons: Yes',
     );
   });

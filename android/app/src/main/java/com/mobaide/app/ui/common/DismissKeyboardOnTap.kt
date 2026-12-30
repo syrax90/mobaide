@@ -47,8 +47,9 @@ fun Modifier.dismissKeyboardOnTap(): Modifier {
 
 /**
  * The pointer whose tap began in a text field inside a [dismissKeyboardOnTap]
- * area. The field sees each down on the initial pass after its ancestors, and
- * the area decides only at the up, so the mark is there in time.
+ * area, until that tap ends. The field sees each event on the initial pass after
+ * its ancestors: the area decides at the up, after the field set the mark and
+ * before it clears it.
  */
 private var fieldPointer: PointerId? = null
 
@@ -59,5 +60,11 @@ private var fieldPointer: PointerId? = null
 fun Modifier.keepsKeyboardOnTap(): Modifier = pointerInput(Unit) {
     awaitEachGesture {
         fieldPointer = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).id
+        try {
+            while (awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }) Unit
+        } finally {
+            // A mouse keeps its id between clicks, so a later click outside must not find the mark.
+            fieldPointer = null
+        }
     }
 }

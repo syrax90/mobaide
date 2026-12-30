@@ -170,13 +170,14 @@ const toolItemSchema = z.object({
   /** The subagent that owns this tool call; an older agent leaves it out. */
   subagent_id: z.string().nullable().optional().catch(null),
   /**
-   * The checked card of a completed `show_card` call. Absent on every other
-   * item, and for a card this client must not draw: the row then shows the
-   * card's text version from `content`.
+   * The checked card of a completed `show_card` call; `undefined` on every
+   * other item. `null` = a card this client must not draw: the row then shows
+   * the card's text version from `content`, but the item is still part of the
+   * answer and no step.
    */
   card: z
     .unknown()
-    .transform((raw) => decodeCard(raw))
+    .transform((raw) => decodeCard(raw) ?? (isRecord(raw) ? null : undefined))
     .optional(),
 });
 const noticeItemSchema = z.object({

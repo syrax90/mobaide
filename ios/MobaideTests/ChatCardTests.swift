@@ -201,6 +201,10 @@ final class ChatCardTests: XCTestCase {
             XCTAssertNil(ChatCard(json: card), name)
             let call = try toolItem(card: card)
             XCTAssertNil(call.card, name)
+            // A card object it cannot draw still makes the item part of the answer, not a step.
+            var isObject = false
+            if case .object = card { isObject = true }
+            XCTAssertEqual(call.hasCard, isObject, name)
             XCTAssertEqual(call.cardText, "Release check: 128 passed, 2 failed.", name)
         }
     }

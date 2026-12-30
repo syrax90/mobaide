@@ -573,6 +573,8 @@ interface RichCardViewProps {
   onSend: ((text: string) => Promise<ChatResult>) | undefined;
   /** Queue ids the user removed from the queue. */
   removedFromQueue: ReadonlySet<string> | undefined;
+  /** The timeline's epoch: a restarted agent counts its queue ids from the start. */
+  epoch: string | null;
 }
 
 /**
@@ -585,6 +587,7 @@ export const RichCardView = memo(function RichCardView({
   card,
   onSend,
   removedFromQueue,
+  epoch,
 }: RichCardViewProps) {
   const idPrefix = useId();
   const titleId = `${idPrefix}-title`;
@@ -592,13 +595,13 @@ export const RichCardView = memo(function RichCardView({
   const [changed, setChanged] = useState<Readonly<Record<string, unknown>>>({});
   const [tabs, setTabs] = useState<ReadonlyMap<string, string>>(new Map());
   const [sent, setSent] = useState(false);
-  /** The queue id of a tap that was queued: removing it from the queue undoes the tap. */
-  const [queueId, setQueueId] = useState<string | null>(null);
+  /** A tap that was queued: removing it from the queue, in the same epoch, undoes the tap. */
+  const [queued, setQueued] = useState<{ id: string; epoch: string | null } | null>(null);
   // The queued tap was removed: nothing was sent. Undone for good, so a later
   // change of the removal set (a new epoch) cannot lock the card again.
-  if (sent && queueId !== null && removedFromQueue?.has(queueId) === true) {
+  if (sent && queued !== null && queued.epoch === epoch && removedFromQueue?.has(queued.id) === true) {
     setSent(false);
-    setQueueId(null);
+    setQueued(null);
   }
   const locked = sent || onSend === undefined;
   const starts = useMemo(
@@ -623,10 +626,11 @@ export const RichCardView = memo(function RichCardView({
       const message = actionMessage(card, buttonId, changed);
       if (message === null) return;
       setSent(true);
-      setQueueId(null);
+      setQueued(null);
       void onSend(message).then((result) => {
         if (result.ok) {
-          setQueueId(queuedId(result.data));
+          const id = queuedId(result.data);
+          setQueued(id === null ? null : { id, epoch });
           return;
         }
         setSent(false);

@@ -836,6 +836,8 @@ export interface ChatItemViewProps {
   onCardSend?: (text: string) => Promise<ChatResult>;
   /** Queue ids the user removed from the queue: a card whose tap was queued there takes taps again. */
   removedFromQueue?: ReadonlySet<string>;
+  /** The timeline's epoch, which the queue ids belong to. */
+  epoch?: string | null;
 }
 
 export const ChatItemView = memo(function ChatItemView({
@@ -851,6 +853,7 @@ export const ChatItemView = memo(function ChatItemView({
   forking = false,
   onCardSend,
   removedFromQueue,
+  epoch = null,
 }: ChatItemViewProps) {
   switch (item.type) {
     case 'user':
@@ -877,10 +880,16 @@ export const ChatItemView = memo(function ChatItemView({
     case 'thought':
       return <ThoughtRow text={item.text} streaming={streaming} />;
     case 'tool':
-      return item.card === undefined ? (
+      return item.card === undefined || item.card === null ? (
         <ToolCard item={item} waiting={waiting} />
       ) : (
-        <RichCardView item={item} card={item.card} onSend={onCardSend} removedFromQueue={removedFromQueue} />
+        <RichCardView
+          item={item}
+          card={item.card}
+          onSend={onCardSend}
+          removedFromQueue={removedFromQueue}
+          epoch={epoch}
+        />
       );
     case 'notice':
       return <NoticeBanner item={item} />;

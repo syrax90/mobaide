@@ -792,9 +792,10 @@ scrolls out of the list comes back as it was; nothing is stored. A failed or
 lost send turns the controls on again and shows a toast. A tap that was queued
 and that the user then removes from the queue turns them on again too.
 
-**Steps.** A tool item with a card is part of the answer. The focus view never
-folds it into a steps row, and the client cap does not drop it as a finished
-step. Inside a subagent card, a card shows as a tool row with its text version.
+**Steps.** A tool item with a card is part of the answer, also when the app does
+not draw the card (`ChatToolCall.hasCard`). The focus view never folds it into a
+steps row, and the client cap does not drop it as a finished step. Inside a
+subagent card, a card shows as a tool row with its text version.
 
 ### Dev-server preview (#1139)
 

@@ -12,12 +12,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
@@ -98,6 +101,32 @@ class DismissKeyboardOnTapTest {
         composeRule.onNodeWithTag(AREA).performTouchInput { longClick(Offset(width * 0.75f, height * 0.75f)) }
 
         composeRule.onNodeWithTag(FIELD).assertIsFocused()
+    }
+
+    /** A mouse keeps its pointer id between clicks: the click in the field must not exempt the next one. */
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun mouseClickInAKeepingField_keepsFocus_andTheNextClickOutsideClearsIt() {
+        composeRule.setContent {
+            Surface {
+                Column(Modifier.fillMaxWidth().height(400.dp).dismissKeyboardOnTap()) {
+                    // First: with a mouse, a cleared focus goes to the first focusable element.
+                    Box(Modifier.testTag(ROW).size(80.dp).clickable { rowClicks++ })
+                    BasicTextField(
+                        value = "hello",
+                        onValueChange = {},
+                        modifier = Modifier.testTag(FIELD).fillMaxWidth().keepsKeyboardOnTap(),
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag(FIELD).performMouseInput { click() }
+        composeRule.onNodeWithTag(FIELD).performMouseInput { click() }
+        composeRule.onNodeWithTag(FIELD).assertIsFocused()
+
+        composeRule.onNodeWithTag(ROW).performMouseInput { click() }
+        composeRule.onNodeWithTag(FIELD).assertIsNotFocused()
     }
 
     private companion object {

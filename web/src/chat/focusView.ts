@@ -57,7 +57,7 @@ export function stepsRowId(firstItemId: string): string {
   return `steps:${firstItemId}`;
 }
 
-/** A tool call with a card is part of the answer, not work. */
+/** A tool call with a card, drawn or not (`null`), is part of the answer, not work. */
 function isWork(item: ChatItem): boolean {
   return item.type === 'thought' || (item.type === 'tool' && item.card === undefined);
 }

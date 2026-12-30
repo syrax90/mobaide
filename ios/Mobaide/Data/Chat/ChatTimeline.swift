@@ -163,7 +163,7 @@ private extension ChatItem {
     var isStep: Bool {
         switch body {
         case .thought: true
-        case .tool(let call): call.card == nil
+        case .tool(let call): !call.hasCard
         default: false
         }
     }
@@ -171,7 +171,7 @@ private extension ChatItem {
     var isFinishedStep: Bool {
         switch body {
         case .thought: true
-        case .tool(let call): call.card == nil && call.status != "pending" && call.status != "in_progress"
+        case .tool(let call): !call.hasCard && call.status != "pending" && call.status != "in_progress"
         default: false
         }
     }

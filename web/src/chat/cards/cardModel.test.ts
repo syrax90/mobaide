@@ -235,8 +235,9 @@ describe('decodeCard — no card at all', () => {
     const event = inbound?.kind === 'frame' && inbound.frame.t === 'events' ? inbound.frame.events[0] : undefined;
     const item = event?.type === 'item' ? event.item : undefined;
     expect(item?.type).toBe('tool');
+    // `null`, not `undefined`: a card object it cannot draw is still part of the answer, not a step.
     expect(item?.type === 'tool' ? [item.card, item.content[0]] : null).toEqual([
-      undefined,
+      typeof card === 'object' ? null : undefined,
       { type: 'text', text: 'Release check: 128 passed, 2 failed.', truncated: false },
     ]);
   });

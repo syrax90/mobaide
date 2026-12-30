@@ -332,12 +332,18 @@ describe('trimChatItems', () => {
       components: [{ id: 'root', component: 'Button', label: 'Pick' }],
       dataModel: {},
     });
-    const items = [user('u:0'), { ...tool('card-1', 'completed'), card }, tool('call-2', 'completed'), agent('m:3')];
+    // `null`: a card this client cannot draw.
+    for (const shown of [card, null]) {
+      const items = [
+        user('u:0'),
+        { ...tool('card-1', 'completed'), card: shown },
+        tool('call-2', 'completed'),
+        agent('m:3'),
+      ];
 
-    const trimmed = trimChatItems(items, 3);
-
-    expect(ids(trimmed.items)).toEqual(['u:0', 'card-1', 'm:3']);
-    expect(trimChatItems(items, 2).items.map((item) => item.id)).toEqual(['card-1', 'm:3']);
+      expect(ids(trimChatItems(items, 3).items)).toEqual(['u:0', 'card-1', 'm:3']);
+      expect(ids(trimChatItems(items, 2).items)).toEqual(['card-1', 'm:3']);
+    }
   });
 
   it('keeps the newest item even when it is a finished step', () => {

@@ -66,7 +66,7 @@ function indexItems(items: readonly ChatItem[]): Map<string, number> {
   return positions;
 }
 
-/** A tool call with a card is part of the answer, not a step (PROTOCOL.md "Rich answers"). */
+/** A tool call with a card, drawn or not (`null`), is part of the answer, not a step (PROTOCOL.md "Rich answers"). */
 const isStep = (item: ChatItem): boolean =>
   (item.type === 'tool' && item.card === undefined) || item.type === 'thought';
 

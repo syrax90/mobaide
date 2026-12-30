@@ -230,7 +230,7 @@ enum ChatFocusView {
             switch item.body {
             case .subagent:
                 if let node = layout.nodes[item.id] { run.append(node) }
-            case .tool(let call) where call.card != nil:
+            case .tool(let call) where call.hasCard:
                 close()
             case .thought, .tool:
                 break
@@ -280,7 +280,7 @@ enum ChatFocusView {
             case .thought:
                 folded[index] = true
                 workAfter = true
-            case .tool(let call) where call.card != nil:
+            case .tool(let call) where call.hasCard:
                 break
             case .tool:
                 folded[index] = !waitingToolIds.contains(item.id)

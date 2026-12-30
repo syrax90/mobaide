@@ -74,6 +74,14 @@ final class ChatFocusViewTests: XCTestCase {
         )))
     }
 
+    /// A finished `show_card` call whose card this client cannot draw.
+    private func unreadCardTool(_ id: String) -> ChatItem {
+        guard case .tool(var call) = cardTool(id).body else { fatalError("not a tool item") }
+        call.card = nil
+        call.unreadCard = true
+        return ChatItem(id: id, body: .tool(call))
+    }
+
     private func notice(_ id: String) -> ChatItem {
         ChatItem(id: id, body: .notice(severity: "info", title: "Loaded", text: ""))
     }
@@ -211,13 +219,18 @@ final class ChatFocusViewTests: XCTestCase {
 
         let workAfter = rows([user("u:1"), agent("m:2"), cardTool("card-3"), tool("tool-4"), agent("m:5")])
         XCTAssertEqual(outline(workAfter), ["u:1", "steps:m:2 ×1", "card-3", "steps:tool-4 ×1", "m:5"])
+
+        let unread = rows([user("u:1"), thought("t:2"), agent("m:3"), unreadCardTool("card-4"), agent("m:5")])
+        XCTAssertEqual(outline(unread), ["u:1", "steps:t:2 ×1", "m:3", "card-4", "m:5"])
     }
 
     func testAToolCallWithACardIsNoWorkAndEndsARunOfSubagentCards() {
-        let items = [user("u:1"), card("c1"), cardTool("show-2"), card("c3"), agent("m:4")]
+        for show in [cardTool("show-2"), unreadCardTool("show-2")] {
+            let items = [user("u:1"), card("c1"), show, card("c3"), agent("m:4")]
 
-        XCTAssertEqual(outline(rows(items, focus: false)), ["u:1", "sa:c1", "show-2", "sa:c3", "m:4"])
-        XCTAssertEqual(outline(rows(items)), ["u:1", "sa:c1", "show-2", "sa:c3", "m:4"])
+            XCTAssertEqual(outline(rows(items, focus: false)), ["u:1", "sa:c1", "show-2", "sa:c3", "m:4"])
+            XCTAssertEqual(outline(rows(items)), ["u:1", "sa:c1", "show-2", "sa:c3", "m:4"])
+        }
     }
 
     func testACardTakesItsToolCallsAndTheCardsNestedInItOutOfTheMainFlow() throws {

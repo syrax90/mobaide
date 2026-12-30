@@ -554,11 +554,13 @@ runs. The card's controls then turn off in this view only, and nothing is
 stored: they are on again when the chat screen opens again. A failed send turns
 them on again and shows a toast. A tap that was queued (`data: {queued, queue_id}`)
 and that the user then removes from the queue in this view turns them on
-again too (`ChatScreen` keeps the removed queue ids).
+again too (`ChatScreen` keeps the removed queue ids). Queue ids count from the
+start after an agent restart, so a tap is bound to the timeline `epoch` it was
+queued in.
 
-**Steps.** A tool item with a card is part of the answer. The focus view never
-folds it into a steps row, and the client cap does not drop it as a finished
-step.
+**Steps.** A tool item with a card is part of the answer, also when the client
+does not draw the card (`card: null` after decoding). The focus view never folds
+it into a steps row, and the client cap does not drop it as a finished step.
 
 ## Agents and pairing (WEB-08)
 

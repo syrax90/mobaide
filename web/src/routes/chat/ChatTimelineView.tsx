@@ -45,6 +45,7 @@ export function ChatTimelineView({
   children,
 }: ChatTimelineViewProps) {
   const items = useStore(model.store, (state) => state.timeline.items);
+  const epoch = useStore(model.store, (state) => state.timeline.epoch);
   const loaded = useStore(model.store, (state) => state.timeline.loaded);
   const truncated = useStore(model.store, (state) => state.timeline.truncated);
   const status = useStore(model.store, (state) => state.timeline.state.status);
@@ -229,6 +230,7 @@ export function ChatTimelineView({
             );
           }
           const { item } = row;
+          const hasDrawnCard = item.type === 'tool' && item.card !== undefined && item.card !== null;
           return (
             <div
               key={item.id}
@@ -245,8 +247,9 @@ export function ChatTimelineView({
                 onFork={item.type === 'agent' && item.fork_point === true ? onFork : undefined}
                 forkDisabled={item.type === 'agent' && item.fork_point === true && forkDisabled}
                 forking={item.id === forkingItemId}
-                onCardSend={item.type === 'tool' && item.card !== undefined ? sendCardAction : undefined}
-                removedFromQueue={item.type === 'tool' && item.card !== undefined ? removedFromQueue : undefined}
+                onCardSend={hasDrawnCard ? sendCardAction : undefined}
+                removedFromQueue={hasDrawnCard ? removedFromQueue : undefined}
+                epoch={hasDrawnCard ? epoch : undefined}
               />
             </div>
           );
