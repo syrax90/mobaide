@@ -159,17 +159,18 @@ class SecureChannelEnrolment(
 
     companion object {
         const val CODE_EXPIRED =
-            "This code expired. On the computer, run mobaide-agent devices add again and scan the new code."
+            "This code expired. On the computer, run mobaide-agent devices add again " +
+                "(on Windows, as administrator) and scan the new code."
         const val OTHER_SERVER = "This code is for a different server."
         const val NOT_IN_ACCOUNT =
             "This computer is not in your account. Sign in with the account that paired this computer."
         const val CODE_REFUSED =
             "The computer refused the code. On the computer, run mobaide-agent devices add again " +
-                "and scan the new code."
+                "(on Windows, as administrator) and scan the new code."
         const val OPEN_REFUSED = "The computer refused the connection. Try again."
         const val KEY_MISMATCH =
             "The computer did not prove the key of this code. On the computer, run " +
-                "mobaide-agent devices add again and scan the new code."
+                "mobaide-agent devices add again (on Windows, as administrator) and scan the new code."
         const val UPDATE_COMPUTER = "Update Mobaide on your computer. Then scan a new code."
         const val COMPUTER_OFFLINE = "The computer is offline. Start Mobaide on the computer and scan a new code."
         const val CONNECT_FAILED = "Could not connect to the computer. Scan a new code and try again."

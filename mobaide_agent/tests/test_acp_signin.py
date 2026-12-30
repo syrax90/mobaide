@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from mobaide.acp import signin
+from mobaide.acp.agents import PI_COPILOT_HOST_QUESTION
 from mobaide.acp.signin import (
     LoginProcess,
     SignInError,
@@ -162,6 +163,22 @@ def _device_method() -> SignInMethod:
         "Enter the code below on the page.",
         argv=["codex", "login", "--device-auth"],
         user_code_pattern=r"\b[A-Z0-9]{4}-[A-Z0-9]{4,6}\b",
+    )
+
+
+HOST_QUESTION = "GitHub Enterprise URL/domain (blank for github.com) (company.ghe.com): "
+
+
+def _question_method() -> SignInMethod:
+    """A device login that asks a known question before it prints its page."""
+    return SignInMethod(
+        "github-copilot",
+        "GitHub Copilot",
+        "Copilot plan",
+        "Enter the code below on the page.",
+        argv=["pi", "auth", "login", "github-copilot", "--no-browser"],
+        user_code_pattern=r"\b[A-Z0-9]{4}-[A-Z0-9]{4,6}\b",
+        skip_question=PI_COPILOT_HOST_QUESTION,
     )
 
 
@@ -591,6 +608,78 @@ class TestSubmitChecks:
             await h.flow.submit("second")
         assert h.pty.typed == [b"first\r"]
         h.flow.close()
+
+
+class TestQuestionBeforeThePage:
+    async def test_the_known_question_gets_one_empty_line_and_the_user_never_sees_it(self):
+        h = Harness([_question_method()])
+        await h.flow.start("github-copilot")
+        changes = h.changes
+
+        h.pty.say(f"\x1b[1m{HOST_QUESTION[:30]}")
+        h.pty.say(f"{HOST_QUESTION[30:]}\x1b[0m")
+        await h.until(lambda: h.pty.typed != [])
+        # An answer Pi did not take: a second one could go to another question.
+        h.pty.say(f"\r\n{HOST_QUESTION}")
+        await asyncio.sleep(0.1)
+        assert h.changes == changes
+
+        h.pty.say(f"\r\nOpen {URL} and enter code: ABCD-1234\r\n")
+        await h.until(lambda: h.public is not None and h.public["url"] is not None)
+
+        assert (h.public["url"], h.public["user_code"]) == (URL, "ABCD-1234")
+        assert (h.public["input"], h.public["busy"]) == (None, True)
+        assert h.pty.typed == [b"\r"]
+        h.flow.close()
+
+    async def test_another_question_is_not_answered_and_the_wait_for_the_page_ends(
+        self, monkeypatch
+    ):
+        """A later Pi words the question another way."""
+        monkeypatch.setattr(signin, "PAGE_WAIT", 0.2)
+        h = Harness([_question_method()])
+        h.pty.say("Which GitHub host? ")
+
+        await h.flow.start("github-copilot")
+        await h.until(lambda: h.public is not None and h.public["stage"] == "choose")
+
+        assert h.public["error"] == (
+            "The sign-in page did not appear, so the sign-in was stopped. "
+            "Try again, or sign in on the PC.\nWhich GitHub host?"
+        )
+        assert h.pty.typed == []
+        await h.until(lambda: h.pty.terminated)
+        assert h.signed_in == 0
+
+    async def test_the_wait_for_the_page_starts_again_from_the_answer(self, monkeypatch):
+        h = Harness([_question_method()])
+        await h.flow.start("github-copilot")
+
+        # Only a wait that the answer starts can end within this test.
+        monkeypatch.setattr(signin, "PAGE_WAIT", 0.2)
+        h.pty.say(HOST_QUESTION)
+        h.pty.say("\r\nAsking GitHub for a code...\r\n")
+        await h.until(lambda: h.public is not None and h.public["stage"] == "choose")
+
+        assert h.pty.typed == [b"\r"]
+        assert h.public["error"].splitlines()[1:] == ["Asking GitHub for a code..."]
+        await h.until(lambda: h.pty.terminated)
+
+    async def test_a_shown_page_outlives_the_wait_and_other_logins_have_none(self, monkeypatch):
+        monkeypatch.setattr(signin, "PAGE_WAIT", 0.3)
+        shown, other = Harness([_question_method()]), Harness([_device_method()])
+        shown.pty.say(f"Open {URL} and enter code: ABCD-1234\r\n")
+        other.pty.say(HOST_QUESTION)
+
+        await shown.flow.start("github-copilot")
+        await other.flow.start("chatgpt")
+        await asyncio.sleep(0.5)
+
+        assert shown.public is not None and shown.public["url"] == URL
+        assert other.public is not None and other.public["stage"] == "waiting"
+        assert other.pty.typed == []
+        shown.flow.close()
+        other.flow.close()
 
 
 class TestKeyLogin:

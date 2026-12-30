@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
 import time
 import uuid
 from datetime import datetime, timezone
@@ -443,10 +444,13 @@ async def _complete_pairing(
             detail=DEVICE_REVOKED_DETAIL,
         )
 
+    # A concurrent claim for the same nonce (double tap, client retry) that
+    # loses the CAS below must not rotate the token the winner delivers, nor
+    # leave an agent row behind.
     if current_agent_id:
-        # Guarded above: the caller owns ``current_agent_id``. Rotate its
-        # token in place (same-owner re-pair).
-        new_token = await db.reregister_agent(current_agent_id)
+        # Guarded above: the caller owns ``current_agent_id``. Its token is
+        # rotated in place (same-owner re-pair) after the CAS.
+        new_token = secrets.token_urlsafe(32)
         agent_id = current_agent_id
         agent_row = await db.get_agent(agent_id)
         resolved_name = (
@@ -473,10 +477,16 @@ async def _complete_pairing(
         claimed_token_raw=new_token,
     )
     if not claimed:
+        if not current_agent_id:
+            # The row exists only because ``claimed_agent_id`` must reference
+            # it; nothing else points at it yet.
+            await db.delete_agent(agent_id)
         raise HTTPException(
             status_code=status.HTTP_410_GONE,
             detail="Pairing nonce already consumed",
         )
+    if current_agent_id:
+        await db.reregister_agent(agent_id, raw_token=new_token)
 
     # Take the account's trust pin only once the claim has actually landed,
     # so a pairing that fails the ownership guard or loses the CAS race

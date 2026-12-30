@@ -13,6 +13,7 @@ import com.mobaide.app.data.network.dto.ChatStoredSessionsResponse
 import com.mobaide.app.data.network.dto.ClaudeOptionsModel
 import com.mobaide.app.data.network.dto.CodexLoginRequest
 import com.mobaide.app.data.network.dto.CodexLoginResponse
+import com.mobaide.app.data.network.dto.ContinueInterruptedChatsRequest
 import com.mobaide.app.data.network.dto.CreateCustomAgentTypeRequest
 import com.mobaide.app.data.network.dto.CreateSessionRequest
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
@@ -49,6 +50,10 @@ import com.mobaide.app.data.network.dto.GitRebaseRequest
 import com.mobaide.app.data.network.dto.GitRebaseResponse
 import com.mobaide.app.data.network.dto.GitStatusResponse
 import com.mobaide.app.data.network.dto.KeepAwakeSettingsRequest
+import com.mobaide.app.data.network.dto.CreatePreviewRequest
+import com.mobaide.app.data.network.dto.PreviewGrant
+import com.mobaide.app.data.network.dto.PreviewsResponse
+import com.mobaide.app.data.network.dto.PreviewsSettingsRequest
 import com.mobaide.app.data.network.dto.LinearLabelDto
 import com.mobaide.app.data.network.dto.LinearStateDto
 import com.mobaide.app.data.network.dto.SaveAutoScanTemplateRequest
@@ -338,9 +343,14 @@ class RestApi(
         return execute(Request.Builder().url(url).get().build())
     }
 
-    /** Cancellable: the new-session wizard drops a listing when the workspace changes. */
-    suspend fun getWorktreeBases(workspaceName: String): WorktreeBasesResponse {
-        val url = workspaceGitUrl(workspaceName, "worktree-bases").build()
+    /**
+     * Cancellable: the new-session wizard drops a listing when the workspace changes.
+     * [refresh] makes the agent fetch the remotes even when it fetched moments ago.
+     */
+    suspend fun getWorktreeBases(workspaceName: String, refresh: Boolean = false): WorktreeBasesResponse {
+        val url = workspaceGitUrl(workspaceName, "worktree-bases")
+            .apply { if (refresh) addQueryParameter("refresh", "true") }
+            .build()
         return executeCancellable(Request.Builder().url(url).get().build())
     }
 
@@ -624,6 +634,14 @@ class RestApi(
                 .build(),
         )
 
+    suspend fun setContinueInterruptedChats(enabled: Boolean): AgentSettingsResponse =
+        execute(
+            Request.Builder()
+                .url(agentSettingsUrl("continue_interrupted_chats").build())
+                .put(json.encodeToString(ContinueInterruptedChatsRequest(enabled)).toRequestBody(jsonMediaType))
+                .build(),
+        )
+
     /** The agent asks Google about the key first, which can take ~10 s; `400 invalid_key` when Google refuses it. */
     suspend fun saveAntigravityKey(apiKey: String): AntigravityKeySaveResponse =
         execute(
@@ -644,6 +662,48 @@ class RestApi(
                 .put(json.encodeToString(AntigravityUseForRequest(useFor)).toRequestBody(jsonMediaType))
                 .build(),
         )
+
+    /**
+     * "Allow previews"; turning it off closes every preview of the agent.
+     * `409 unencrypted_consent_required` in strict mode without [acceptUnencrypted].
+     */
+    suspend fun setPreviewsAllowed(allowed: Boolean, acceptUnencrypted: Boolean = false): AgentSettingsResponse =
+        execute(
+            Request.Builder()
+                .url(agentSettingsUrl("previews").build())
+                .put(
+                    json.encodeToString(PreviewsSettingsRequest(allowed, acceptUnencrypted))
+                        .toRequestBody(jsonMediaType),
+                )
+                .build(),
+        )
+
+    /** Every open grant of the agent, and the port hints of [sessionId] (none when null). */
+    suspend fun getPreviews(sessionId: String?): PreviewsResponse =
+        executeCancellable(
+            Request.Builder()
+                .url(previewsUrl().apply { if (sessionId != null) addQueryParameter("session_id", sessionId) }.build())
+                .get()
+                .build(),
+        )
+
+    /** `201` with a new grant, or `200` with the one that is open for [port] already. */
+    suspend fun createPreview(port: Int, sessionId: String?): PreviewGrant =
+        execute(
+            Request.Builder()
+                .url(previewsUrl().build())
+                .post(json.encodeToString(CreatePreviewRequest(port, sessionId)).toRequestBody(jsonMediaType))
+                .build(),
+        )
+
+    /** `404 grant_not_found` when the grant is not open. */
+    suspend fun deletePreview(grantId: String) =
+        executeRaw(Request.Builder().url(previewsUrl().addPathSegment(grantId).build()).delete().build())
+
+    private fun previewsUrl(): HttpUrl.Builder =
+        baseUrl().toHttpUrl().newBuilder()
+            .addPathSegment("api")
+            .addPathSegment("previews")
 
     private fun agentSettingsUrl(vararg segments: String): HttpUrl.Builder =
         baseUrl().toHttpUrl().newBuilder()

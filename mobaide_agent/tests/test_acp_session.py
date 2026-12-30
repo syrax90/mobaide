@@ -15,7 +15,7 @@ session (``mcpServers``), the Antigravity model name resolved into the
 session's options, Antigravity's "conversation already open" lock,
 Cursor's own requests (questions, a plan to accept or to start, tasks), and
 Claude Code's hooks in a Claude chat (work a turn leaves behind, turns the
-agent starts by itself).
+agent starts by itself), and the limits of the account's plan.
 
 ``TimelineMirror`` keeps what a chat client keeps, applied from the
 session's ``'a'`` frames the way the clients do it: a new epoch or a gap
@@ -32,7 +32,7 @@ import sys
 import threading
 from collections.abc import Awaitable, Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -45,6 +45,7 @@ from mobaide.acp import session as session_mod
 from mobaide.acp import signin
 from mobaide.acp.agents import (
     CODEX_ADAPTER,
+    CODEX_ERROR_HINTS,
     FAKE_SIGNED_OUT_ENV,
     JUNIE_BRAVE_OPTION,
     JUNIE_ERROR_HINTS,
@@ -52,8 +53,10 @@ from mobaide.acp.agents import (
     PI_SIGN_IN_PROMPT,
     ChatLaunchPlan,
     ConfigIntent,
+    CopilotChatSpec,
     antigravity_sign_in_methods,
     claude_sign_in_methods,
+    codex_config_intents,
     codex_sign_in_methods,
     copilot_sign_in_methods,
     cursor_sign_in_methods,
@@ -70,12 +73,22 @@ from mobaide.acp.install import AdapterInstallError
 from mobaide.acp.presence import ConversationPresence
 from mobaide.acp.rpc import AcpConnection, AcpRpcError
 from mobaide.acp.session import ChatSession
-from mobaide.acp.wake import COPILOT_CLIENT_META, OPENCODE_CLIENT_META
+from mobaide.acp.wake import (
+    COPILOT_CLIENT_META,
+    COPILOT_USER_CLIENT_META,
+    OPENCODE_CLIENT_META,
+)
+from mobaide.core import cli_launcher
 from mobaide.core.antigravity_auth import GEMINI_AUTH_METHOD, GEMINI_KEY_ENV, AcpKeyAuth
 from mobaide.core.attention_dedupe import SharedTurnDedupe, real_cwd
 from mobaide.core.attention_gate import AttentionGate, HookKind
+from mobaide.core.cli_launcher import AdHocLaunch
+from mobaide.core.codex_launcher import CodexOptions
+from mobaide.core.copilot_launcher import CopilotLauncher, CopilotOptions
 from mobaide.core.hook_settings import chat_hook_settings
 from mobaide.core.models import SessionConfig, SessionKind, SessionState
+from mobaide.core.session_manager import SessionManager
+from tests.conftest import skip_if_not_linux
 
 pytestmark = pytest.mark.timeout(60)
 
@@ -1048,6 +1061,7 @@ class TestQueueAndCancel:
 
 # A prompt streams "Working" and is answered only by ``session/cancel`` — with
 # an error, as an agent that reports its interrupted request as failed does.
+# The error's text streams first, as Codex sends it, and extends "Working".
 FAIL_ON_CANCEL_AGENT = r"""
 import json, sys
 pending = None
@@ -1056,11 +1070,16 @@ def send(message):
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
     sys.stdout.flush()
 
+def chunk(text):
+    send({"method": "session/update", "params": {"sessionId": "failing", "update": {
+        "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+
 for line in sys.stdin:
     msg = json.loads(line)
     method = msg.get("method")
     if method == "session/cancel":
         if pending is not None:
+            chunk("\n\nRequest interrupted")
             send({"id": pending, "error": {"code": -32603, "message": "Request interrupted"}})
             pending = None
         continue
@@ -1071,8 +1090,7 @@ for line in sys.stdin:
     elif method == "session/new":
         result = {"sessionId": "failing"}
     elif method == "session/prompt":
-        send({"method": "session/update", "params": {"sessionId": "failing", "update": {
-            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Working"}}}})
+        chunk("Working")
         pending = msg["id"]
         continue
     else:
@@ -1106,6 +1124,8 @@ class TestTurnAttention:
 
         assert m.session.to_info().attention is None
         assert "turn_failed" not in m.attention
+        # Only an answer that is nothing but the error's text gives way to it.
+        assert m.texts("agent") == ["Working\n\nRequest interrupted"]
 
     async def test_a_failure_with_a_message_waiting_alerts_only_for_the_last_turn(
         self, open_chat
@@ -1250,6 +1270,56 @@ class TestUsageLimitWait:
         assert self._wait(m) is None
         assert m.state["queue"] == []
 
+    @pytest.mark.parametrize(
+        ("flavor", "error_text"),
+        [("codex", "You've hit your usage limit."), ("opencode", "Usage limit reached.")],
+    )
+    async def test_a_codex_or_opencode_limit_shows_the_error_and_waits_for_its_reset(
+        self, open_chat, monkeypatch, flavor, error_text
+    ):
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_LIMIT_RESET", "3600")
+        m = await open_chat(argv=fake_agent_argv(flavor))
+        sent_at = datetime.now(UTC)
+        await m.command("prompt", text="usagelimit")
+        await m.until(lambda: self._wait(m) is not None and m.status == "ready")
+
+        wait = self._wait(m)
+        assert m.state["queue"] == [
+            {"id": wait["queue_id"], "text": session_mod.AUTO_CONTINUE_PROMPT, "images": 0}
+        ]
+        assert wait["limit_type"] is None
+        resets_at = datetime.fromisoformat(wait["resets_at"])
+        continues_at = datetime.fromisoformat(wait["continues_at"])
+        assert timedelta(minutes=59) < resets_at - sent_at < timedelta(minutes=62)
+        assert continues_at - resets_at == timedelta(seconds=session_mod.LIMIT_WAIT_MARGIN)
+        [error] = m.texts("error")
+        assert error_text in error
+        assert m.texts("agent") == []
+        assert "turn_failed" not in m.attention
+
+        assert (await m.command("dequeue", queue_id=wait["queue_id"]))["ok"] is True
+        await m.until(lambda: self._wait(m) is None)
+        assert m.state["queue"] == []
+
+    @pytest.mark.parametrize("flavor", ["codex", "opencode"])
+    async def test_a_codex_or_opencode_chat_continues_at_most_three_times(
+        self, open_chat, monkeypatch, flavor
+    ):
+        monkeypatch.setattr(session_mod, "LIMIT_WAIT_MARGIN", 0.0)
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_LIMIT_RESET", "0")
+        m = await open_chat(argv=fake_agent_argv(flavor))
+
+        await m.command("prompt", text="usagelimit")
+        await m.until(_turn_done(m, f"You said: {session_mod.AUTO_CONTINUE_PROMPT}"))
+        assert m.texts("user") == ["usagelimit", session_mod.AUTO_CONTINUE_PROMPT]
+        assert "turn_failed" not in m.attention
+
+        await m.command("prompt", text="usagelimit 9")
+        await m.until(lambda: "turn_failed" in m.attention and m.status == "ready")
+        assert m.texts("user")[2:] == ["usagelimit 9"] + [session_mod.AUTO_CONTINUE_PROMPT] * 3
+        assert self._wait(m) is None
+        assert m.state["queue"] == []
+
     @pytest.mark.parametrize("op", ["dequeue", "new_conversation", "clear", "agent_exit"])
     async def test_the_wait_ends_with_the_conversation_or_on_request(self, open_chat, op):
         m = await open_chat()
@@ -1320,6 +1390,70 @@ class TestUsageLimitWait:
 )
 def test_usage_limit_reset_reads_the_adapter_error_data(data, expected):
     exc = AcpRpcError(-32603, "You've hit your session limit", data)
+    assert session_mod._usage_limit_reset(exc) == expected
+
+
+def test_usage_limit_reset_keeps_the_claude_limit_type_under_the_standard_code():
+    data = {
+        "errorKind": "rate_limit",
+        "rateLimit": {"rateLimitType": "five_hour", "resetsAt": 1_800_000_000},
+        "resetsAt": "2027-01-15T09:00:00Z",
+    }
+    exc = AcpRpcError(-32003, "You've hit your session limit", data)
+    assert session_mod._usage_limit_reset(exc) == (1_800_000_000.0, "five_hour")
+
+
+@pytest.mark.parametrize(
+    ("code", "data", "expected"),
+    [
+        (-32003, {"resetsAt": "2027-01-15T08:00:00.000Z", "poolId": "codex"}, 1_800_000_000.0),
+        (-32003, {"resetsAt": "2027-01-15T10:00:00+02:00"}, 1_800_000_000.0),
+        (-32003, {"poolId": "codex"}, None),
+        (-32003, {"resetsAt": None}, None),
+        (-32003, {"resetsAt": "2027-01-15T08:00:00"}, None),
+        (-32003, {"resetsAt": "2027-01-15"}, None),
+        (-32003, {"resetsAt": "2027-01-15T08:00:00Z" + " " * 60}, None),
+        (-32003, {"resetsAt": "in two hours"}, None),
+        (-32603, {"resetsAt": "2027-01-15T08:00:00Z"}, None),
+        (-32603, {"codexErrorInfo": "usageLimitExceeded"}, None),
+    ],
+    ids=[
+        "utc", "offset", "absent", "null", "no-timezone", "date-only", "too-long",
+        "not-a-time", "other-code", "codex-acp-2.13",
+    ],
+)
+def test_usage_limit_reset_reads_the_standard_quota_error(code, data, expected):
+    exc = AcpRpcError(code, "You've hit your usage limit", data)
+    assert session_mod._usage_limit_reset(exc) == (None if expected is None else (expected, None))
+
+
+@pytest.mark.parametrize("code", [-32603, -32003])
+@pytest.mark.parametrize(
+    ("data", "delay"),
+    [
+        ({"errorName": "provider.quota", "retryAfterMs": 90_000}, 90.0),
+        ({"errorName": "provider.quota", "retryAfterMs": 6 * 3_600_000}, 6 * 3600.0),
+        ({"errorName": "provider.quota", "retryAfterMs": 6 * 3_600_000 + 1}, None),
+        ({"errorName": "provider.quota", "retryAfterMs": 10**400}, None),
+        ({"errorName": "provider.quota"}, None),
+        ({"errorName": "provider.quota", "retryAfterMs": 0}, None),
+        ({"errorName": "provider.quota", "retryAfterMs": -1}, None),
+        ({"errorName": "provider.quota", "retryAfterMs": float("nan")}, None),
+        ({"errorName": "provider.quota", "retryAfterMs": float("inf")}, None),
+        ({"errorName": "provider.quota", "retryAfterMs": True}, None),
+        ({"errorName": "provider.rate-limit", "retryAfterMs": 90_000}, None),
+    ],
+    ids=[
+        "delay", "maximum", "over-maximum", "huge", "absent", "zero", "negative", "nan",
+        "infinite", "bool", "rate-limit",
+    ],
+)
+def test_usage_limit_reset_adds_the_opencode_delay_to_the_arrival_time(
+    monkeypatch, code, data, delay
+):
+    monkeypatch.setattr(session_mod.time, "time", lambda: 1_800_000_000.0)
+    exc = AcpRpcError(code, "Usage limit reached", data)
+    expected = None if delay is None else (1_800_000_000.0 + delay, None)
     assert session_mod._usage_limit_reset(exc) == expected
 
 
@@ -1869,18 +2003,39 @@ class TestCrashAndRestart:
         await m.until(lambda: m.status == "ready" and m.state.get("title") == "Earlier session")
         assert _fake_agent_pids() == {m.session.pid}
 
-    async def test_restart_keeps_the_config_values_in_use(self, open_chat):
-        m = await open_chat()
-        assert (await m.command("set_config", config_id="model", value="fast"))["ok"] is True
-        assert (await m.command("set_config", config_id="effort", value="low"))["ok"] is True
+    @pytest.mark.parametrize(
+        ("flavor", "picked", "in_use"),
+        [
+            (
+                None,
+                {"model": "fast", "effort": "low"},
+                {"mode": "default", "model": "fast", "effort": "low", "fast": False},
+            ),
+            (
+                "codex",
+                {"fast-mode": "ultrafast"},
+                {
+                    "mode": "agent",
+                    "collaboration_mode": "default",
+                    "model": "gpt-5.6-terra",
+                    "reasoning_effort": "medium",
+                    "fast-mode": "ultrafast",
+                },
+            ),
+        ],
+        ids=["claude", "codex-speed"],
+    )
+    async def test_restart_keeps_the_config_values_in_use(self, open_chat, flavor, picked, in_use):
+        m = await open_chat(argv=fake_agent_argv(flavor))
+        for config_id, value in picked.items():
+            assert (await m.command("set_config", config_id=config_id, value=value))["ok"] is True
         await m.command("prompt", text="crash now")
         await m.until(lambda: m.status == "error")
 
         await m.command("restart")
         await m.until(lambda: m.status == "ready" and m.state.get("title") == "Earlier session")
 
-        values = {o["id"]: o["value"] for o in m.state["config"]}
-        assert values == {"mode": "default", "model": "fast", "effort": "low", "fast": False}
+        assert {o["id"]: o["value"] for o in m.state["config"]} == in_use
 
     @pytest.mark.parametrize(
         ("flavor", "kind", "launch", "picked"),
@@ -2366,6 +2521,26 @@ class TestFork:
         assert fork.state["title"] == "next"
         assert fork.session.to_info().title == "next"
 
+    async def test_a_fork_is_handed_to_the_plan_before_the_new_chat_opens_it(self, open_chat):
+        """A Claude Code Mode chat marks its fork (``after_fork``) before the
+        new chat loads it; a failing hook does not stop the fork."""
+        calls: list[tuple[str, str, int]] = []
+        opener = _ForkOpener(open_chat)
+
+        def after_fork(source: str, fork_id: str) -> None:
+            calls.append((source, fork_id, len(opener.calls)))
+            raise OSError("transcript is gone")
+
+        m = await open_chat(fork_opener=opener, fork_at_answer=True, after_fork=after_fork)
+        await m.command("prompt", text="hi")
+        await m.until(lambda: m.status == "ready" and len(_fork_points(m)) == 1)
+
+        result = await m.command("fork")
+
+        assert result["ok"] is True
+        [(fork_id, _answer, _config)] = opener.calls
+        assert calls == [(m.state["acp_session_id"], fork_id, 0)]
+
     async def test_a_codex_fork_is_made_in_a_process_of_its_own_so_the_new_chat_can_open_it(
         self, open_chat, monkeypatch
     ):
@@ -2745,6 +2920,115 @@ class TestSyncAndStop:
 
 def _notices(m: TimelineMirror) -> list[str]:
     return [n.get("title", "") for n in m.of_type("notice")]
+
+
+# Exits a moment after its input ends and logs that to argv[1]: an agent that
+# is killed first logs nothing.
+LATE_EXIT_AGENT = MINI_AGENT + r"""
+import time
+time.sleep(0.8)
+with open(sys.argv[1], "a", encoding="utf-8") as log:
+    log.write("exited\n")
+"""
+
+
+@pytest.fixture
+def late_exit(tmp_path, monkeypatch):
+    """The log and the plan of an agent that exits later than every grace of
+    the chat itself, but well inside the plan's ``min_close_grace``."""
+    monkeypatch.setattr(session_mod, "CLOSE_TIMEOUT", 0.2)
+    log = tmp_path / "exits.log"
+    plan = {"argv": [sys.executable, "-c", LATE_EXIT_AGENT, str(log)], "min_close_grace": 20.0}
+    return log, plan
+
+
+class TestMinCloseGrace:
+    """A Pi that is killed while it saves a renewed login loses the login."""
+
+    @pytest.mark.parametrize("path", ["stop", "restart", "new_conversation", "unanswered_cancel"])
+    async def test_the_agent_process_ends_on_its_own(self, open_chat, late_exit, monkeypatch, path):
+        monkeypatch.setattr(session_mod, "CANCEL_GRACE", 0.1)
+        log, plan = late_exit
+        if path == "restart":
+            # Restart takes only a chat that failed; this one has a live process.
+            plan["initial_config"] = [ConfigIntent("no-such-mode", category="mode", required=True)]
+        m = await open_chat(**plan)
+
+        if path == "stop":
+            await m.session.stop()
+        elif path == "unanswered_cancel":
+            await m.command("prompt", text="hang")
+            await m.until(lambda: "Working" in m.texts("agent"))
+            await m.command("cancel")
+            await m.until(lambda: m.status == "error")
+        else:
+            assert (await m.command(path))["ok"] is True
+
+        assert _methods(log) == ["exited"]
+
+    async def test_the_end_of_the_pc_agent_waits_for_every_chat(self, open_chat, late_exit):
+        log, plan = late_exit
+        manager = SessionManager()
+        # A log each: on Windows two appends at the same moment lose one.
+        logs = [log.with_name(f"exits-{i}.log") for i in range(2)]
+        for own_log in logs:
+            m = await open_chat(**{**plan, "argv": [*plan["argv"][:-1], str(own_log)]})
+            manager._sessions[m.session.session_id] = m.session
+
+        await manager.stop_all()
+
+        assert [_methods(own_log) for own_log in logs] == [["exited"], ["exited"]]
+
+    async def test_the_end_of_the_pc_agent_waits_for_a_stop_that_already_runs(
+        self, open_chat, late_exit
+    ):
+        """The stopped chat has left the session list by then."""
+        log, plan = late_exit
+        manager = SessionManager()
+        m = await open_chat(**plan)
+        manager._sessions[m.session.session_id] = m.session
+        stop = asyncio.create_task(manager.stop_session(m.session.session_id))
+        while manager.list_sessions():
+            await asyncio.sleep(0)
+
+        await manager.stop_all()
+
+        assert _methods(log) == ["exited"]
+        await stop
+
+    @skip_if_not_linux
+    @pytest.mark.parametrize("closing", [False, True], ids=["idle", "already-closing"])
+    async def test_force_stop_does_not_wait(self, open_chat, late_exit, closing):
+        """Also when a new conversation already waits for the process to exit."""
+        log, plan = late_exit
+        m = await open_chat(**plan)
+        pid = m.session.pid
+        if closing:
+            conn = m.session._conn
+            await m.session.handle_command(b'{"id": "n1", "op": "new_conversation"}')
+            while conn._close_task is None:
+                await asyncio.sleep(0)
+
+        await m.session.stop(force=True)
+
+        assert _methods(log) == []
+        assert not psutil.pid_exists(pid)
+
+    async def test_force_stop_cuts_a_stop_that_already_runs(self, open_chat, late_exit):
+        log, plan = late_exit
+        manager = SessionManager()
+        m = await open_chat(**plan)
+        manager._sessions[m.session.session_id] = m.session
+        pid = m.session.pid
+        stop = asyncio.create_task(manager.stop_session(m.session.session_id))
+        while m.session._conn._close_task is None:
+            await asyncio.sleep(0)
+
+        await manager.stop_session(m.session.session_id, force=True)
+
+        assert _methods(log) == []
+        assert not psutil.pid_exists(pid)
+        await stop
 
 
 class TestAdapterInstall:
@@ -3135,6 +3419,60 @@ class TestExternalTurns:
         assert m.state["queue"] == []
 
 
+class TestCodexChat:
+    async def test_a_turn_the_provider_fails_shows_its_text_then_one_plain_error(self, open_chat):
+        """codex-acp streams the provider's reason as text, then fails the
+        prompt with a generic "Internal error"."""
+        m = await open_chat(
+            argv=fake_agent_argv("codex"),
+            kind=SessionKind.CODEX,
+            error_hints=CODEX_ERROR_HINTS,
+            fork_opener=_ForkOpener(open_chat),
+            fork_at_answer=True,
+        )
+        await m.command("prompt", text="hello")
+        await m.until(lambda: m.status == "ready" and len(_fork_points(m)) == 1)
+        before = set(m.items)
+
+        await m.command("prompt", text="please fail")
+        await m.until(
+            lambda: "turn_failed" in m.attention and m.status == "ready" and bool(m.of_type("error"))
+        )
+
+        shown = [(i["type"], i["text"].strip()) for i in m.items.values() if i["id"] not in before]
+        assert shown == [
+            ("user", "please fail"),
+            ("agent", "The model request failed (fake error)"),
+            ("error", "The Codex turn failed."),
+        ]
+        assert m.session.to_info().attention == "turn_failed"
+        assert {item["id"] for item in _fork_points(m)} <= before
+
+    @pytest.mark.parametrize(
+        ("effort", "in_use"), [("low", "low"), ("max", "medium")], ids=["offered", "not-offered"]
+    )
+    async def test_a_continued_chat_keeps_its_model_and_takes_the_mode_and_an_effort_it_offers(
+        self, open_chat, monkeypatch, effort, in_use
+    ):
+        """codex-acp loads a thread with its saved model. The wizard sends no
+        model then, so the chat must not set one."""
+        sent = _record_requests(monkeypatch)
+        options = CodexOptions(sandbox="read-only", approval="on-request", reasoning_effort=effort)
+
+        m = await open_chat(
+            argv=fake_agent_argv("codex"),
+            kind=SessionKind.CODEX,
+            load_session_id="external-1111",
+            initial_config=codex_config_intents(options),
+        )
+
+        assert m.status == "ready"
+        values = {o["id"]: o["value"] for o in m.state["config"]}
+        assert (values["mode"], values["reasoning_effort"]) == ("read-only", in_use)
+        set_ids = [p["configId"] for method, p in sent if method == "session/set_config_option"]
+        assert "model" not in set_ids
+
+
 class TestCodexAsyncQuestion:
     """codex-acp relays ``request_user_input_async`` as a form
     (``_meta.codex.delivery: "async"``) that does not hold the turn: the
@@ -3191,7 +3529,7 @@ class TestCodexAsyncQuestion:
     async def test_a_decline_while_the_turn_runs_goes_back_at_once_and_the_turn_ends(
         self, open_chat, monkeypatch
     ):
-        """codex-acp 2.13.0 passes a decline into the running turn."""
+        """codex-acp passes a decline into the running turn."""
         monkeypatch.setenv("MOBAIDE_FAKE_ACP_ASYNC_WORK", "30")
         m = await open_chat(argv=fake_agent_argv("codex"))
         await m.command("prompt", text="async question")
@@ -3533,10 +3871,10 @@ class TestSharedHost:
         close = AcpConnection.close
         at_close: list[tuple[bool, list[str]]] = []
 
-        async def note_turn_then_close(conn, grace=2.0):
+        async def note_turn_then_close(conn, grace=2.0, **options):
             if not at_close:
                 at_close.append((turn.done() and not turn.cancelled(), _methods(log)))
-            await close(conn, grace)
+            await close(conn, grace, **options)
 
         monkeypatch.setattr(AcpConnection, "close", note_turn_then_close)
 
@@ -3574,6 +3912,12 @@ for line in sys.stdin:
         result = {"sessionId": "params-1"}
     elif method == "session/load":
         result = {}
+    elif method == "session/prompt":
+        if any(block.get("text") == "crash" for block in msg["params"]["prompt"]):
+            sys.exit(3)
+        send({"method": "session/update", "params": {"sessionId": "params-1", "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done"}}}})
+        result = {"stopReason": "end_turn"}
     else:
         send({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
         continue
@@ -3591,6 +3935,16 @@ def _setup_params(log) -> dict[str, Any]:
         if entry["method"] in ("session/new", "session/load"):
             return entry["params"]
     raise AssertionError("the agent got neither session/new nor session/load")
+
+
+def _setups(log) -> list[tuple[str, dict[str, Any]]]:
+    """Every ``session/new`` and ``session/load`` the agent got, in order."""
+    entries = [orjson.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    return [
+        (entry["method"], entry["params"])
+        for entry in entries
+        if entry["method"] in ("session/new", "session/load")
+    ]
 
 
 class TestAdditionalDirectories:
@@ -4120,6 +4474,29 @@ class TestAntigravityModel:
         await m.until(lambda: {o["id"]: o["value"] for o in m.state["config"]} == values)
 
 
+# ``copilot --acp`` 1.0.129 on an account whose plan lacks the Copilot Fusion
+# tier: adds its options as one JSON line to argv[1] and refuses the session.
+COPILOT_TIER_REFUSING_AGENT = r"""
+import json, sys
+with open(sys.argv[1], "a", encoding="utf-8") as log:
+    log.write(json.dumps(sys.argv[2:]) + "\n")
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg or "method" not in msg:
+        continue
+    answer = {"result": {"protocolVersion": 1, "agentCapabilities": {}}}
+    if msg["method"] == "session/new":
+        answer = {"error": {"code": -32603, "message": (
+            "Request session.create failed with message: session construction failed: "
+            'model resolution leaf failed: Auto preference "hydrafusion" is disabled: '
+            "This tier is not available for the user's Copilot plan.; "
+            "choose an enabled Auto preference or another model")}}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], **answer}) + "\n")
+    sys.stdout.flush()
+"""
+
+
 class TestCopilotChat:
     """A chat on ``copilot --acp``, against the fake agent's Copilot flavor."""
 
@@ -4145,6 +4522,33 @@ class TestCopilotChat:
         await m.until(lambda: bool(m.state.get("config")))
         assert self._config(m) == {"mode": self.AGENT_MODE, "allow_all": "off"}
 
+    async def test_a_fusion_tier_the_plan_lacks_says_what_to_do_and_a_restart_keeps_it(
+        self, open_chat, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "copilot-home"))
+        monkeypatch.setattr(cli_launcher, "cli_version", lambda _bin, _env=None: (1, 0, 129))
+        launch = await CopilotChatSpec(CopilotLauncher()).prepare(
+            AdHocLaunch(cwd=str(tmp_path)), CopilotOptions(fusion_tier="high")
+        )
+        log = tmp_path / "argv.jsonl"
+
+        m = await open_chat(
+            argv=[
+                sys.executable, "-c", COPILOT_TIER_REFUSING_AGENT, str(log), *launch.argv[1:]
+            ],
+            error_text_hints=launch.error_text_hints,
+        )
+
+        assert m.status == "error"
+        [error] = m.texts("error")
+        assert "Copilot Fusion High" in error
+        assert "hydrafusion" not in error
+
+        assert (await m.command("restart"))["ok"] is True
+        await m.until(lambda: m.status == "error" and len(log.read_text().splitlines()) == 2)
+        flags = ["--acp", "--model", "fusion", "--fusion-tier", "high"]
+        assert [orjson.loads(line) for line in log.read_text().splitlines()] == [flags, flags]
+
     async def test_a_finished_command_shows_its_output_without_the_shell_line(self, open_chat):
         m = await open_chat(argv=fake_agent_argv("copilot"))
 
@@ -4165,6 +4569,66 @@ class TestCopilotChat:
             for p in ev["item"]["content"]
         ]
         assert not any("shellId" in text for text in sent), sent
+
+    async def test_a_read_only_command_runs_unasked_in_a_chat_the_user_started(self, open_chat):
+        m = await open_chat(
+            argv=fake_agent_argv("copilot"), client_meta=COPILOT_USER_CLIENT_META
+        )
+
+        await m.command("prompt", text="readonly")
+        await m.until(_turn_done(m, "The working tree is clean."))
+
+        assert not _asked(m.frames)
+        assert "awaiting_permission" not in m.attention
+
+        # Copilot reads the opt-in once per process, so a restart sends it again.
+        await m.command("prompt", text="crash")
+        await m.until(lambda: m.status == "error")
+        assert (await m.command("restart"))["ok"] is True
+        await m.until(lambda: m.status == "ready")
+        answered = m.texts("agent").count("The working tree is clean.")
+        await m.command("prompt", text="readonly again")
+        await m.until(
+            lambda: m.status == "ready"
+            and m.texts("agent").count("The working tree is clean.") == answered + 1
+        )
+        assert not _asked(m.frames)
+
+        # A command that writes still asks.
+        await m.command("prompt", text="permission")
+        await m.until(lambda: bool(m.state.get("requests")))
+
+    async def test_a_read_only_command_asks_in_an_auto_scan_chat(self, open_chat):
+        m = await open_chat(argv=fake_agent_argv("copilot"), client_meta=COPILOT_CLIENT_META)
+
+        await m.command("prompt", text="readonly")
+        await m.until(lambda: "awaiting_permission" in m.attention and bool(m.state["requests"]))
+        [request] = m.state["requests"]
+        assert [o["id"] for o in request["options"]] == ["allow_once", "reject_once"]
+
+        await m.command("respond", request_id=request["id"], option_id="allow_once")
+        await m.until(_turn_done(m, "The working tree is clean."))
+
+    async def test_send_now_joins_a_turn_that_waits_on_a_background_shell(self, open_chat):
+        """A second prompt would make Copilot cancel the waiting one."""
+        m = await open_chat(
+            argv=fake_agent_argv("copilot"),
+            wakes_after_turn=True,
+            client_meta=COPILOT_USER_CLIENT_META,
+        )
+        await m.command("prompt", text="background")
+        await m.until(lambda: m.state.get("background") == "waiting")
+        queued = await m.command("prompt", text="also check the README")
+
+        steered = await m.command("steer", queue_id=queued["data"]["queue_id"])
+
+        assert steered["data"] == {"steered": True}
+        await m.until(lambda: m.status == "ready" and _says(m, "The background tests passed."))
+        assert _says(m, "(Noted mid-turn: also check the README)")
+        assert m.texts("user") == ["background", "also check the README"]
+        assert m.state["queue"] == []
+        # A cancelled turn would leave its mark in the timeline.
+        assert m.of_type("turn_end") == []
 
 
 class TestJunieChat:
@@ -4552,15 +5016,23 @@ def _slow_mode_agent(log, hold) -> list[str]:
     return [sys.executable, "-c", SLOW_MODE_AGENT, str(log), str(hold)]
 
 # Opens any stored session by replaying the session updates that argv[1]
-# holds as a JSON list; those in argv[2], if any, follow the load's answer.
+# holds as a JSON list; those in argv[2] follow the load's answer. argv[3]
+# holds the config options, which can be set. A ``[session id, update]`` pair
+# goes out on that session, a subagent's.
 REPLAY_AGENT = r"""
 import json, sys
 updates = json.loads(sys.argv[1])
-after = json.loads(sys.argv[2]) if len(sys.argv) > 2 else []
+after = json.loads(sys.argv[2])
+config = json.loads(sys.argv[3])
 
 def send(message):
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
     sys.stdout.flush()
+
+def replay(root, bodies):
+    for body in bodies:
+        sid, body = body if isinstance(body, list) else (root, body)
+        send({"method": "session/update", "params": {"sessionId": sid, "update": body}})
 
 for line in sys.stdin:
     msg = json.loads(line)
@@ -4569,14 +5041,15 @@ for line in sys.stdin:
     if msg["method"] == "initialize":
         result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
     elif msg["method"] == "session/load":
-        for body in updates:
-            send({"method": "session/update",
-                  "params": {"sessionId": msg["params"]["sessionId"], "update": body}})
-        send({"id": msg["id"], "result": {}})
-        for body in after:
-            send({"method": "session/update",
-                  "params": {"sessionId": msg["params"]["sessionId"], "update": body}})
+        replay(msg["params"]["sessionId"], updates)
+        send({"id": msg["id"], "result": {"configOptions": config}})
+        replay(msg["params"]["sessionId"], after)
         continue
+    elif msg["method"] == "session/set_config_option":
+        for option in config:
+            if option["id"] == msg["params"]["configId"]:
+                option["currentValue"] = msg["params"]["value"]
+        result = {"configOptions": config}
     else:
         send({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
         continue
@@ -4585,7 +5058,9 @@ for line in sys.stdin:
 
 
 def _replay_agent(
-    updates: list[dict[str, Any]], after: list[dict[str, Any]] | None = None
+    updates: list[dict[str, Any] | tuple[str, dict[str, Any]]],
+    after: list[dict[str, Any]] | None = None,
+    config: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     return [
         sys.executable,
@@ -4593,7 +5068,89 @@ def _replay_agent(
         REPLAY_AGENT,
         orjson.dumps(updates).decode(),
         orjson.dumps(after or []).decode(),
+        orjson.dumps(config or []).decode(),
     ]
+
+
+class TestReplayedInterruptNote:
+    """Claude Code stores a turn that was cut as a message of the user, with
+    an answer that no model gave."""
+
+    async def test_it_ends_the_turn_and_is_no_message(self, open_chat):
+        def said(kind: str, text: str, **fields: Any) -> dict[str, Any]:
+            return {
+                "sessionUpdate": f"{kind}_message_chunk",
+                "content": {"type": "text", "text": text},
+                **fields,
+            }
+
+        no_answer = "No response requested."
+        quoting = "Why did I see [Request interrupted by user] here?"
+        m = await open_chat(
+            load_session_id="conv-9",
+            argv=_replay_agent(
+                [
+                    said("user", "Run the tests"),
+                    {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "make test",
+                     "kind": "execute", "status": "in_progress"},
+                    said("user", "[Request interrupted by user for tool use]"),
+                    said("agent", no_answer),
+                    said("user", quoting),
+                    said("agent", "The turn was stopped."),
+                ],
+                # A model that says it now is heard.
+                after=[said("agent", no_answer, messageId="live")],
+            ),
+        )
+        await m.until(lambda: no_answer in m.texts("agent"))
+
+        assert [i["type"] for i in m.items.values()] == [
+            "user", "tool", "turn_end", "user", "agent", "agent",
+        ]
+        assert m.texts("user") == ["Run the tests", quoting]
+        assert m.texts("agent") == ["The turn was stopped.", no_answer]
+        assert m.items["t1"]["status"] == "cancelled"
+        [end] = m.of_type("turn_end")
+        assert end["stop_reason"] == "cancelled"
+
+
+class TestOtherModelWarning:
+    """Codex opens a stored conversation with its default model and warns that
+    it ran on another one, before the chat sets that model again."""
+
+    @pytest.mark.parametrize(
+        ("offered", "shown"),
+        [
+            pytest.param(["gpt-5.6-sol", "gpt-5.6-luna"], False, id="model-is-set-again"),
+            pytest.param(["gpt-5.6-sol"], True, id="model-is-gone"),
+        ],
+    )
+    async def test_it_is_shown_only_when_it_is_true(self, open_chat, offered, shown):
+        warning = (
+            "This session was recorded with model `gpt-5.6-luna` but is resuming with "
+            "`gpt-5.6-sol`. Consider switching back to `gpt-5.6-luna`."
+        )
+        m = await open_chat(
+            kind=SessionKind.CODEX,
+            load_session_id="conv-9",
+            initial_config=[ConfigIntent("gpt-5.6-luna", category="model")],
+            argv=_replay_agent(
+                [
+                    {"sessionUpdate": "notice", "severity": "warning", "title": warning},
+                    {"sessionUpdate": "notice", "severity": "warning", "title": "Low disk space"},
+                ],
+                config=[
+                    {"id": "model", "name": "Model", "category": "model", "type": "select",
+                     "currentValue": "gpt-5.6-sol",
+                     "options": [{"value": name, "name": name} for name in offered]},
+                ],
+            ),
+        )
+
+        [model] = m.state["config"]
+        assert model["value"] == offered[-1]
+        titles = [item["title"] for item in m.of_type("notice")]
+        assert titles == ([warning] if shown else []) + ["Low disk space"]
 
 
 class TestCursorChat:
@@ -6042,18 +6599,22 @@ class TestSignIn:
         await m.until(lambda: m.status == "ready" and self.SIGNED_IN in _notices(m))
         assert not signed_out.exists()
 
-    async def test_a_pi_sign_in_offers_two_accounts_and_reads_the_page_and_the_code(
-        self, open_chat, signed_out
+    @pytest.mark.parametrize("method", ["openai-codex", "github-copilot"])
+    async def test_a_pi_sign_in_offers_the_accounts_and_reads_the_page_and_the_code(
+        self, open_chat, signed_out, method
     ):
         """A Pi with no provider refuses ``session/new``. The card says what
-        the chat can sign in to; ``pi auth login openai-codex --no-browser``
-        prints the page and the code in one line."""
+        the chat can sign in to; ``pi auth login <provider> --no-browser``
+        prints the page and the code in one line. The Copilot login first asks
+        for a GitHub Enterprise domain, which the user never sees."""
         m = await open_chat(**self._pi())
         await m.until(lambda: m.status == "error" and _sign_in(m) is not None)
         assert m.state["error"] == self.NOT_SIGNED_IN
         assert [x["id"] for x in _sign_in(m)["methods"]] == [
             "openai-codex",
             "anthropic",
+            "github-copilot",
+            "radius",
             "openrouter-key",
             "google-key",
             "openai-key",
@@ -6061,7 +6622,7 @@ class TestSignIn:
         ]
         assert _sign_in(m)["text"] == PI_SIGN_IN_PROMPT
 
-        await m.command("sign_in", action="start", method="openai-codex")
+        await m.command("sign_in", action="start", method=method)
         await m.until(lambda: _sign_in(m)["url"] is not None)
         request = _sign_in(m)
         assert request["url"] == "https://example.com/pi/sign-in?state=fake"
@@ -6446,6 +7007,100 @@ class TestClaudeHooks:
         if port is not None:
             expected["settings"] = chat_hook_settings(m.session.session_id, port)
         assert _setup_params(log)["_meta"] == {"claudeCode": {"options": expected}}
+
+    @pytest.mark.parametrize(
+        ("load_session_id", "port"),
+        [(None, HOOK_PORT), ("conv-9", HOOK_PORT), (None, None)],
+        ids=["new", "load", "no-hook-port"],
+    )
+    async def test_code_mode_settings_go_to_the_agent_beside_fail_open_hooks(
+        self, open_chat, tmp_path, load_session_id, port
+    ):
+        """Claude Code reads the Code Mode switch only from the launch's own
+        settings: the hooks must not replace it, for a new and for a loaded
+        session, and in Code Mode they must not refuse a tool call."""
+        log = tmp_path / "agent.log"
+        code_mode = {"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}
+
+        m = await open_chat(
+            load_session_id=load_session_id,
+            argv=_params_agent(log, advertises_dirs=False),
+            hook_port=port,
+            claude_sdk_options={"settings": code_mode},
+            hooks_fail_open=True,
+        )
+
+        assert m.status == "ready"
+        expected = dict(code_mode)
+        if port is not None:
+            expected.update(chat_hook_settings(m.session.session_id, port, fail_open=True))
+        assert _setup_params(log)["_meta"] == {"claudeCode": {"options": {"settings": expected}}}
+
+    @pytest.mark.parametrize("toggle_env", [None, {"OTHER": "x"}], ids=["no-toggle", "toggle"])
+    @pytest.mark.parametrize("port", [HOOK_PORT, None], ids=["hooks", "no-hooks"])
+    @pytest.mark.parametrize("load_session_id", [None, "conv-9"], ids=["new", "load"])
+    async def test_load_settings_go_only_with_a_loaded_session(
+        self, open_chat, tmp_path, load_session_id, port, toggle_env
+    ):
+        """A stored session keeps the mode it started in only when every
+        load sends Code Mode; a new conversation follows the toggle alone.
+        The load's ``env`` merges into the toggle's, and the hooks stay."""
+        log = tmp_path / "agent.log"
+        load_env = {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}
+        sdk_options = {"settings": {"env": dict(toggle_env)}} if toggle_env else {}
+
+        m = await open_chat(
+            load_session_id=load_session_id,
+            argv=_params_agent(log, advertises_dirs=False),
+            hook_port=port,
+            claude_sdk_options=sdk_options,
+            load_settings={"env": load_env},
+            hooks_fail_open=True,
+        )
+
+        assert m.status == "ready"
+        env = {**(toggle_env or {}), **(load_env if load_session_id else {})}
+        settings: dict[str, Any] = {"env": env} if env else {}
+        if port is not None:
+            settings.update(chat_hook_settings(m.session.session_id, port, fail_open=True))
+        expected = {"claudeCode": {"options": {"settings": settings}}} if settings else None
+        assert _setup_params(log).get("_meta") == expected
+        # The plan is not changed: a restart builds the same settings again.
+        assert sdk_options == ({"settings": {"env": toggle_env}} if toggle_env else {})
+
+    @pytest.mark.parametrize("toggle", [False, True], ids=["toggle-off", "toggle-on"])
+    @pytest.mark.parametrize("turn", [False, True], ids=["before-first-turn", "after-a-turn"])
+    async def test_a_restart_keeps_code_mode_only_for_a_conversation_with_turns(
+        self, open_chat, tmp_path, turn, toggle
+    ):
+        """A restart before the first turn loads a conversation with no
+        stored history: it gets the toggle's settings as a new one would, not
+        the load's. After a turn it is a stored session and keeps its mode."""
+        log = tmp_path / "agent.log"
+        code_mode = {"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}
+
+        m = await open_chat(
+            argv=_params_agent(log, advertises_dirs=False),
+            claude_sdk_options={"settings": code_mode} if toggle else {},
+            load_settings=code_mode,
+            hooks_fail_open=True,
+        )
+        assert m.status == "ready"
+        if turn:
+            await m.command("prompt", text="hi")
+            await m.until(_turn_done(m, "done"))
+        await m.command("prompt", text="crash")
+        await m.until(lambda: m.status == "error")
+        assert (await m.command("restart"))["ok"] is True
+        await m.until(lambda: m.status == "ready" and len(_setups(log)) == 2)
+
+        [(first, _), (method, params)] = _setups(log)
+        assert (first, method) == ("session/new", "session/load")
+        assert params["sessionId"] == "params-1"
+        expected = (
+            {"claudeCode": {"options": {"settings": code_mode}}} if toggle or turn else None
+        )
+        assert params.get("_meta") == expected
 
     @pytest.mark.parametrize(
         ("left_behind", "activity"), [("workflow", "working"), ("shell", "waiting")]
@@ -7481,10 +8136,10 @@ class TestSubagents:
         assert self._card(m, self.BACKGROUND)["state"] == "idle"
         assert m.session.to_info().activity == "idle"
 
-    async def test_codex_2_13_messages_keep_the_task_through_a_follow_up_and_answer_with_the_final_reply(
+    async def test_codex_messages_keep_the_task_through_a_follow_up_and_answer_with_the_final_reply(
         self, open_chat, monkeypatch
     ):
-        """codex-acp 2.13.0 sends the delegation, a follow-up and the child's
+        """codex-acp sends the delegation, a follow-up and the child's
         progress and final replies as ``session_message``, plus a link with
         no content."""
         monkeypatch.setenv("MOBAIDE_FAKE_ACP_SUBAGENT_DELAY", "30")
@@ -7543,6 +8198,35 @@ class TestSubagents:
         )
         assert m.items[f"{child}:replay-read"]["subagent_id"] == child
         assert "replay-read" not in m.items
+
+    async def test_a_replayed_codex_subagent_is_a_finished_card_with_its_last_message_as_the_answer(
+        self, open_chat
+    ):
+        """The replay codex-acp 2.16.1 sent for a thread of Codex CLI 0.159.1:
+        the task's messages have no content, and no answer goes to the parent."""
+        child = "stored-1:subagent:01a2"
+        task, received = f"d1:to:{child}", "amsg_01a2"
+        between = {"senderSessionId": "stored-1", "recipientSessionId": child}
+        replayed = [
+            {"sessionUpdate": "session_info_update", "title": "Stored chat"},
+            {"sessionUpdate": "subagent_update", "sessionId": child, "capabilities": {}, "title": "Worker"},
+            {"sessionUpdate": "session_message", "messageId": task, **between},
+            (child, {"sessionUpdate": "session_info_update", "title": None}),
+            (child, {"sessionUpdate": "session_message", "messageId": received, "senderMessageId": task, **between}),
+            {"sessionUpdate": "session_message", "messageId": task, "recipientMessageId": received},
+            (child, {"sessionUpdate": "agent_message_chunk", "messageId": "msg_2", "content": {"type": "text", "text": self.ANSWER}}),
+            {"sessionUpdate": "subagent_update", "sessionId": child, "state": {"state": "idle", "stopReason": "end_turn"}},
+            {"sessionUpdate": "agent_message_chunk", "messageId": "msg_1", "content": {"type": "text", "text": "Done."}},
+        ]
+
+        m = await open_chat(argv=_replay_agent(replayed), load_session_id="stored-1", subagents=True)
+
+        assert m.status == "ready"
+        card = self._card(m, "Worker")
+        assert (card["state"], card["stop_reason"], card["can_cancel"]) == ("idle", "end_turn", False)
+        assert (card["task"], card["result"]) == (None, self.ANSWER)
+        assert m.texts("agent") == ["Done."]
+        assert m.state["title"] == "Stored chat"
 
     async def test_the_chat_s_stop_keeps_a_waiting_subagent_s_request_until_it_reports_idle(
         self, open_chat, tmp_path
@@ -8229,3 +8913,199 @@ class TestModelRetry:
         await m.until(lambda: _says(m, "Done") and m.state.get("retry") is None)
         assert wake_windows.elapse() == 1
         await m.until(lambda: m.status == "ready")
+
+
+# Advertises ``quota`` and pushes no update by itself. The used percent is 10,
+# and 10 more after each prompt. The file argv[1], when there, says how
+# ``quota/status`` answers: ``error``, ``malformed``, ``silent`` (never), or
+# ``race`` (an update of 90 right behind the answer). The prompt ``refuse``
+# fails its turn.
+QUOTA_AGENT = r"""
+import json, os, sys
+
+def send(*messages):
+    sys.stdout.write("".join(json.dumps({"jsonrpc": "2.0", **message}) + "\n" for message in messages))
+    sys.stdout.flush()
+
+def limits(used):
+    return {"pools": [{"poolId": "plan", "meters": [
+        {"meterId": "five_hour", "usedPercent": used, "window": "PT5H"}]}]}
+
+turns = 0
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg or "method" not in msg:
+        continue
+    method, req = msg["method"], msg["id"]
+    if method == "initialize":
+        send({"id": req, "result": {"protocolVersion": 1, "agentCapabilities": {"quota": {}}}})
+    elif method == "session/new":
+        send({"id": req, "result": {"sessionId": "quota"}})
+    elif method == "session/prompt":
+        turns += 1
+        text = msg["params"]["prompt"][0]["text"]
+        if text == "refuse":
+            send({"id": req, "error": {"code": -32603, "message": "Internal error"}})
+            continue
+        send({"method": "session/update", "params": {"sessionId": "quota", "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "echo " + text}}}},
+            {"id": req, "result": {"stopReason": "end_turn"}})
+    elif method == "quota/status":
+        mode = open(sys.argv[1]).read() if os.path.exists(sys.argv[1]) else ""
+        answer = {"id": req, "result": limits(10 + 10 * turns)}
+        if mode == "error":
+            send({"id": req, "error": {"code": -32000, "message": "Authentication required"}})
+        elif mode == "malformed":
+            send({"id": req, "result": {"pools": "none"}})
+        elif mode == "race":
+            send(answer, {"method": "quota/status_update", "params": limits(90)})
+        elif mode != "silent":
+            send(answer)
+    else:
+        send({"id": req, "error": {"code": -32601, "message": "Method not found"}})
+"""
+
+
+def _quota_agent(mode: Path) -> list[str]:
+    return [sys.executable, "-c", QUOTA_AGENT, str(mode)]
+
+
+def _used(m: TimelineMirror) -> list[int] | None:
+    """The used percent of each plan limit the chat shows."""
+    usage = m.state.get("plan_usage")
+    return None if usage is None else [meter["percent"] for meter in usage["meters"]]
+
+
+class TestPlanUsage:
+    """The limits of the account's plan (``plan_usage``), read beside the
+    session from an adapter that advertises ``quota``."""
+
+    async def test_the_limits_show_at_start_and_follow_the_agents_updates_until_they_are_gone(
+        self, open_chat
+    ):
+        m = await open_chat()
+        await m.until(lambda: _used(m) == [42, 64, 12])
+
+        await m.command("prompt", text="quota 92 70")
+        await m.until(lambda: m.status == "ready" and _used(m) == [92, 70, 12])
+
+        late = TimelineMirror(m.session)
+        await m.session.handle_command(b'{"op": "sync"}')
+        await late.until(lambda: late.epoch is not None)
+        assert late.state["plan_usage"] == m.state["plan_usage"]
+
+        await late.command("prompt", text="quota none")
+        await late.until(lambda: late.status == "ready" and _used(late) is None)
+        assert "plan_usage" in late.state
+
+    async def test_the_end_of_each_turn_reads_the_limits_again(self, open_chat, tmp_path):
+        """Claude Code pushes nothing for a turn that changes no status."""
+        m = await open_chat(argv=_quota_agent(tmp_path / "mode"))
+        await m.until(lambda: _used(m) == [10])
+
+        await m.command("prompt", text="hi")
+        await m.until(lambda: _used(m) == [20])
+        # The turn that meets the limit is the one the user wants to see.
+        await m.command("prompt", text="refuse")
+        await m.until(lambda: _used(m) == [30])
+
+    async def test_a_turn_the_agent_starts_by_itself_reads_the_limits_again(
+        self, open_chat, gate_windows, monkeypatch
+    ):
+        m = await open_chat(hook_port=HOOK_PORT)
+        await m.until(lambda: _used(m) == [42, 64, 12])
+        sent = _record_requests(monkeypatch)
+        m.session.on_claude_hook(
+            HookKind.PROMPT_SUBMIT, {"prompt_id": "p1", "prompt": TASK_NOTIFICATION}
+        )
+        await m.until(lambda: m.status == "running")
+
+        m.session.on_claude_hook(HookKind.STOP, {"prompt_id": "p1"})
+        await m.until(lambda: m.status == "ready")
+        # A round trip: the request goes out from a task of its own.
+        await m.command("sign_in", action="cancel")
+
+        assert [method for method, _ in sent] == ["quota/status"]
+
+    async def test_an_update_right_behind_the_answer_is_not_overwritten_by_it(
+        self, open_chat, tmp_path
+    ):
+        (tmp_path / "mode").write_text("race")
+        m = await open_chat(argv=_quota_agent(tmp_path / "mode"))
+        await m.until(lambda: _used(m) == [90])
+
+        for text in ("one", "two", "three"):
+            await m.command("prompt", text=text)
+            await m.until(_turn_done(m, f"echo {text}"))
+
+        assert _used(m) == [90]
+
+    async def test_the_later_of_two_replies_read_together_wins(self, open_chat, tmp_path):
+        """The read at start can still run when a short first turn ends, and
+        both replies can be read before either waiting task resumes."""
+        (tmp_path / "mode").write_text("silent")
+        m = await open_chat(argv=_quota_agent(tmp_path / "mode"))
+        await m.command("prompt", text="hi")
+        await m.until(_turn_done(m, "echo hi"))
+        conn = m.session._conn
+        at_start, after_turn = conn._pending
+
+        for req_id, used in ((at_start, 79), (after_turn, 96)):
+            meters = [{"usedPercent": used, "window": "PT5H"}]
+            conn._dispatch({"id": req_id, "result": {"pools": [{"poolId": "plan", "meters": meters}]}})
+
+        await m.until(lambda: _used(m) == [96])
+
+    async def test_a_chat_never_waits_for_the_limits(self, open_chat, tmp_path, monkeypatch):
+        monkeypatch.setattr(session_mod, "QUOTA_STATUS_TIMEOUT", 600.0)
+        (tmp_path / "mode").write_text("silent")
+
+        m = await open_chat(argv=_quota_agent(tmp_path / "mode"))
+        await m.command("prompt", text="hi")
+        await m.until(_turn_done(m, "echo hi"))
+
+        assert "plan_usage" not in m.state
+
+    @pytest.mark.parametrize("mode", ["error", "malformed"])
+    async def test_a_failed_read_keeps_the_limits_shown(self, open_chat, tmp_path, mode):
+        m = await open_chat(argv=_quota_agent(tmp_path / "mode"))
+        await m.until(lambda: _used(m) == [10])
+        (tmp_path / "mode").write_text(mode)
+
+        await m.command("prompt", text="hi")
+        await m.until(_turn_done(m, "echo hi"))
+        # The agent answered the read of the first turn before this prompt.
+        await m.command("prompt", text="again")
+        await m.until(_turn_done(m, "echo again"))
+
+        assert _used(m) == [10]
+
+    async def test_a_new_conversation_keeps_the_limits_until_its_process_reports(
+        self, open_chat, tmp_path
+    ):
+        m = await open_chat(argv=_quota_agent(tmp_path / "mode"))
+        await m.command("prompt", text="hi")
+        await m.until(lambda: _used(m) == [20])
+        old_epoch = m.epoch
+        (tmp_path / "mode").write_text("silent")
+
+        assert (await m.command("new_conversation"))["ok"] is True
+        await m.until(lambda: m.epoch != old_epoch and m.status == "ready")
+
+        assert m.texts("user") == []
+        assert _used(m) == [20]
+
+    async def test_an_adapter_without_the_capability_is_never_asked(self, open_chat, monkeypatch):
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_NO_QUOTA", "1")
+        sent = _record_requests(monkeypatch)
+        m = await open_chat()
+
+        m.session._on_notification(
+            "quota/status_update",
+            {"pools": [{"poolId": "plan", "meters": [{"usedPercent": 91, "window": "PT5H"}]}]},
+        )
+        await m.command("prompt", text="hello")
+        await m.until(_turn_done(m, "You said: hello"))
+
+        assert "quota/status" not in [method for method, _ in sent]
+        assert "plan_usage" not in m.state

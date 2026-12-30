@@ -1,7 +1,8 @@
 {#
   /agents/codex. Facts: docs/features.md (Chat Sessions: Codex modes, Codex
-  questions, Live Codex sessions; Codex and Antigravity sign-in) and the
-  Codex options panels. See marketing_agent.html for the rules.
+  questions, Fork a chat, Live Codex sessions; Codex and Antigravity sign-in),
+  the Codex options panels, and codex_launcher.py for the flags. See
+  marketing_agent.html for the rules.
 #}{% extends "marketing_agent.html" %}
 
 {% block title %}Codex CLI on your phone: iPhone, Android, web | Mobaide{% endblock %}
@@ -16,46 +17,49 @@
 {% endblock %}
 
 {% block chat %}
-  Chips above the message field switch the mode, the model and the reasoning
-  effort. When Codex asks a question without stopping, the chat shows it as a
-  form while Codex keeps working, and your answer goes into the running turn.
+  Chips switch the mode, the model and the reasoning effort. Send
+  <code>/review</code> for a code review or <code>/plan</code> for plan mode.
+  Each Codex subagent gets a card with its task, its tool calls and, while
+  it runs, a <strong>Stop</strong> button.
 {% endblock %}
 
 {% block voice_cleanup %}GPT Luna{% endblock %}
 
 {% block terminal %}
   On Android and iPhone, a control-key bar starts with Approve (y) and Reject
-  (n), then Mode (Shift+Tab), Rewind (Esc Esc), Esc, Ctrl+C, Enter, Tab, the
-  arrow keys, Ctrl+O, Ctrl+R and Ctrl+L. In the browser, your keyboard types
-  every chord straight in.
+  (n), then Mode (Shift+Tab), Rewind (Esc Esc), Esc and Ctrl+C. With Codex
+  0.163 or later on macOS and Linux, the session list shows
+  <strong>Working</strong> during a turn, and the apps notify you when Codex
+  needs you, finishes or exits.
 {% endblock %}
 
 {% block made_for %}
   <article class="card notch">
-    <h3>Autonomy, your way</h3>
+    <h3>Sandbox and approvals</h3>
     <p>
-      Pick <strong>Read-only</strong> (reads, asks before any change),
-      <strong>Auto</strong> (edits within the workspace, asks before risky
-      actions) or <strong>Full access</strong>. Under Advanced, set the
-      sandbox and the approval policy yourself, next to the model and the
-      reasoning effort.
+      <strong>Read-only</strong> asks before any change.
+      <strong>Auto</strong> edits the workspace and asks before risky actions.
+      With <strong>Auto review</strong>, a Codex reviewer approves safe
+      requests for you. <strong>Full access</strong> is <code>--yolo</code>:
+      no sandbox, no prompts.
     </p>
   </article>
   <article class="card notch">
     <h3>Live with your terminal</h3>
     <p>
-      When Codex runs in a terminal on your computer, a chat on the phone
-      joins the same session through Codex's shared app-server. A message
-      typed at your desk shows up on the phone, followed by its answer. On
-      macOS and Linux.
+      While Codex runs in a terminal on your computer, a chat on the phone
+      can join the same session through Codex's shared
+      <code>app-server</code>. Send a message at your desk, and the answer
+      shows up on the phone too. On macOS and Linux.
     </p>
   </article>
   <article class="card notch">
-    <h3>Every Codex session</h3>
+    <h3>Resume and fork sessions</h3>
     <p>
-      <strong>Continue a session</strong> lists the Codex sessions stored on
-      your computer, including the ones started in a terminal, and opens one
-      with its history. Delete moves a session to Codex's own archive.
+      <strong>Continue a session</strong> opens a stored Codex session with
+      its history, like <code>codex resume</code>. <strong>Fork chat</strong>
+      copies a chat into a new one, like <code>codex fork</code>;
+      <strong>Fork from here</strong> copies it up to any finished answer.
     </p>
   </article>
 {% endblock %}
@@ -63,23 +67,19 @@
 {% block options %}
   <div class="spec-row">
     <dt>Before you start</dt>
-    <dd>Autonomy (Read-only, Auto or Full access), Model and Reasoning effort. Under Advanced: Sandbox and Approval.</dd>
+    <dd><strong>Autonomy</strong> (the four choices above), <strong>Model</strong> (<code>--model</code>) and <strong>Reasoning effort</strong> (<code>model_reasoning_effort</code>). Under Advanced: <strong>Sandbox</strong> (<code>read-only</code>, <code>workspace-write</code> or <code>danger-full-access</code>) and <strong>Approval</strong> (<code>on-request</code> or <code>never</code>).</dd>
   </div>
   <div class="spec-row">
     <dt>In the chat</dt>
-    <dd>Mode, model and effort chips, questions as forms while Codex works, slash-command suggestions, image attachments, prompt templates and <strong>Send now</strong> to steer with a queued message.</dd>
+    <dd>Questions as forms you answer while Codex works, slash commands such as <code>/compact</code> and <code>/mcp</code>, <code>@</code> file mentions, image attachments and <strong>Send now</strong> to steer with a queued message.</dd>
   </div>
   <div class="spec-row">
     <dt>Sign-in</dt>
-    <dd>A <strong>Sign-in needed</strong> card when Codex is signed out: open the page and enter the one-time code from the card, or use an OpenAI API key.</dd>
+    <dd>A <strong>Sign-in needed</strong> card when Codex is signed out: a ChatGPT account with a one-time code, or an OpenAI API key.</dd>
   </div>
   <div class="spec-row">
     <dt>Earlier sessions</dt>
-    <dd>Every Codex session stored on the computer, with its history. Live sync with a Codex terminal session on macOS and Linux.</dd>
-  </div>
-  <div class="spec-row">
-    <dt>Voice cleanup</dt>
-    <dd>Optional, with on-computer voice: Codex tidies each transcript with GPT Luna under your account.</dd>
+    <dd>For this folder or all folders, including ones started in a terminal. Delete moves a session to Codex's own archive.</dd>
   </div>
 {% endblock %}
 
@@ -90,30 +90,31 @@
 {% endblock %}
 
 {% block faq_signin %}
-  Codex keeps the sign-in it already has on your computer — a ChatGPT
-  account or an OpenAI API key. If it is signed out, the chat shows a
-  <strong>Sign-in needed</strong> card: open the page and enter the one-time
-  code from the card, or paste an OpenAI API key. The Mobaide agent runs
-  Codex's own login on your computer.
+  Codex keeps the sign-in it already has on your computer. If it is signed
+  out, the chat shows a <strong>Sign-in needed</strong> card. For a ChatGPT
+  account, open the page and enter the one-time code, as with
+  <code>codex login --device-auth</code>; turn on device code login in
+  ChatGPT's security settings first. Or paste an OpenAI API key.
 {% endblock %}
 
 {% block faq_continue %}
   Yes. In <strong>New session</strong>, pick Codex and choose
   <strong>Continue a session</strong>: it lists the Codex sessions stored on
-  your computer and opens one with its history. On macOS and Linux, while
-  Codex runs in a terminal there, the chat even joins the same live session,
-  so both stay in sync.
+  your computer and opens one with its history. On macOS and Linux, if that
+  session still runs in a terminal there, the chat joins it live.
 {% endblock %}
 
 {% block faq_extra %}
       <details>
-        <summary>Can Codex run without asking for every command?</summary>
+        <summary>Can I run Codex with Auto review or --yolo from my phone?</summary>
         <p>
-          Yes, if you want it to. <strong>Auto</strong> lets Codex edit within
-          the workspace and asks before risky actions;
-          <strong>Full access</strong> turns off the sandbox and the approval
-          prompts. You choose in the new-session wizard, and the chat shows
-          the mode in effect on its mode chip.
+          Yes, pick one when you start the session. <strong>Auto review</strong>
+          is <code>--approve-for-me</code> (Codex 0.147 or later): Codex works
+          in its sandbox, and a reviewer approves safe requests to leave it.
+          <strong>Full access</strong> is
+          <code>--yolo</code>, or
+          <code class="code-long">--dangerously-bypass-approvals-and-sandbox</code>. In a chat,
+          the mode chip changes it later.
         </p>
       </details>
 {% endblock %}

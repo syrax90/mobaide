@@ -154,7 +154,10 @@ class ActiveWorkItemsStore:
     def _write_unlocked(self, items: list[ActiveWorkItem]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps([asdict(i) for i in items], indent=2, ensure_ascii=False)
-        self._path.write_text(payload, encoding="utf-8")
+        # Replace, not rewrite: an interrupted write must leave the old list.
+        tmp = self._path.with_suffix(self._path.suffix + ".tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, self._path)
 
     async def add(self, item: ActiveWorkItem) -> bool:
         """Add ``item`` if no existing entry shares its ``identity``.

@@ -203,6 +203,7 @@ async def create_session(
         ui=body.ui or "terminal",
         chat_resume_id=body.chat_resume_id,
         rich_answers=body.rich_answers is True,
+        restorable=True,
     )
     try:
         session = await manager.create_session(config)

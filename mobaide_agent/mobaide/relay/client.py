@@ -19,7 +19,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 import certifi
@@ -28,6 +28,8 @@ import websockets
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import ConnectionClosed
 from websockets.protocol import State
+
+from mobaide._ws_liveness import StampedConnection, abort_transport, wait_for_silence
 
 from mobaide.core.cli_launcher import (
     await_model_cache_warmup,
@@ -121,6 +123,7 @@ from mobaide.agent.git.models import (
     GitDeleteRequest,
     GitItemsQuery,
     GitItemsResponse,
+    WorktreeBasesQuery,
 )
 from mobaide.agent.git.service import (
     GitItemBusyError,
@@ -176,13 +179,19 @@ from mobaide.agent.settings.models import (
     AGENT_SETTINGS_CAPABILITIES,
     AntigravityKeyRequest,
     AntigravityUseForRequest,
+    ContinueInterruptedChatsRequest,
     KeepAwakeSettingsRequest,
+    PreviewsSettingsRequest,
 )
 from mobaide.agent.settings.service import (
     EVENT_TYPE as AGENT_SETTINGS_EVENT,
     AgentSettingsError,
     AgentSettingsService,
+    SettingsCaller,
 )
+from mobaide.preview.models import PREVIEWS_EVENT, CreatePreviewRequest
+from mobaide.preview.service import PreviewError, PreviewService
+from mobaide.preview.socket import PREVIEW_SOCKET_PATH, PreviewSocket
 from mobaide.voice.errors import VoiceError
 from mobaide.voice.errors import http_error_for as voice_http_error_for
 from mobaide.voice.models import (
@@ -336,6 +345,10 @@ MAX_FILES_PROXY_TASKS = 8
 # the tunnel reader. Waiters share one refresh, so the cap only bounds memory;
 # a low one would 503 devices reconnecting together after a restart.
 MAX_VERSION_PROXY_TASKS = 32
+# "Install now" downloads and builds a release, which takes minutes, so it
+# runs aside too. One at a time: a second tap while one installs gets a 503.
+_FORCE_UPDATE_PATH = "/api/agent/update/force_now"
+MAX_UPDATE_PROXY_TASKS = 1
 # Session creation runs aside as well: a worktree create fetches from the
 # remote and holds the repo lock, and an inline await would freeze input to
 # every session and the pings until it ends.
@@ -357,9 +370,16 @@ _AGENT_SETTINGS_PATHS = frozenset(
         _AGENT_SETTINGS_PATH + "/keep_awake",
         _AGENT_SETTINGS_PATH + "/antigravity_key",
         _AGENT_SETTINGS_PATH + "/antigravity_use_for",
+        _AGENT_SETTINGS_PATH + "/previews",
+        _AGENT_SETTINGS_PATH + "/continue_interrupted_chats",
     }
 )
 MAX_SETTINGS_PROXY_TASKS = 8
+# A grant checks the port with a TCP connect and the list scans the session's
+# processes, so preview routes run aside too.
+_PREVIEWS_PATH = "/api/previews"
+_PREVIEW_GRANT_ROUTE = re.compile(r"^/api/previews/([^/]+)$")
+MAX_PREVIEW_PROXY_TASKS = 8
 
 # PTY frame type bytes — must stay in sync with agent/ws/session_io.py.
 FRAME_OUTPUT = b"o"
@@ -437,7 +457,8 @@ MAX_AUTOSCAN_STREAMS = 10
 
 # The answer of an agent in strict mode to a plaintext request of the relay.
 SECURE_CHANNEL_REQUIRED = SECURE_CHANNEL_REQUIRED_REASON
-# How often a tunnel reads the mode, so a change at the computer applies soon.
+# How often a tunnel reads the mode and the previews choice, so a change at the
+# computer applies soon.
 MODE_WATCH_SECONDS = 2.0
 
 
@@ -445,6 +466,15 @@ class _RelayInput(bytes):
     """Session input that the relay sent in plaintext. Secure input shares the
     session's input queue; strict mode drops only this kind, also when it was
     queued before the mode changed."""
+
+
+def _settings_caller(ctrl: dict) -> SettingsCaller:
+    """Only the request channel sets the two callables: JSON of the relay cannot."""
+    if not callable(ctrl.get("_reply")):
+        return "relay"
+    is_browser = ctrl.get("_is_browser")
+    return "phone" if callable(is_browser) and not is_browser() else "browser"
+
 
 UNKNOWN_SESSION_NOTIFY_CAP = 256
 
@@ -476,16 +506,8 @@ class RelayReadTimeout(ConnectionError):
     seconds: the path is gone without a reset."""
 
 
-class _TunnelConnection(ClientConnection):
-    """The connection of the relay tunnel. It stamps each read from the
-    socket, so the read watchdog measures the path, not the progress of a
-    reader that is busy with a slow handler."""
-
-    last_data_at = 0.0
-
-    def data_received(self, data: bytes) -> None:
-        self.last_data_at = time.monotonic()
-        super().data_received(data)
+# The connection of the relay tunnel: it stamps each read for the watchdog.
+_TunnelConnection = StampedConnection
 
 
 # Control-frame type for the relay's uninstall order; the relay sends it on
@@ -569,6 +591,55 @@ def session_handshake_frames(session: Any):
     if not emitted_any:
         yield FRAME_OUTPUT
     yield FRAME_REPLAY_END
+
+
+def replay_snapshot(session: Any) -> tuple[list[bytes], int]:
+    """The handshake frames of an attach and the session's ``output_seq`` at
+    that moment, taken together with no await between them."""
+    frames = list(session_handshake_frames(session))
+    seq = getattr(session, "output_seq", 0)
+    return frames, seq if isinstance(seq, int) else 0
+
+
+def in_replay(event: SessionEvent, replayed_seq: int) -> bool:
+    """Whether a replay taken at ``replayed_seq`` already holds ``event``.
+
+    Sent after the replay end, its output would be drawn a second time.
+    """
+    return event.seq is not None and event.seq <= replayed_seq
+
+
+class _Replay(NamedTuple):
+    """The handshake frames of one attach, queued for the session's bridge
+    pump: live output sent between two replay chunks would be drawn inside
+    the replayed history."""
+
+    frames: list[bytes]
+
+
+def _queue_replay(queue: asyncio.Queue, replay: _Replay, replayed_seq: int) -> None:
+    """Put ``replay`` in the bridge queue, behind the events already in it.
+
+    Never beside the queue: the pump can be in the middle of an earlier
+    replay, and a second writer would mix the two. A full queue holds only
+    events from before the snapshot. The output events the replay holds make
+    room; if that is not enough, the oldest events go, since the replay's
+    state frame is newer than all of them.
+    """
+    try:
+        queue.put_nowait(replay)
+        return
+    except asyncio.QueueFull:
+        pass
+    kept = []
+    while not queue.empty():
+        event = queue.get_nowait()
+        if isinstance(event, _Replay) or not in_replay(event, replayed_seq):
+            kept.append(event)
+    del kept[: max(0, len(kept) + 1 - queue.maxsize)]
+    for event in kept:
+        queue.put_nowait(event)
+    queue.put_nowait(replay)
 
 
 async def session_event_frame(
@@ -713,8 +784,16 @@ class RelayClient:
         self._sesslist_fwd_task: asyncio.Task | None = None
         self._session_watch_task: asyncio.Task | None = None
 
-        # Session bridge state: session_id -> bridge pump task.
+        # Session bridge state: session_id -> bridge pump task, and the
+        # pump's queue and tunnel. An attach puts its replay in that queue,
+        # so one task sends every frame of the session in order.
         self._bridges: dict[str, asyncio.Task] = {}
+        self._bridge_queues: dict[str, tuple[asyncio.Queue, ClientConnection]] = {}
+        # Sessions whose queued replay the pump has not taken yet.
+        self._pending_replays: set[str] = set()
+        # The ``output_seq`` of each session's last replay on the tunnel: the
+        # pump drops the events that replay holds.
+        self._replayed_seq: dict[str, int] = {}
 
         # Inbound PTY-frame dispatch: session_id -> (queue, consumer task).
         # CH_SESSION_IO frames must not be awaited inline in the tunnel
@@ -740,6 +819,7 @@ class RelayClient:
         # and are cancelled only by ``stop()``.
         self._voice_proxy_tasks: set[asyncio.Task] = set()
         self._settings_proxy_tasks: set[asyncio.Task] = set()
+        self._preview_proxy_tasks: set[asyncio.Task] = set()
         # In-flight ``/api/chat/{kind}/sessions`` listings, run aside for the
         # same reason (the first one starts the agent process).
         self._chat_proxy_tasks: set[asyncio.Task] = set()
@@ -751,6 +831,10 @@ class RelayClient:
         self._files_proxy_tasks: set[asyncio.Task] = set()
         # In-flight ``GET /api/version`` probes (may wait on a model refresh).
         self._version_proxy_tasks: set[asyncio.Task] = set()
+        # In-flight "Install now" requests, and manifest pointers handed to
+        # the updater: staging a release must not stop the tunnel reader.
+        self._update_proxy_tasks: set[asyncio.Task] = set()
+        self._manifest_tasks: set[asyncio.Task] = set()
         # In-flight session creates (``POST /api/sessions`` and the legacy
         # ``create_session`` control message).
         self._session_create_tasks: set[asyncio.Task] = set()
@@ -830,6 +914,20 @@ class RelayClient:
                 on_enrolled=record_device_enrolled,
                 settings=secure_channel.settings,
             )
+        previews = getattr(app_state, "previews", None)
+        self._previews = previews if isinstance(previews, PreviewService) else None
+        self._preview_socket: PreviewSocket | None = None
+        if self._previews is not None:
+            self._preview_socket = PreviewSocket(
+                service=self._previews,
+                url=config.server_url.rstrip("/") + PREVIEW_SOCKET_PATH,
+                ssl_context=self._ssl_context,
+                auth_message=self._preview_auth_message,
+                reconnect_base_delay=config.reconnect_base_delay,
+                reconnect_max_delay=config.reconnect_max_delay,
+                reconnect_stability_threshold=config.reconnect_stability_threshold,
+                read_timeout=config.read_timeout,
+            )
 
     async def start(self) -> None:
         """Start the relay client background task."""
@@ -853,12 +951,15 @@ class RelayClient:
         for task in [
             *self._voice_proxy_tasks,
             *self._settings_proxy_tasks,
+            *self._preview_proxy_tasks,
             *self._chat_proxy_tasks,
             *self._autoscan_proxy_tasks,
             *self._git_proxy_tasks,
             *self._worktree_bases_tasks,
             *self._files_proxy_tasks,
             *self._version_proxy_tasks,
+            *self._update_proxy_tasks,
+            *self._manifest_tasks,
             *self._session_create_tasks,
             *self._secure_request_tasks,
             *self._mode_notice_tasks,
@@ -876,6 +977,8 @@ class RelayClient:
             except Exception:
                 pass
             self._ws = None
+        if self._preview_socket is not None:
+            await self._preview_socket.stop()
         logger.info("relay.stopped")
 
     async def _connect_loop(self) -> None:
@@ -971,6 +1074,8 @@ class RelayClient:
 
             self._last_frame_at = time.monotonic()
             self._read_timed_out = False
+            if self._preview_socket is not None:
+                self._preview_socket.tunnel_up()
             try:
                 self._read_watchdog_task = asyncio.create_task(
                     self._read_watchdog(ws), name="relay-read-watchdog"
@@ -1002,6 +1107,8 @@ class RelayClient:
             finally:
                 self._cancel_all_subtasks()
                 self._ws = None
+                if self._preview_socket is not None:
+                    self._preview_socket.tunnel_down()
                 if self._secure is not None:
                     # The relay closes the device side of each connection
                     # when this tunnel goes away.
@@ -1094,6 +1201,13 @@ class RelayClient:
             and relay_capabilities.get("plaintext_streams") is True
         )
         self._apply_rich_answers_switch(relay_capabilities)
+        if self._previews is not None:
+            self._previews.set_relay_supported(
+                isinstance(relay_capabilities, dict)
+                and relay_capabilities.get("preview") is True,
+                strict=isinstance(relay_capabilities, dict)
+                and relay_capabilities.get("preview_strict") is True,
+            )
         self._plaintext_events = 0
         self._plaintext_sessions_list = 0
         self._plaintext_sessions = {}
@@ -1102,7 +1216,7 @@ class RelayClient:
             "manifest_body": resp.get("manifest_body"),
             "manifest_signature": resp.get("manifest_signature"),
         }
-        await self._maybe_dispatch_manifest_update(self._latest_manifest)
+        self._spawn_manifest_update(self._latest_manifest)
 
     def _apply_rich_answers_switch(self, relay_capabilities: object) -> None:
         """The relay's kill switch for rich answers: only an explicit
@@ -1185,7 +1299,7 @@ class RelayClient:
         return not self._plaintext_demand or self._plaintext_sessions_list > 0
 
     def _handshake_capabilities(self) -> dict[str, bool]:
-        capabilities: dict[str, bool] = {"custom_agent_types": True}
+        capabilities: dict[str, bool] = {"custom_agent_types": True, "preview": True}
         if self._on_uninstall_requested:
             capabilities["uninstall"] = True
         if self._secure is not None:
@@ -1214,6 +1328,7 @@ class RelayClient:
             return strict
         self._strict = strict
         logger.info("relay.secure_mode strict=%s", strict)
+        self._refresh_previews()
         notices: list[dict] = [{"type": "secure_mode", "strict": strict}]
         if strict:
             notices.extend(self._stop_plaintext_inputs())
@@ -1225,6 +1340,16 @@ class RelayClient:
             self._mode_notice_tasks.add(task)
             task.add_done_callback(self._mode_notice_tasks.discard)
         return strict
+
+    def _refresh_previews(self) -> None:
+        """Each mode has its own previews choice, and ``mobaide-agent previews``
+        changes it from another process. Closes the grants and the preview
+        socket when the choice of now is off."""
+        settings = getattr(self._app_state, "agent_settings", None)
+        if isinstance(settings, AgentSettingsService):
+            settings.refresh_previews()
+        elif self._previews is not None:
+            self._previews.settle()
 
     def _stop_plaintext_inputs(self) -> list[dict]:
         """Stop the plaintext Auto Scan streams and return the
@@ -1260,6 +1385,7 @@ class RelayClient:
             while True:
                 await asyncio.sleep(MODE_WATCH_SECONDS)
                 self.check_strict_mode()
+                self._refresh_previews()
         except asyncio.CancelledError:
             pass
 
@@ -1277,6 +1403,16 @@ class RelayClient:
             return
         notice = {"type": "secure_close", "connection_id": connection_id, "code": code}
         await ws.send(encode(CH_CONTROL, "", json.dumps(notice).encode()))
+
+    def _spawn_manifest_update(self, manifest: dict[str, object]) -> None:
+        """Hand a manifest pointer to the updater in its own task: staging a
+        release takes minutes, and the tunnel reader must keep reading."""
+        task = asyncio.create_task(
+            self._maybe_dispatch_manifest_update(manifest),
+            name="relay-manifest-update",
+        )
+        self._manifest_tasks.add(task)
+        task.add_done_callback(self._manifest_tasks.discard)
 
     async def _maybe_dispatch_manifest_update(
         self, manifest: dict[str, object]
@@ -1461,7 +1597,7 @@ class RelayClient:
                 "manifest_signature": ctrl.get("manifest_signature"),
             }
             self._latest_manifest = manifest
-            await self._maybe_dispatch_manifest_update(manifest)
+            self._spawn_manifest_update(manifest)
 
         elif msg_type == AGENT_UNINSTALL_TYPE:
             self._request_uninstall()
@@ -1502,6 +1638,14 @@ class RelayClient:
             self._spawn_voice_proxy(ctrl)
         elif path == _AGENT_SETTINGS_PATH or path.startswith(_AGENT_SETTINGS_PATH + "/"):
             self._spawn_settings_proxy(ctrl)
+        elif path == _PREVIEWS_PATH or path.startswith(_PREVIEWS_PATH + "/"):
+            self._spawn_aside(
+                ctrl,
+                self._preview_proxy_tasks,
+                MAX_PREVIEW_PROXY_TASKS,
+                self._run_previews_proxy,
+                "relay-previews-proxy",
+            )
         elif (
             match_chat_sessions_route(path) is not None
             or match_chat_session_route(path) is not None
@@ -1532,6 +1676,18 @@ class RelayClient:
                 MAX_VERSION_PROXY_TASKS,
                 lambda c: self._run_proxy_aside(c, ws),
                 "relay-version",
+            )
+        elif (
+            path == _FORCE_UPDATE_PATH
+            and str(ctrl.get("method", "GET")).upper() == "POST"
+        ):
+            self._spawn_aside(
+                ctrl,
+                self._update_proxy_tasks,
+                MAX_UPDATE_PROXY_TASKS,
+                lambda c: self._run_proxy_aside(c, ws),
+                "relay-force-update",
+                busy_detail="An update is already being installed.",
             )
         elif (
             path == "/api/sessions"
@@ -1660,6 +1816,12 @@ class RelayClient:
                 )
             except Exception:
                 logger.exception("relay.events_snapshot.agent_settings_failed")
+
+        if self._previews is not None:
+            try:
+                events.append((PREVIEWS_EVENT, self._previews.snapshot()))
+            except Exception:
+                logger.exception("relay.events_snapshot.previews_failed")
 
         custom_types = getattr(self._app_state, "custom_agent_types", None)
         if isinstance(custom_types, CustomAgentTypesStore):
@@ -2092,6 +2254,7 @@ class RelayClient:
             ui="chat" if ctrl.get("ui") == "chat" else "terminal",
             chat_resume_id=chat_resume_id,
             rich_answers=ctrl.get("rich_answers") is True,
+            restorable=True,
         )
         try:
             session = await self._session_manager.create_session(config)
@@ -2485,6 +2648,7 @@ class RelayClient:
                         ),
                         "agent_settings": AGENT_SETTINGS_CAPABILITIES,
                         "custom_agent_types": CUSTOM_AGENT_TYPES_CAPABILITIES,
+                        "preview": True,
                     },
                     "latest_agent_version": newer_version(
                         (manifest or {}).get("version"), __version__
@@ -2492,7 +2656,7 @@ class RelayClient:
                 },
             }
 
-        if method == "POST" and path == "/api/agent/update/force_now":
+        if method == "POST" and path == _FORCE_UPDATE_PATH:
             updater = getattr(self._app_state, "updater", None)
             if updater is None:
                 return {
@@ -2661,6 +2825,7 @@ class RelayClient:
                 ui=parsed.ui or "terminal",
                 chat_resume_id=parsed.chat_resume_id,
                 rich_answers=parsed.rich_answers is True,
+                restorable=True,
             )
             session = await self._session_manager.create_session(config)
             self._bridge_on_live_tunnel(session, ws)
@@ -3141,10 +3306,18 @@ class RelayClient:
 
         if route == "worktree-bases" and method == "GET":
             try:
+                bases_query = WorktreeBasesQuery.model_validate(query or {})
+            except ValidationError as exc:
+                return {
+                    "status": 422,
+                    "body": {"detail": _scrub_validation_errors(exc)},
+                }
+            try:
                 bases = await list_worktree_bases(
                     workspace_root,
                     manager,
                     last_used=store.get_last_worktree_base(workspace.name),
+                    refresh=bases_query.refresh,
                 )
             except Exception as exc:
                 mapped = git_changes_http_error_for(exc)
@@ -3472,7 +3645,9 @@ class RelayClient:
         method = str(ctrl.get("method", "GET")).upper()
         path = str(ctrl.get("path", ""))
         try:
-            result = await self._dispatch_agent_settings(method, path, ctrl.get("body"))
+            result = await self._dispatch_agent_settings(
+                method, path, ctrl.get("body"), caller=_settings_caller(ctrl)
+            )
             if result is None:
                 result = {
                     "status": 404,
@@ -3484,7 +3659,12 @@ class RelayClient:
         await self._send_proxy_result(ctrl, result)
 
     async def _dispatch_agent_settings(
-        self, method: str, path: str, body: dict | None
+        self,
+        method: str,
+        path: str,
+        body: dict | None,
+        *,
+        caller: SettingsCaller = "relay",
     ) -> dict | None:
         """``/api/agent/settings`` with the same service calls, models and
         error bodies as ``mobaide.agent.settings.router``; ``None`` for any
@@ -3508,6 +3688,9 @@ class RelayClient:
             elif method == "PUT" and path.endswith("/keep_awake"):
                 request = KeepAwakeSettingsRequest.model_validate(body or {})
                 resp = await service.set_keep_awake(request.enabled)
+            elif method == "PUT" and path.endswith("/continue_interrupted_chats"):
+                chats_request = ContinueInterruptedChatsRequest.model_validate(body or {})
+                resp = await service.set_continue_interrupted_chats(chats_request.enabled)
             elif method == "PUT" and path.endswith("/antigravity_key"):
                 key_request = AntigravityKeyRequest.model_validate(body or {})
                 resp = await service.save_antigravity_key(key_request.api_key.get_secret_value())
@@ -3516,13 +3699,99 @@ class RelayClient:
             elif method == "PUT" and path.endswith("/antigravity_use_for"):
                 use_request = AntigravityUseForRequest.model_validate(body or {})
                 resp = await service.set_antigravity_use_for(list(use_request.use_for))
+            elif method == "PUT" and path.endswith("/previews"):
+                if self._previews is not None:
+                    self._previews.require_change_path(secure=caller != "relay")
+                previews_request = PreviewsSettingsRequest.model_validate(body or {})
+                resp = await service.set_previews_allowed(
+                    previews_request.allowed,
+                    caller=caller,
+                    accept_unencrypted=previews_request.accept_unencrypted,
+                )
             else:
                 return None
         except ValidationError as exc:
             return {"status": 422, "body": {"detail": _scrub_validation_errors(exc)}}
         except AgentSettingsError as exc:
             return {"status": exc.status, "body": {"detail": exc.detail()}}
+        except PreviewError as exc:
+            return {"status": exc.status, "body": {"detail": exc.detail()}}
         return {"status": 200, "body": resp.model_dump(mode="json")}
+
+    async def _run_previews_proxy(self, ctrl: dict) -> None:
+        method = str(ctrl.get("method", "GET")).upper()
+        path = str(ctrl.get("path", ""))
+        try:
+            result = await self._dispatch_previews(
+                method,
+                path,
+                ctrl.get("body"),
+                ctrl.get("query"),
+                secure=callable(ctrl.get("_reply")),
+            )
+        except Exception as exc:
+            logger.warning("relay.proxy_request_failed path=%s: %s", path, exc)
+            result = {"status": 500, "body": {"detail": str(exc)}}
+        await self._send_proxy_result(ctrl, result)
+
+    async def _dispatch_previews(
+        self,
+        method: str,
+        path: str,
+        body: dict | None,
+        query: dict | None,
+        *,
+        secure: bool,
+    ) -> dict:
+        """``/api/previews`` with the same service calls, models and error
+        bodies as ``mobaide.preview.router``. ``secure``: the request came on
+        a device's secure request channel."""
+        service = self._previews
+        if service is None:
+            return {
+                "status": 503,
+                "body": {
+                    "detail": {
+                        "code": "previews_unavailable",
+                        "message": "Previews are not available.",
+                    }
+                },
+            }
+        grant_route = _PREVIEW_GRANT_ROUTE.match(path)
+        try:
+            if path == _PREVIEWS_PATH and method == "GET":
+                session_id = (query or {}).get("session_id")
+                resp = await service.status(
+                    session_id if isinstance(session_id, str) and session_id else None
+                )
+                return {"status": 200, "body": resp.model_dump(mode="json")}
+            if path == _PREVIEWS_PATH and method == "POST":
+                service.require_change_path(secure=secure)
+                request = CreatePreviewRequest.model_validate(body or {})
+                grant, created = await service.create(request.port, request.session_id)
+                return {"status": 201 if created else 200, "body": grant.model_dump(mode="json")}
+            if grant_route is not None and method == "DELETE":
+                service.require_change_path(secure=secure)
+                await service.delete(grant_route.group(1))
+                return {"status": 204, "body": None}
+        except ValidationError as exc:
+            return {"status": 422, "body": {"detail": _scrub_validation_errors(exc)}}
+        except PreviewError as exc:
+            return {"status": exc.status, "body": {"detail": exc.detail()}}
+        if path == _PREVIEWS_PATH or grant_route is not None:
+            return {"status": 405, "body": {"detail": "Method Not Allowed"}}
+        return {"status": 404, "body": {"detail": f"Unknown proxy route: {method} {path}"}}
+
+    def _preview_auth_message(self) -> dict[str, object]:
+        """The first message of the preview socket: the tunnel's auth shape."""
+        return {
+            "type": "auth",
+            "agent_id": self._config.agent_id,
+            "token": self._config.agent_token,
+            "protocol_version": PROTOCOL_VERSION,
+            "agent_version": __version__,
+            "capabilities": {"preview": True},
+        }
 
     def _spawn_autoscan_proxy(self, ctrl: dict, ws: ClientConnection) -> None:
         """Run an Auto Scan route aside from the tunnel reader: each call to
@@ -4026,8 +4295,30 @@ class RelayClient:
         relay tunnel and for the mobile emulator to process each chunk
         within a UI frame on append.
         """
+        # The snapshot and the queued request go together, with no await
+        # between them: the pump sends the replay where it is in the queue
+        # and drops the events whose output the snapshot already holds; the
+        # fan-out can still be handing those over.
+        bridge = self._bridges.get(session_id)
+        entry = self._bridge_queues.get(session_id)
+        bridged = (
+            bridge is not None
+            and not bridge.done()
+            and entry is not None
+            and entry[1] is ws
+        )
+        if bridged and session_id in self._pending_replays:
+            # The relay sends each frame of a session to all its clients, so
+            # the queued replay, not started yet, reaches this client too.
+            return
+        frames, seq = replay_snapshot(session)
+        self._replayed_seq[session_id] = seq
+        if bridged:
+            _queue_replay(entry[0], _Replay(frames), seq)
+            self._pending_replays.add(session_id)
+            return
         try:
-            for frame in session_handshake_frames(session):
+            for frame in frames:
                 await ws.send(encode(CH_SESSION_IO, session_id, frame))
         except Exception as exc:
             logger.debug(
@@ -4059,6 +4350,8 @@ class RelayClient:
             name=f"relay-bridge-{sid}",
         )
         self._bridges[sid] = task
+        self._bridge_queues[sid] = (consumer_queue, ws)
+        self._pending_replays.discard(sid)
 
     async def _session_output_pump(
         self,
@@ -4070,13 +4363,23 @@ class RelayClient:
         """Pump session events and send as CH_SESSION_IO envelopes."""
         try:
             while True:
-                event: SessionEvent = await queue.get()
+                event: SessionEvent | _Replay = await queue.get()
+                if isinstance(event, _Replay):
+                    self._pending_replays.discard(session_id)
                 if self._ws is None:
                     break
                 if not self._plaintext_session_wanted(session_id):
                     # Only secure connections read this session now.
                     continue
+                if not isinstance(event, _Replay) and in_replay(
+                    event, self._replayed_seq.get(session_id, 0),
+                ):
+                    continue
                 try:
+                    if isinstance(event, _Replay):
+                        for frame in event.frames:
+                            await ws.send(encode(CH_SESSION_IO, session_id, frame))
+                        continue
                     frame = await session_event_frame(
                         self._session_manager, session_id, event
                     )
@@ -4094,6 +4397,11 @@ class RelayClient:
         finally:
             fanout.unsubscribe(queue)
             self._bridges.pop(session_id, None)
+            entry = self._bridge_queues.get(session_id)
+            if entry is not None and entry[0] is queue:
+                del self._bridge_queues[session_id]
+                self._pending_replays.discard(session_id)
+                self._replayed_seq.pop(session_id, None)
 
     async def _watch_session_changes(self, ws: ClientConnection) -> None:
         """Watch EventBus for new/removed sessions and auto-bridge."""
@@ -4197,31 +4505,23 @@ class RelayClient:
     async def _read_watchdog(self, ws: ClientConnection) -> None:
         """Abort a tunnel that brings no data for ``read_timeout`` seconds.
 
-        The relay pings at least every 30 s, so a quiet tunnel is dead. It
-        aborts the transport rather than closing: a close waits for the send
-        buffer, which on a dead path never drains. Data counts when it reaches
-        the socket (``_TunnelConnection``), not when the reader takes it.
+        The relay pings at least every 30 s, so a quiet tunnel is dead. Data
+        counts when it reaches the socket (``_TunnelConnection``), not when
+        the reader takes it.
         """
         timeout = self._config.read_timeout
         if timeout <= 0:
             return
-        step = min(5.0, timeout / 4)
-        while True:
-            await asyncio.sleep(step)
-            arrived = getattr(ws, "last_data_at", 0.0)
-            last = max(self._last_frame_at, arrived if isinstance(arrived, float) else 0.0)
-            idle = time.monotonic() - last
-            if idle > timeout:
-                break
+        idle = await wait_for_silence(
+            ws, timeout, last_seen=lambda: self._last_frame_at, clock=time.monotonic
+        )
         self._read_timed_out = True
         logger.warning(
             "relay.read_timeout agent_id=%s idle=%.0fs",
             self._config.agent_id,
             idle,
         )
-        transport = getattr(ws, "transport", None)
-        if transport is not None and not transport.is_closing():
-            transport.abort()
+        abort_transport(ws)
 
     async def _send_stale_attention_clears(self, ws: ClientConnection) -> None:
         """On a new tunnel, clear the announced attention that ended while
@@ -4274,6 +4574,9 @@ class RelayClient:
             if not task.done():
                 task.cancel()
         self._bridges.clear()
+        self._bridge_queues.clear()
+        self._pending_replays.clear()
+        self._replayed_seq.clear()
         for task in list(self._input_pumps.values()):
             if not task.done():
                 task.cancel()

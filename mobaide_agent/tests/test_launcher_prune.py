@@ -9,12 +9,18 @@ layout the same way ``test_launcher_rollback.py`` does.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
 from mobaide.launcher import __main__ as launcher
-from tests.conftest import make_release, release_names, skip_if_not_linux
+from tests.conftest import (
+    make_release,
+    release_names,
+    skip_if_not_linux,
+    skip_if_not_windows,
+)
 
 
 def test_prune_keeps_current_and_rollback_target(tmp_path):
@@ -307,3 +313,134 @@ def test_prune_managed_pythons_removes_nothing_it_cannot_judge(tmp_path, case):
 
     assert pruned == []
     assert unused.is_dir()
+
+
+def _windows_python_tree(prefix: Path, name: str, *, age: float = 30 * _GRACE) -> Path:
+    """An agent Python laid out as python-build-standalone ships it for
+    Windows: the interpreters and their DLLs at the top of the tree."""
+    tree = _python_tree(prefix, name, age=age)
+    for file in ("python.exe", "pythonw.exe", "python313.dll", "python3.dll"):
+        (tree / file).write_bytes(b"")
+    os.utime(tree, (_NOW - age, _NOW - age))
+    return tree
+
+
+def _windows_venv_uses(venv: Path, home: str) -> Path:
+    """Write the ``pyvenv.cfg`` a Windows venv built on the Python in
+    ``home`` has: ``home`` is the tree itself, with backslashes."""
+    venv.mkdir(parents=True, exist_ok=True)
+    cfg = venv / "pyvenv.cfg"
+    cfg.write_text(
+        f"home = {home}\n"
+        "include-system-site-packages = false\n"
+        "version = 3.13.17\n"
+        f"executable = {home}\\python.exe\n"
+        f"command = {home}\\python.exe -m venv --without-pip {venv}\n",
+        encoding="utf-8",
+    )
+    return cfg
+
+
+def test_prune_managed_pythons_on_windows_keeps_every_tree_a_venv_names(
+    tmp_path, monkeypatch
+):
+    """A Windows venv names its Python as ``<prefix>\\python\\<tree>``, with
+    backslashes, no ``bin`` and any letter case, and the supervisor's venv
+    ``svc\\runtime`` runs on a tree of its own. Each of these trees stays:
+    removing one would break the current release, its rollback target or the
+    Scheduled Task. A tree none of them names goes."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    current = _windows_python_tree(tmp_path, "cpython-3.13.18+20261124")
+    rollback = _windows_python_tree(tmp_path, "cpython-3.13.17+20261001")
+    supervisor = _windows_python_tree(tmp_path, "cpython-3.13.16+20260901")
+    unused = _windows_python_tree(tmp_path, "cpython-3.13.9+20250601")
+    agent = r"C:\Program Files\MobaideAgent"
+    _windows_venv_uses(make_release(tmp_path, "0.2.0") / "venv", rf"{agent}\python\{current.name}")
+    _windows_venv_uses(make_release(tmp_path, "0.1.0") / "venv", rf"{agent.upper()}\Python\{rollback.name}")
+    _windows_venv_uses(tmp_path / "svc" / "runtime", rf"{agent}\python\{supervisor.name}")
+
+    pruned = launcher._prune_managed_pythons(tmp_path, _NOW)
+
+    assert pruned == [unused.name]
+    assert {p.name for p in (tmp_path / "python").iterdir()} == {
+        current.name, rollback.name, supervisor.name,
+    }
+
+
+@skip_if_not_windows
+def test_prune_managed_pythons_keeps_a_tree_a_process_still_runs_on(tmp_path):
+    """The supervisor keeps the Python it started on until its next start,
+    after its venv already names another tree. Windows refuses to delete the
+    ``python3X.dll`` of a Python in use, and then the tree stays whole; it
+    goes at a later boot, once nothing runs on it."""
+    make_release(tmp_path, "0.2.0")
+    unused = _windows_python_tree(tmp_path, "cpython-3.13.9+20250601")
+    stdlib = unused / "Lib" / "os.py"
+    stdlib.parent.mkdir()
+    stdlib.write_text("", encoding="utf-8")
+    os.utime(unused, (_NOW - 30 * _GRACE, _NOW - 30 * _GRACE))
+
+    with open(unused / "python313.dll", "rb"):
+        assert launcher._prune_managed_pythons(tmp_path, _NOW) == []
+        assert stdlib.is_file()
+        assert (unused / "python.exe").is_file()
+
+    assert launcher._prune_managed_pythons(tmp_path, _NOW) == [unused.name]
+    assert not unused.exists()
+
+
+@pytest.mark.parametrize(
+    "case", ["agent-python", "tree-outside-the-python-dir", "incomplete-tree"],
+)
+def test_supervisor_moves_only_to_a_complete_agent_python_of_the_prefix(
+    tmp_path, monkeypatch, case
+):
+    """The Scheduled Task runs the elevated supervisor through
+    ``svc\\runtime``, whose ``home`` the launcher points at the Python of the
+    release it starts, so the tree the supervisor ran on can go later. Only
+    a complete tree directly in ``<prefix>\\python`` qualifies: any other
+    folder keeps the supervisor where it is."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    running = _windows_python_tree(tmp_path, "cpython-3.13.17+20261001")
+    elsewhere = tmp_path / "elsewhere" if case == "tree-outside-the-python-dir" else tmp_path
+    release_python = _windows_python_tree(elsewhere, "cpython-3.13.18+20261124")
+    if case == "incomplete-tree":
+        (release_python / ".installed").unlink()
+    _windows_venv_uses(make_release(tmp_path, "0.2.0") / "venv", str(release_python))
+    runtime_cfg = _windows_venv_uses(tmp_path / "svc" / "runtime", str(running))
+    before = runtime_cfg.read_text(encoding="utf-8")
+
+    launcher._sync_supervisor_python(tmp_path, "0.2.0")
+
+    if case == "agent-python":
+        assert runtime_cfg.read_text(encoding="utf-8") == (
+            f"home = {release_python}\n"
+            "include-system-site-packages = false\n"
+            "version = 3.13.18\n"
+            f"executable = {release_python / 'python.exe'}\n"
+        )
+    else:
+        assert runtime_cfg.read_text(encoding="utf-8") == before
+    assert {p.name for p in runtime_cfg.parent.iterdir()} == {"pyvenv.cfg"}
+
+
+def test_supervisor_moves_although_a_venv_config_is_not_utf8(tmp_path, monkeypatch):
+    """The launcher points the supervisor's venv at the release's Python
+    before every Windows start, so a ``pyvenv.cfg`` with bytes that are not
+    UTF-8 (a prompt in the ANSI code page) must not stop the agent from
+    starting, nor keep the supervisor on the Python it ran on."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    running = _windows_python_tree(tmp_path, "cpython-3.13.17+20261001")
+    release_python = _windows_python_tree(tmp_path, "cpython-3.13.18+20261124")
+    release_cfg = _windows_venv_uses(
+        make_release(tmp_path, "0.2.0") / "venv", str(release_python)
+    )
+    runtime_cfg = _windows_venv_uses(tmp_path / "svc" / "runtime", str(running))
+    for cfg in (release_cfg, runtime_cfg):
+        cfg.write_bytes(cfg.read_bytes() + "prompt = 'Jürgen'\n".encode("cp1252"))
+
+    launcher._sync_supervisor_python(tmp_path, "0.2.0")
+
+    moved = runtime_cfg.read_text(encoding="utf-8", errors="replace")
+    assert launcher._venv_home(moved) == str(release_python)
+    assert f"executable = {release_python / 'python.exe'}" in moved.splitlines()

@@ -154,6 +154,7 @@ fun TemplatesScreen(
             target = editor.target,
             onSave = { name, body -> viewModel.saveFromEditor(name, body) },
             onDismiss = viewModel::dismissEditor,
+            saving = uiState.isSaving,
         )
     }
 

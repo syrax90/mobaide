@@ -277,7 +277,7 @@ private struct GitContent: View {
             withAnimation { model.toggleRemote() }
         } label: {
             HStack {
-                PixelSectionHeader("Remote branches")
+                Text("Remote branches").sectionHeading()
                 Text("\(model.remoteItems.count)")
                     .chromeText()
                     .foregroundStyle(colors.textMuted)
@@ -290,6 +290,7 @@ private struct GitContent: View {
         .buttonStyle(.plain)
         .accessibilityLabel(model.remoteOpen ? "Collapse remote branches" : "Expand remote branches")
         .accessibilityIdentifier("git-remote-header")
+        .pixelPinnedHeader()
     }
 
     /// In edit mode the row is plain content so the `List` owns the tap; a row

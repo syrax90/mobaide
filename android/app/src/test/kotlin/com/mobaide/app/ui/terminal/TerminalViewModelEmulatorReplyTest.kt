@@ -128,10 +128,6 @@ class TerminalViewModelEmulatorReplyTest {
         vm.setFollowMode(false)
         feedOutput(NEWLINES_30)
         assertTrue("pre-condition: paused output must have built an unread tally", vm.unreadRows.value > 0)
-        // TerminalView.onScreenUpdated clears the counter after the VM's callback has
-        // consumed it; there is no View here, so an un-cleared counter would be
-        // re-counted on the next update and mask what the query itself did.
-        requireNotNull(vm.session.emulator).clearScrollCounter()
         return vm
     }
 

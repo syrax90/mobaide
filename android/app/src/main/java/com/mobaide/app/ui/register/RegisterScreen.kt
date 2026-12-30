@@ -53,7 +53,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobaide.app.BuildConfig
 import com.mobaide.app.R
 import com.mobaide.app.data.auth.GoogleAuthClient
+import com.mobaide.app.data.auth.GoogleAuthResult
 import com.mobaide.app.ui.util.openUrlInCustomTab
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
@@ -216,7 +218,14 @@ fun RegisterScreen(
                 onClick = {
                     scope.launch {
                         viewModel.onGoogleAuthStart()
-                        val result = googleAuthClient.signIn()
+                        val result = try {
+                            googleAuthClient.signIn()
+                        } catch (e: CancellationException) {
+                            // A rotation cancels this scope; without a result the
+                            // screen would stay loading with every action disabled.
+                            viewModel.onGoogleAuthResult(GoogleAuthResult.Cancelled)
+                            throw e
+                        }
                         viewModel.onGoogleAuthResult(result)
                     }
                 },

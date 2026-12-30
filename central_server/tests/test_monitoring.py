@@ -185,7 +185,7 @@ async def test_monitoring_loop_survives_emit_failure(
     second_emit = asyncio.Event()
     calls: list[int] = []
 
-    def flaky_emit(routing, lag_max_ms, lag_avg_ms):
+    def flaky_emit(routing, lag_max_ms, lag_avg_ms, preview=None):
         calls.append(1)
         if len(calls) == 1:
             raise RuntimeError("boom")

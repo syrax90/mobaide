@@ -1,5 +1,55 @@
 # central_server Changelog
 
+## [0.2.50](https://github.com/syrax90/mobaide/compare/server-v0.2.49...server-v0.2.50) (2026-12-24)
+
+
+### Features
+
+* **server:** add the localhost preview page to the website ([#1260](https://github.com/syrax90/mobaide/issues/1260)) ([f44b82e](https://github.com/syrax90/mobaide/commit/f44b82ec947a883d091939e91c425cbd32564eff))
+
+## [0.2.49](https://github.com/syrax90/mobaide/compare/server-v0.2.48...server-v0.2.49) (2026-12-24)
+
+
+### Features
+
+* **agent,server,android,ios,web:** allow dev-server previews on a strict computer with the user's consent ([#1252](https://github.com/syrax90/mobaide/issues/1252)) ([#1256](https://github.com/syrax90/mobaide/issues/1256)) ([ac435be](https://github.com/syrax90/mobaide/commit/ac435beb759badfd07a038545e676f979de737ca))
+* **agent,server,android,ios,web:** preview the computer's dev server through the relay ([#1041](https://github.com/syrax90/mobaide/issues/1041)) ([#1149](https://github.com/syrax90/mobaide/issues/1149)) ([c4f0f7e](https://github.com/syrax90/mobaide/commit/c4f0f7e9601dbf04b8a4a7e00ffccc61fc9eff03))
+
+## [0.2.48](https://github.com/syrax90/mobaide/compare/server-v0.2.47...server-v0.2.48) (2026-12-23)
+
+
+### Features
+
+* **server:** update the website for current features ([#1238](https://github.com/syrax90/mobaide/issues/1238)) ([6ac8186](https://github.com/syrax90/mobaide/commit/6ac8186ff98c3b835699ad82be161d7c856c47e5))
+
+## [0.2.47](https://github.com/syrax90/mobaide/compare/server-v0.2.46...server-v0.2.47) (2026-12-22)
+
+
+### Features
+
+* **agent,server,android,ios,web:** run Claude Code Mode in chat sessions ([#1192](https://github.com/syrax90/mobaide/issues/1192)) ([4908b58](https://github.com/syrax90/mobaide/commit/4908b58ba5d4f48334c37a04e78287b44a6cf8be))
+
+
+### Bug Fixes
+
+* **agent:** stop asking before read-only shell commands in Copilot chats ([#1221](https://github.com/syrax90/mobaide/issues/1221)) ([43f663d](https://github.com/syrax90/mobaide/commit/43f663dcf48b702422ee99407363278956ab3c76))
+* **server:** drop the old tunnel on re-register and fail its proxied requests at once ([#1183](https://github.com/syrax90/mobaide/issues/1183)) ([d7f5049](https://github.com/syrax90/mobaide/commit/d7f5049791ee6f094256c1a4aa30359fcd516ae1))
+
+## [0.2.46](https://github.com/syrax90/mobaide/compare/server-v0.2.45...server-v0.2.46) (2026-12-19)
+
+
+### Features
+
+* **agent,server,android,ios,web:** run OpenCode voice cleanup on the default provider's small model ([#1142](https://github.com/syrax90/mobaide/issues/1142)) ([8f2f28d](https://github.com/syrax90/mobaide/commit/8f2f28dc46aab5758469ef3d37fe8878e8377155))
+* **server,android,ios,web:** warn about Antigravity terms in the voice-cleanup notice ([#1140](https://github.com/syrax90/mobaide/issues/1140)) ([76a240e](https://github.com/syrax90/mobaide/commit/76a240ec1875a3466c55a55b26763ba86bf425c2))
+
+
+### Bug Fixes
+
+* **ios:** stop a late connection state from unsyncing the sessions list, and fix flaky CI tests ([#1180](https://github.com/syrax90/mobaide/issues/1180)) ([9a7606b](https://github.com/syrax90/mobaide/commit/9a7606b8021d387addd7027731cc7fb0907fd58d))
+* **server:** bound relay socket closes and clean up a tunnel whose handshake fails ([#1163](https://github.com/syrax90/mobaide/issues/1163)) ([25a16c8](https://github.com/syrax90/mobaide/commit/25a16c892cdab0336b33cfc643794c32ff01be7c))
+* **server:** stop losing pairing claims and racing refreshes from spending credentials ([#1161](https://github.com/syrax90/mobaide/issues/1161)) ([e538738](https://github.com/syrax90/mobaide/commit/e538738554165dbd4bd830ba71106613bdd187a7))
+
 ## [0.2.45](https://github.com/syrax90/mobaide/compare/server-v0.2.44...server-v0.2.45) (2026-12-14)
 
 

@@ -40,6 +40,12 @@ import {
   templateSchema,
 } from './dto/userEvents';
 import { voiceStatusSchema } from './dto/voice';
+import {
+  previewGrantSchema,
+  previewLaunchResponseSchema,
+  previewsChangedSchema,
+  previewsResponseSchema,
+} from './dto/previews';
 
 /**
  * Fixture `type` → the schema that owns it, the TypeScript analogue of iOS's
@@ -81,6 +87,10 @@ const REGISTRY: Readonly<Record<string, z.ZodType>> = {
   CloudVoiceStatus: cloudVoiceSchema,
   CloudVoiceChangedPayload: cloudVoiceChangedSchema,
   AgentOrderUpdatedPayload: agentOrderUpdatedSchema,
+  PreviewsResponse: previewsResponseSchema,
+  PreviewGrant: previewGrantSchema,
+  PreviewsChangedPayload: previewsChangedSchema,
+  PreviewLaunchResponse: previewLaunchResponseSchema,
 };
 
 const dtoFiles = COVERED_FIXTURES.filter((path) => path.startsWith('dto/'));

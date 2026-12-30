@@ -30,7 +30,7 @@ from mobaide.secure_channel.connections import (
     SecureConnection,
     parse_json_object,
 )
-from mobaide.secure_channel.orders import is_secure_api_path, run_order
+from mobaide.secure_channel.orders import caller_is_browser, is_secure_api_path, run_order
 from mobaide.secure_channel.store import DeviceRecord
 
 if TYPE_CHECKING:
@@ -209,11 +209,13 @@ class _SessionIoHandler(_PumpHandler):
         self._backlog_bytes = 0
         self._lagging = False
         self._ready = asyncio.Event()
+        # The ``output_seq`` of the last replay: the events it holds are dropped.
+        self._replayed_seq = 0
 
     async def start(self) -> None:
         from mobaide.agent.ws.session_io import ensure_fanout
 
-        from .client import session_handshake_frames
+        from .client import replay_snapshot
 
         client, conn = self._client, self._conn
         session = await client._session_manager.get_session(conn.session_id)
@@ -225,7 +227,7 @@ class _SessionIoHandler(_PumpHandler):
         # The whole replay (at most the 4 MiB ring) must fit in the
         # connection's outbox (8 MiB): the connection reads no confirmation
         # of the device before this method returns.
-        frames = list(session_handshake_frames(session))
+        frames, self._replayed_seq = replay_snapshot(session)
         self._fanout = ensure_fanout(client._app_state, session)
         queue = self._queue = self._fanout.subscribe()
         for frame in frames:
@@ -264,7 +266,7 @@ class _SessionIoHandler(_PumpHandler):
             self._ready.set()
 
     async def _write_events(self) -> None:
-        from .client import session_event_frame, session_handshake_frames
+        from .client import in_replay, replay_snapshot, session_event_frame
 
         client, conn = self._client, self._conn
         while True:
@@ -285,7 +287,7 @@ class _SessionIoHandler(_PumpHandler):
                 )
                 # The snapshot and the flag change together, with no await
                 # between them: every later event follows the replay.
-                frames = list(session_handshake_frames(session))
+                frames, self._replayed_seq = replay_snapshot(session)
                 self._lagging = False
                 for frame in frames:
                     await conn.send(frame)
@@ -298,6 +300,8 @@ class _SessionIoHandler(_PumpHandler):
                 continue
             event = self._backlog.popleft()
             self._backlog_bytes -= len(event.data or b"")
+            if in_replay(event, self._replayed_seq):
+                continue
             frame = await session_event_frame(
                 client._session_manager, conn.session_id, event
             )
@@ -597,6 +601,7 @@ class _RequestsHandler:
             "method": method,
             "path": path,
             "_reply": reply,
+            "_is_browser": lambda: secure is None or caller_is_browser(secure, conn),
         }
         if query:
             ctrl["query"] = {str(k): str(v) for k, v in query.items()}

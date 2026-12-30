@@ -17,6 +17,7 @@
 import type { components } from '../../../api/generated/agent';
 import type { WorkspaceSummary } from '../../../api/workspaceRepository';
 import {
+  chatCodeMode,
   chatRichAnswers,
   type AgentVersionInfo,
   type AutoScanCapability,
@@ -85,6 +86,8 @@ export interface BuildContext {
   codexAutoReview?: boolean;
   /** `capabilities.cli.copilot.sandbox`; absent reads as not supported. */
   copilotSandbox?: boolean;
+  /** `capabilities.cli.copilot.fusion_tier`; absent reads as not supported. */
+  copilotFusion?: boolean;
   /** `richAnswersOffered` for the mode's agent kind; absent reads as not offered. */
   richAnswers?: boolean;
 }
@@ -229,8 +232,8 @@ function placement({ state, workspace, worktreeBase }: BuildContext): Placement 
 }
 
 /**
- * `codeMode` is passed by the caller: Claude Code has it in the terminal UI
- * only, and Continue and an older agent's Auto Scan never send it.
+ * `codeMode` is passed by the caller: an older agent's Auto Scan never sends
+ * it, and a chat sends it only when the agent's chat honours it.
  */
 function claudeOptions(
   bucket: ClaudeBucket,
@@ -305,12 +308,13 @@ function opencodeOptions(
 function copilotOptions(
   bucket: CopilotBucket,
   extras: { worktree: boolean; branchName: string | undefined; baseBranch: string | null },
-  sandboxSupported: boolean | undefined,
+  supported: Pick<BuildContext, 'copilotSandbox' | 'copilotFusion'>,
 ): CopilotOptions {
   return {
     allow_all: bucket.allowAll,
-    // An older agent drops the field, so it is sent only where advertised.
-    sandbox: bucket.sandbox && sandboxSupported === true,
+    // An older agent drops these two, so they are sent only where advertised.
+    sandbox: bucket.sandbox && supported.copilotSandbox === true,
+    fusion_tier: supported.copilotFusion === true ? (bucket.fusionTier ?? undefined) : undefined,
     worktree: extras.worktree,
     branch_name: extras.branchName,
     base_branch: extras.baseBranch,
@@ -380,7 +384,7 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
           branchName: place.branchName,
           baseBranch: place.baseBranch,
         },
-        state.claude.codeMode && !chat,
+        state.claude.codeMode && (!chat || chatCodeMode(context.chat)),
       ),
       // Managed CLIs carry worktree intent inside their own options block; the
       // top-level flag is only read on the shell path.
@@ -449,7 +453,7 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
           branchName: place.branchName,
           baseBranch: place.baseBranch,
         },
-        context.copilotSandbox,
+        context,
       ),
       worktree: false,
       ui: usesChatView(state.copilot.terminalUi, context.chat) ? 'chat' : 'terminal',
@@ -542,7 +546,7 @@ export function buildResumeRequest(
           : kind === 'copilot'
             ? {
                 cli: 'copilot',
-                copilot_options: copilotOptions(state.copilot, noWorktree, context.copilotSandbox),
+                copilot_options: copilotOptions(state.copilot, noWorktree, context),
               }
             : kind === 'cursor'
               ? { cli: 'cursor', cursor_options: cursorOptions(state.cursor, noWorktree) }
@@ -550,7 +554,14 @@ export function buildResumeRequest(
                 ? { cli: 'junie', junie_options: junieOptions(state.junie, noWorktree) }
                 : kind === 'pi'
                   ? { cli: 'pi', pi_options: piOptions(state.pi, noWorktree) }
-                  : { cli: 'claude', claude_options: claudeOptions(state.claude, noWorktree) };
+                  : {
+                      cli: 'claude',
+                      claude_options: claudeOptions(
+                        state.claude,
+                        noWorktree,
+                        state.claude.codeMode && chatCodeMode(context.chat),
+                      ),
+                    };
   return {
     project_name: sameFolder ? workspace.name : undefined,
     cwd: sameFolder ? undefined : stored.cwd,
@@ -751,7 +762,9 @@ export function buildStartScanRequest(context: BuildContext): StartScanRequest |
       ? {
           claude_options: scanClaudeOptions(
             state.autoScan,
-            state.autoScan.codeMode && autoScanUi(state, context.autoScanChat) === 'terminal',
+            state.autoScan.codeMode &&
+              (autoScanUi(state, context.autoScanChat) === 'terminal' ||
+                chatCodeMode(context.autoScanChat)),
           ),
         }
       : scanAgentOptions(state, cli, context.codexAutoReview === true)),

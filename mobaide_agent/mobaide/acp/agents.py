@@ -30,8 +30,14 @@ from mobaide.core.antigravity_auth import (
     GeminiKeyError,
 )
 from mobaide.core.codex_auth import codex_login_with_api_key, sanitize_codex_output
-from mobaide.core.claude_launcher import CLAUDE_SESSION_PRESET_ENV
+from mobaide.core.claude_launcher import (
+    CLAUDE_SESSION_PRESET_ENV,
+    CODE_MODE_ENV,
+    claude_executable,
+    is_npm_global_shim,
+)
 from mobaide.core.hook_settings import HOOK_TOKEN_ENV
+from mobaide.core.copilot_launcher import copilot_fusion_args
 from mobaide.core.host_path import which_first
 from mobaide.core.pi_launcher import PI_CODE_MODE_ARGS
 from mobaide.core.cli_launcher import (
@@ -46,11 +52,12 @@ from mobaide.core.cli_launcher import (
 from mobaide.core.workspaces_config import WorkspaceConfig
 
 from . import codex_bridge, pi_bridge
+from .claude_transcript import claude_projects_dir, keep_fork_code_mode
 from . import normalize as nz
 from .install import INSTALL_POOL, PROBE_POOL, AdapterInstaller, NpmAdapter
 from .presence import ConversationPresence, default_app_data_dir
 from .signin import SignInMethod, run_secret_login
-from .wake import COPILOT_CLIENT_META, OPENCODE_CLIENT_META
+from .wake import COPILOT_CLIENT_META, COPILOT_USER_CLIENT_META, OPENCODE_CLIENT_META
 from .trust import (
     AntigravityFolderTrust,
     ClaudeFolderTrust,
@@ -61,6 +68,7 @@ from .trust import (
     PiFolderTrust,
     WorkspaceTrust,
     antigravity_settings_path,
+    chat_folder_trust,
     claude_config_path,
     codex_config_path,
     copilot_config_path,
@@ -87,7 +95,7 @@ CLAUDE_ADAPTER = NpmAdapter(
     "@agentclientprotocol/claude-agent-acp", "0.110.1", "claude-agent-acp", "2026-11-24T00:00:00Z"
 )
 CODEX_ADAPTER = NpmAdapter(
-    "@agentclientprotocol/codex-acp", "2.13.0", "codex-acp", "2026-12-03T00:00:00Z"
+    "@agentclientprotocol/codex-acp", "2.16.1", "codex-acp", "2026-12-17T00:00:00Z"
 )
 CLAUDE_ACP_PACKAGE = CLAUDE_ADAPTER.spec
 CLAUDE_ACP_BIN = CLAUDE_ADAPTER.bin_name
@@ -105,6 +113,19 @@ PI_ACP_COMMAND_ENV = "MOBAIDE_ACP_PI_COMMAND"
 REAL_IN_TEST_ENV = "MOBAIDE_ACP_REAL"
 AVAILABILITY_TTL = 30.0
 NODE_HINT = "The chat view needs Node.js 22 or later on the PC."
+CLAUDE_BATCH_FILE_HINT = (
+    "The chat view cannot start Claude Code from {path}: it is a batch file, and "
+    "no working claude.exe was found for it. On the PC, {repair}set "
+    "MOBAIDE_CLAUDE_BIN in the agent's .env file to the full path of a claude.exe "
+    "and restart the agent."
+)
+# Only for npm's own global shim: next to any other batch file, a new npm
+# install changes nothing, because the agent still finds that file.
+# npm 12 skips install scripts unless they are allowed by name.
+CLAUDE_NPM_REPAIR = (
+    "run `npm install -g @anthropic-ai/claude-code "
+    "--allow-scripts=@anthropic-ai/claude-code`, then try again. Or "
+)
 AGY_HINT = (
     "The chat view needs an Antigravity CLI with ACP support. "
     "Run `agy update` on the PC, then try again."
@@ -124,6 +145,15 @@ COPILOT_HINT = (
     "GitHub Copilot CLI is not installed on the PC. Install it with "
     "`npm install -g @github/copilot`, then try again."
 )
+# Part of the error with which ``copilot --acp`` refuses a Copilot Fusion tier
+# that the account cannot use (``session/new`` and ``session/load``).
+COPILOT_TIER_REFUSED = 'Auto preference "'
+COPILOT_TIER_HINT = (
+    "GitHub Copilot did not accept Copilot Fusion {tier} for your account. Your "
+    "Copilot plan may not include it. Close this chat. Then, in New session, set "
+    "Copilot Fusion to another tier or to Off, and start or continue the session "
+    "again."
+)
 CURSOR_HINT = (
     "Cursor CLI is not installed on the PC. Install it with "
     "`curl https://cursor.com/install -fsS | bash` (on Windows, in PowerShell: "
@@ -140,6 +170,9 @@ JUNIE_SIGN_IN_HINT = (
     "and turn on Terminal UI. Sign in on Junie's welcome screen, then come back "
     "and tap Restart, or start a new Junie session with Terminal UI off."
 )
+# codex-acp streams the provider's reason as text, then fails the prompt with
+# "Internal error" and this ``data.message``.
+CODEX_ERROR_HINTS = {"Codex turn failed.": "The Codex turn failed."}
 # What ``junie --acp=true`` answers a prompt with when no model can take it.
 JUNIE_ERROR_HINTS = {
     "model_not_available": (
@@ -187,6 +220,10 @@ PI_KEY_PROVIDERS = (
 # fake login removes it.
 FAKE_SIGNED_OUT_ENV = "MOBAIDE_FAKE_ACP_SIGNED_OUT"
 CODEX_USER_CODE_PATTERN = r"\b[A-Z0-9]{4}-[A-Z0-9]{4,6}\b"
+# ``pi auth login github-copilot`` first asks for a GitHub Enterprise domain:
+# "GitHub Enterprise URL/domain (blank for github.com) (company.ghe.com): ".
+# Matched by what an empty answer means, so it is never sent to another question.
+PI_COPILOT_HOST_QUESTION = r"(?i)\bblank for github\.com\b[^\n]*:\s*$"
 # GitHub's device code, as ``copilot login --device-code`` prints it.
 COPILOT_USER_CODE_PATTERN = r"\b[A-Z0-9]{4}-[A-Z0-9]{4}\b"
 # The config option of ``copilot --acp`` that turns its approval requests off.
@@ -199,6 +236,10 @@ CURSOR_NO_BROWSER_ENV = "NO_OPEN_BROWSER"
 CURSOR_CLIENT_META = {"parameterizedModelPicker": True}
 CODEX_BRIDGE_SCRIPT = os.path.abspath(codex_bridge.__file__)
 PI_BRIDGE_SCRIPT = os.path.abspath(pi_bridge.__file__)
+# The bridge ends a Pi that does not exit; the kill of the bridge's process
+# group is only the backstop, so it must come later than the bridge's last step.
+PI_CLOSE_MARGIN = 2.0
+PI_CLOSE_GRACE = pi_bridge.STOP_GRACE + pi_bridge.ESCALATION_TIME + PI_CLOSE_MARGIN
 
 
 class ChatAgentUnavailableError(RuntimeError):
@@ -274,8 +315,10 @@ class ChatLaunchPlan:
     # The agent writes its tool titles in Markdown (code spans).
     markdown_titles: bool = False
     # What to tell the user instead of an agent error, by the error's
-    # ``data.reason``.
+    # ``data.reason`` or ``data.message``.
     error_hints: Mapping[str, str] = field(default_factory=dict)
+    # The same for an error without a ``data.reason``, by a text in its message.
+    error_text_hints: Mapping[str, str] = field(default_factory=dict)
     # Tool call id prefixes of permission requests that are the user's own
     # decision (a plan to accept): never accepted by ``auto_approve``, and
     # never shown as tool cards.
@@ -295,6 +338,14 @@ class ChatLaunchPlan:
     # Agent SDK options for claude-agent-acp, sent as
     # ``_meta.claudeCode.options`` with ``session/new`` and ``session/load``.
     claude_sdk_options: Mapping[str, Any] = field(default_factory=dict)
+    # Claude Code Mode: the agent's hooks must not refuse a tool call when
+    # they fail.
+    hooks_fail_open: bool = False
+    # Merged into ``claude_sdk_options["settings"]`` for ``session/load`` only.
+    load_settings: Mapping[str, Any] = field(default_factory=dict)
+    # Called with the source and the new session id once ``session/fork``
+    # made its copy, before the new chat opens it.
+    after_fork: Callable[[str, str], object] | None = field(default=None, repr=False)
     # Declare ``clientCapabilities.subagents``: the agent reports its
     # subagents as child sessions (see :mod:`.subagents`). Only for an agent
     # whose child traffic the chat routes; others keep the flat tool calls.
@@ -326,12 +377,17 @@ class ChatLaunchPlan:
     # tool that Mobaide lends is named there, so the agent runs it without
     # asking. A deny or ask rule in the user's own settings still wins.
     sdk_allowed_tools: bool = False
+    # The least time the agent process gets to exit once its input is closed,
+    # on every close but the user's Force stop (seconds).
+    min_close_grace: float = 0.0
 
 
 class ChatAgentSpec(Protocol):
     kind: str
     display_name: str
     supports_resume: bool
+    # A chat session honours the ``code_mode`` launch option.
+    supports_code_mode: bool
     # Sessions stay live with the agent's own apps on the PC.
     live_sessions: bool
     # ``session/list`` ignores its ``cwd`` filter: the catalog filters.
@@ -343,6 +399,11 @@ class ChatAgentSpec(Protocol):
     rich_answers: bool
 
     def available(self) -> bool: ...
+
+    def check_ready(self) -> None:
+        """Raise :class:`ChatAgentUnavailableError` for a chat that is known
+        not to start, before anything is created for it. Reads files only."""
+        ...
 
     async def prepare(self, target: LaunchTarget, options: Any) -> ChatLaunchPlan: ...
 
@@ -436,6 +497,10 @@ AGY_KEY_CHOOSE_TEXT = {
 }
 COPILOT_SIGN_IN_TEXT = (
     "Open the sign-in page, sign in to GitHub and enter the code below. "
+    "The chat continues when you are done."
+)
+RADIUS_SIGN_IN_TEXT = (
+    "Open the sign-in page, sign in to Radius and enter the code below. "
     "The chat continues when you are done."
 )
 CURSOR_SIGN_IN_TEXT = (
@@ -680,12 +745,10 @@ def cursor_sign_in_methods(
 def pi_sign_in_methods(
     pi_bin: str | None, env: Mapping[str, str], *, fake: bool = False
 ) -> list[SignInMethod]:
-    """``pi auth login <provider> --no-browser`` for the two account logins
-    that need nothing but a browser on any device: ChatGPT prints a device
-    page and a one-time code, Claude prints a sign-in page and reads the code
-    that page shows. ``pi auth login <provider> --api-key`` saves the API key
-    of a few common providers: Pi reads it at its own prompt, in a PTY. Every
-    other provider is set up in Pi itself."""
+    """The account logins of ``pi auth login`` that need only a browser on any
+    device, and the API keys of a few common providers. Copilot is github.com
+    only: its question for a GitHub Enterprise domain gets an empty answer.
+    Every other provider is set up in Pi itself."""
     if pi_bin is None and not fake:
         return []
     home = os.path.expanduser("~")
@@ -733,6 +796,27 @@ def pi_sign_in_methods(
             env=dict(env),
             cwd=home,
             reads_code=True,
+        ),
+        SignInMethod(
+            "github-copilot",
+            "GitHub Copilot",
+            "The Copilot plan of your github.com account",
+            COPILOT_SIGN_IN_TEXT,
+            argv=login("github-copilot", "--device", "--host-question"),
+            env=dict(env),
+            cwd=home,
+            user_code_pattern=CODEX_USER_CODE_PATTERN,
+            skip_question=PI_COPILOT_HOST_QUESTION,
+        ),
+        SignInMethod(
+            "radius",
+            "Radius",
+            "Pi's model gateway. Also adds the Radius MCP server to Pi on the PC",
+            RADIUS_SIGN_IN_TEXT,
+            argv=login("radius", "--device"),
+            env=dict(env),
+            cwd=home,
+            user_code_pattern=CODEX_USER_CODE_PATTERN,
         ),
         *keys,
     ]
@@ -789,6 +873,7 @@ class _ChatSpecBase:
     kind = ""
     display_name = ""
     supports_resume = True
+    supports_code_mode = False
     live_sessions = False
     lists_all_folders = False
     lists_real_folder = False
@@ -822,6 +907,9 @@ class _ChatSpecBase:
 
     def uses_fake_agent(self) -> bool:
         return self.command() == fake_agent_argv(self.fake_flavor)
+
+    def check_ready(self) -> None:
+        return None
 
 
 class _AdapterSpec(_ChatSpecBase):
@@ -922,6 +1010,7 @@ class ClaudeChatSpec(_AdapterSpec):
     kind = "claude"
     display_name = "Claude Code"
     rich_answers = True
+    supports_code_mode = True
     adapter = CLAUDE_ADAPTER
     command_env = CLAUDE_ACP_COMMAND_ENV
 
@@ -945,9 +1034,23 @@ class ClaudeChatSpec(_AdapterSpec):
         env.setdefault(CLAUDE_ARTIFACT_ENV, "1")
         claude_bin = self._claude_bin()
         if claude_bin and "CLAUDE_CODE_EXECUTABLE" not in os.environ:
-            env["CLAUDE_CODE_EXECUTABLE"] = claude_bin
+            env["CLAUDE_CODE_EXECUTABLE"] = self._adapter_claude(claude_bin)
             prepend_path_dir(env, os.path.dirname(claude_bin))
         return self._with_bin_dir(env)
+
+    def _adapter_claude(self, claude_bin: str) -> str:
+        executable = claude_executable(claude_bin)
+        if executable is not None:
+            return executable
+        if self.uses_fake_agent():  # it never runs the CLI
+            return claude_bin
+        repair = CLAUDE_NPM_REPAIR if is_npm_global_shim(claude_bin) else ""
+        raise ChatAgentUnavailableError(
+            self.kind, CLAUDE_BATCH_FILE_HINT.format(path=claude_bin, repair=repair)
+        )
+
+    def check_ready(self) -> None:
+        self._launch(self._adapter_env(os.environ))
 
     async def catalog_plan(self) -> ChatLaunchPlan:
         env = self._adapter_env(os.environ)
@@ -957,10 +1060,19 @@ class ClaudeChatSpec(_AdapterSpec):
         return ChatLaunchPlan(argv=argv, env=env, cwd=home, process_cwd=home)
 
     async def prepare(self, target: LaunchTarget, options: ClaudeOptions) -> ChatLaunchPlan:
-        self._launch(os.environ)  # fail before the launcher creates a worktree
-        # Claude Code offers Code Mode in its terminal UI only.
-        options = replace(options, code_mode=False)
-        spec = await self._launcher.build(target, options, session_id=None)
+        self.check_ready()  # fail before the launcher creates a worktree
+        fake = self.uses_fake_agent()
+        if options.code_mode and not fake:
+            await self._launcher.check_code_mode(target, chat=True)
+        # A load keeps a stored session in the mode it started in only with
+        # Code Mode on: Claude Code never adds it to a session that started
+        # without it, and drops it for good from one loaded without it.
+        keeps_code_mode = not fake and await self._launcher.chat_code_mode_known(target)
+        # Through the Agent SDK, Claude Code reads the Code Mode switch only
+        # from the launch's own settings (below), not from the environment.
+        spec = await self._launcher.build(
+            target, replace(options, code_mode=False), session_id=None,
+        )
         env = self._adapter_env(spec.env)
         argv, ensure = self._launch(env)
         hook_endpoint = None if self.uses_fake_agent() else self._launcher.hook_endpoint
@@ -980,15 +1092,24 @@ class ClaudeChatSpec(_AdapterSpec):
             trust=(
                 None
                 if self.uses_fake_agent()
-                else ClaudeFolderTrust(spec.cwd, config_path=claude_config_path(env))
+                else chat_folder_trust(
+                    spec.cwd,
+                    lambda folder: ClaudeFolderTrust(folder, config_path=claude_config_path(env)),
+                )
             ),
             ensure_argv=ensure,
             sign_in=claude_sign_in_methods(
                 self._claude_bin(), spec.env, fake=self.uses_fake_agent()
             ),
             hook_port=hook_endpoint[0] if hook_endpoint is not None else None,
-            # With no terminal, Claude Code writes the log to ~/.claude/debug/.
-            claude_sdk_options={"debug": True} if options.debug else {},
+            claude_sdk_options=_claude_sdk_options(options),
+            hooks_fail_open=options.code_mode or keeps_code_mode,
+            load_settings=_code_mode_settings() if keeps_code_mode else {},
+            after_fork=(
+                functools.partial(keep_fork_code_mode, claude_projects_dir(env))
+                if keeps_code_mode
+                else None
+            ),
             subagents=True,
             fork_at_answer=True,
             sdk_allowed_tools=True,
@@ -999,6 +1120,21 @@ class ClaudeChatSpec(_AdapterSpec):
             return self._launcher.resolve_binary()
         except CliBinaryNotFoundError:
             return None
+
+
+def _claude_sdk_options(options: ClaudeOptions) -> dict[str, Any]:
+    sdk_options: dict[str, Any] = {}
+    if options.debug:
+        # With no terminal, Claude Code writes the log to ~/.claude/debug/.
+        sdk_options["debug"] = True
+    if options.code_mode:
+        sdk_options["settings"] = _code_mode_settings()
+    return sdk_options
+
+
+def _code_mode_settings() -> dict[str, Any]:
+    # A "0" in the user's settings.json or managed settings still wins.
+    return {"env": {CODE_MODE_ENV: "1"}}
 
 
 class CodexChatSpec(_AdapterSpec):
@@ -1063,6 +1199,10 @@ class CodexChatSpec(_AdapterSpec):
         spec = await self._launcher.build(target, options, session_id=None, require_auth=False)
         codex_bin = self._codex_bin()
         env = self._adapter_env(spec.env, codex_bin)
+        # Without it the adapter reports the mode nearest to the thread's own
+        # permissions and, until a mode is set, keeps their approval policy and
+        # reviewer: a required mode that looks applied already would not be.
+        env["INITIAL_AGENT_MODE"] = codex_mode(options)
         shared = False
         if codex_bin:
             bridge = await asyncio.get_running_loop().run_in_executor(
@@ -1090,6 +1230,7 @@ class CodexChatSpec(_AdapterSpec):
             subagents=True,
             fork_at_answer=True,
             fork_aside=True,
+            error_hints=CODEX_ERROR_HINTS,
         )
 
     def _shared_codex_path(
@@ -1281,8 +1422,11 @@ class AntigravityChatSpec(_ChatSpecBase):
             trust=(
                 None
                 if fake
-                else AntigravityFolderTrust(
-                    spec.cwd, settings_path=antigravity_settings_path(self._app_data_dir)
+                else chat_folder_trust(
+                    spec.cwd,
+                    lambda folder: AntigravityFolderTrust(
+                        folder, settings_path=antigravity_settings_path(self._app_data_dir)
+                    ),
                 )
             ),
             # ACP takes absolute paths; ``--add-dir`` read them from the cwd.
@@ -1325,6 +1469,7 @@ class OpenCodeChatSpec(_ChatSpecBase):
 
     kind = "opencode"
     display_name = "OpenCode"
+    supports_code_mode = True
     command_env = OPENCODE_ACP_COMMAND_ENV
     fake_flavor = "opencode"
 
@@ -1439,12 +1584,21 @@ class CopilotChatSpec(_ChatSpecBase):
         # Before the launcher can create a worktree.
         argv = self._argv()
         fake = argv == fake_agent_argv(self.fake_flavor)
-        if options.sandbox and self._fixed_command() is None:
-            # Copilot 1.0.103+ honours it in ACP, also on session/load. The
-            # sandbox grants the session/new folder, not the process cwd.
-            argv.append("--sandbox")
-        cwd = await self._launcher.resolve_cwd(target, options)
         env = self._launcher.build_env(target)
+        error_text_hints: dict[str, str] = {}
+        if self._fixed_command() is None:
+            if options.sandbox:
+                # Copilot 1.0.103+ honours it in ACP, also on session/load. The
+                # sandbox grants the session/new folder, not the process cwd.
+                argv.append("--sandbox")
+            if options.fusion_tier is not None:
+                await self._launcher.check_fusion_version(env)
+                # Honoured on session/load too.
+                argv += copilot_fusion_args(options)
+                error_text_hints[COPILOT_TIER_REFUSED] = COPILOT_TIER_HINT.format(
+                    tier=options.fusion_tier.capitalize()
+                )
+        cwd = await self._launcher.resolve_cwd(target, options)
         return ChatLaunchPlan(
             argv=argv,
             env=env,
@@ -1452,12 +1606,20 @@ class CopilotChatSpec(_ChatSpecBase):
             initial_prompt=options.initial_prompt or None,
             initial_config=copilot_config_intents(options),
             process_cwd=os.path.expanduser("~"),
-            trust=None if fake else CopilotFolderTrust(cwd, config_path=copilot_config_path(env)),
+            trust=(
+                None
+                if fake
+                else chat_folder_trust(
+                    cwd,
+                    lambda folder: CopilotFolderTrust(folder, config_path=copilot_config_path(env)),
+                )
+            ),
             sign_in=copilot_sign_in_methods(
                 None if fake else self._copilot_bin(), env, fake=fake
             ),
-            client_meta=COPILOT_CLIENT_META,
+            client_meta=COPILOT_CLIENT_META if options.auto_scan else COPILOT_USER_CLIENT_META,
             wakes_after_turn=True,
+            error_text_hints=error_text_hints,
         )
 
 
@@ -1533,7 +1695,14 @@ class CursorChatSpec(_ChatSpecBase):
             cwd=cwd,
             initial_prompt=options.initial_prompt or None,
             process_cwd=cwd,
-            trust=None if fake else CursorFolderTrust(cwd, projects_dir=cursor_projects_dir(env)),
+            trust=(
+                None
+                if fake
+                else chat_folder_trust(
+                    cwd,
+                    lambda folder: CursorFolderTrust(folder, projects_dir=cursor_projects_dir(env)),
+                )
+            ),
             sign_in=cursor_sign_in_methods(
                 None if fake else self._cursor_bin(), env, fake=fake
             ),
@@ -1621,8 +1790,11 @@ class JunieChatSpec(_ChatSpecBase):
             trust=(
                 None
                 if fake
-                else JunieFolderTrust(
-                    cwd, junie_dir=junie_home(env), record_path=self._trust_record
+                else chat_folder_trust(
+                    cwd,
+                    lambda folder: JunieFolderTrust(
+                        folder, junie_dir=junie_home(env), record_path=self._trust_record
+                    ),
                 )
             ),
             sign_in_hint=JUNIE_SIGN_IN_HINT,
@@ -1649,6 +1821,7 @@ class PiChatSpec(_ChatSpecBase):
 
     kind = "pi"
     display_name = "Pi"
+    supports_code_mode = True
     command_env = PI_ACP_COMMAND_ENV
     fake_flavor = "pi"
 
@@ -1675,8 +1848,16 @@ class PiChatSpec(_ChatSpecBase):
         if not pi_bin:
             return None
         # By file path and isolated, like the Codex bridge: the bridge needs
-        # only the standard library.
-        return [sys.executable, "-I", PI_BRIDGE_SCRIPT, *shim_safe_argv(pi_bin)]
+        # only the standard library. It gets the grace that PI_CLOSE_GRACE was
+        # made from, whatever an update has put on disk since.
+        return [
+            sys.executable,
+            "-I",
+            PI_BRIDGE_SCRIPT,
+            pi_bridge.STOP_GRACE_OPTION,
+            str(pi_bridge.STOP_GRACE),
+            *shim_safe_argv(pi_bin),
+        ]
 
     def available(self) -> bool:
         return self.command() is not None
@@ -1694,7 +1875,13 @@ class PiChatSpec(_ChatSpecBase):
         pi_bin = self._pi_bin()
         if pi_bin:
             prepend_path_dir(env, os.path.dirname(pi_bin))
-        return ChatLaunchPlan(argv=self._argv(), env=env, cwd=home, process_cwd=home)
+        return ChatLaunchPlan(
+            argv=self._argv(),
+            env=env,
+            cwd=home,
+            process_cwd=home,
+            min_close_grace=PI_CLOSE_GRACE,
+        )
 
     async def prepare(self, target: LaunchTarget, options: PiOptions) -> ChatLaunchPlan:
         # Before the launcher can create a worktree.
@@ -1714,9 +1901,16 @@ class PiChatSpec(_ChatSpecBase):
             cwd=cwd,
             initial_prompt=options.initial_prompt or None,
             process_cwd=os.path.expanduser("~"),
-            trust=None if fake else PiFolderTrust(cwd, agent_dir=pi_agent_dir(env)),
+            trust=(
+                None
+                if fake
+                else chat_folder_trust(
+                    cwd, lambda folder: PiFolderTrust(folder, agent_dir=pi_agent_dir(env))
+                )
+            ),
             sign_in=pi_sign_in_methods(None if fake else self._pi_bin(), env, fake=fake),
             sign_in_prompt=PI_SIGN_IN_PROMPT,
+            min_close_grace=PI_CLOSE_GRACE,
         )
 
 
@@ -2002,6 +2196,7 @@ def build_chat_capabilities(
                     "resume": spec.supports_resume,
                     "live": bool(getattr(spec, "live_sessions", False)),
                     "rich_answers": rich_answers and bool(getattr(spec, "rich_answers", False)),
+                    "code_mode": bool(getattr(spec, "supports_code_mode", False)),
                 }
         except Exception:
             continue

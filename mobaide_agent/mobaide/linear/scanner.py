@@ -46,8 +46,10 @@ from mobaide.core import (
     SessionKind,
     SessionManager,
 )
+from mobaide.acp.agents import ChatAgentUnavailableError
 from mobaide.acp.install import PROBE_POOL
 from mobaide.core.cli_launcher import CliLauncher, append_path_dir, probe_cli_available
+from mobaide.core.host_path import refresh_login_path
 from mobaide.core.opencode_launcher import INITIAL_PROMPT_MAX
 from mobaide.core.terminal_size import TerminalSizeMemory
 from mobaide.core.workspaces_config import AUTO_SCAN_OPTION_FIELDS
@@ -79,7 +81,12 @@ from .workitems import (
     active_workitems_path,
     now_iso_utc,
 )
-from .worktree import WorktreeCreationError, WorktreeManager, convert_to_worktree_slug
+from .worktree import (
+    WorktreeCreationError,
+    WorktreeManager,
+    _canonical_root,
+    convert_to_worktree_slug,
+)
 
 logger = get_logger(__name__)
 
@@ -87,6 +94,14 @@ logger = get_logger(__name__)
 # ``(agent kind, folder, launch env)`` → the trust record that agent's
 # terminal app reads for the folder, or ``None``.
 FolderTrustFactory = Callable[[str, str, Mapping[str, str]], Any]
+
+
+async def _check_chat_ready(session_manager: Any, cli: str) -> None:
+    """Raise ``ChatAgentUnavailableError`` when a chat of ``cli`` is known not
+    to start on this PC."""
+    spec = getattr(session_manager, "chat_agents", {}).get(cli)
+    if spec is not None:
+        await asyncio.get_running_loop().run_in_executor(PROBE_POOL, spec.check_ready)
 
 
 class AutoScanAlreadyRunning(Exception):
@@ -190,8 +205,9 @@ def _agent_options(cli: str, options: Mapping[str, object] | None, prompt: str):
     values = {key: value for key, value in chosen.items() if key in allowed}
     if "add_dirs" in values:
         values["add_dirs"] = tuple(values["add_dirs"])  # type: ignore[arg-type]
-    if option_type is AntigravityOptions:
-        # The Gemini API key's ``auto_scan`` switch picks the login.
+    if option_type in (AntigravityOptions, CopilotOptions):
+        # Antigravity: the Gemini API key's ``auto_scan`` switch picks the
+        # login. Copilot: read-only shell commands are not auto-approved.
         values["auto_scan"] = True
     return option_type(**values, initial_prompt=prompt)
 
@@ -586,6 +602,13 @@ class AutoScanInstance:
                     )
                     self._emit_error(f"Aborting scan cycle: {exc}")
                     break
+                except ChatAgentUnavailableError as exc:
+                    logger.error(
+                        "autoscan.aborting_cycle reason=chat_unavailable cli=%s workspace=%s",
+                        self._cli, self._workspace_name,
+                    )
+                    self._emit_error(f"Aborting scan cycle: {exc}")
+                    break
                 processed_count += 1
                 self._issues_processed += 1
         else:
@@ -635,6 +658,11 @@ class AutoScanInstance:
             ensure_auth = getattr(launcher, "ensure_auth", None)
             if ensure_auth is not None:
                 await ensure_auth(self._launch_workspace())
+            if self._ui == "chat":
+                await _check_chat_ready(self._session_manager, self._cli)
+        except ChatAgentUnavailableError as exc:
+            self._emit_issue(issue, "session_spawn", "failed", error=str(exc))
+            raise
         except CliBinaryNotFoundError:
             error = f"{self._cli_name} is not installed"
             self._emit_issue(issue, "session_spawn", "failed", error=error)
@@ -845,6 +873,7 @@ class AutoScanInstance:
         )
 
         self._emit_issue(issue, "worktree_create", "started")
+        await refresh_login_path()
         try:
             spec = await self._launcher.build(workspace, opts, session_id=session_id)
         except WorktreeCreationError as exc:
@@ -917,6 +946,7 @@ class AutoScanInstance:
         if cwd is None:
             return
 
+        await refresh_login_path()
         try:
             options = _agent_options(self._cli, self._agent_options, prompt)
             spec = await launcher.build(
@@ -1105,6 +1135,15 @@ class AutoScanInstance:
                 kept += 1
                 continue
 
+            busy = self._worktree_session(item.worktree_path)
+            if busy is not None:
+                logger.info(
+                    "autoscan.cleanup.busy id=%s session=%s — keeping for retry",
+                    item.id, busy,
+                )
+                kept += 1
+                continue
+
             logger.info(
                 "autoscan.cleanup.remove id=%s worktree=%s",
                 item.id, item.worktree_path,
@@ -1137,6 +1176,24 @@ class AutoScanInstance:
             "autoscan.cleanup.summary workspace=%s removed=%d remaining=%d",
             self._workspace_name, removed, kept,
         )
+
+    def _worktree_session(self, worktree_path: str) -> str | None:
+        """The ID of a session that runs at or below ``worktree_path``.
+
+        Removing the worktree would delete that session's working directory.
+        """
+        root = _canonical_root(worktree_path)
+        try:
+            sessions = list(self._session_manager.list_sessions())
+        except Exception:
+            return None
+        for info in sessions:
+            if not info.cwd:
+                continue
+            path = _canonical_root(info.cwd)
+            if path == root or path.startswith(root.rstrip(os.sep) + os.sep):
+                return info.session_id
+        return None
 
     def _emit(self, type_: str, payload: dict) -> ScanEvent:
         self._seq += 1
@@ -1489,6 +1546,11 @@ class AutoScanSessionManager:
                 f"The chat view is not available for {name} on this PC. "
                 "Choose the terminal."
             )
+        if ui == "chat":
+            try:
+                await _check_chat_ready(self._session_manager, cli)
+            except ChatAgentUnavailableError as exc:
+                raise AutoScanSourceError(str(exc)) from exc
         # Claude's absence surfaces per issue, as it always has.
         if cli == "claude":
             return
@@ -1510,19 +1572,21 @@ class AutoScanSessionManager:
         req: AutoScanStart,
     ) -> None:
         """Refuse a start whose agent is too old for the chosen Code Mode,
-        before any issue is claimed. A chat with Claude Code ignores Code
-        Mode, and OpenCode 1 has none to turn on."""
+        before any issue is claimed. OpenCode 1 has no Code Mode to turn on."""
         if cli == "claude":
-            wanted = ui == "terminal" and client_options is not None and client_options.code_mode
+            wanted = client_options is not None and client_options.code_mode
+            # Claude Code offers Code Mode in a chat only from a later release.
+            check_options = {"chat": ui == "chat"}
         elif cli == "pi":
             wanted = bool((req.agent_options or {}).get("code_mode"))
+            check_options = {}
         else:
             return
         check = getattr(self._launchers.get(cli), "check_code_mode", None)
         if not wanted or check is None:
             return
         try:
-            await check(workspace)
+            await check(workspace, **check_options)
         except CliBinaryNotFoundError:
             return
         except ValueError as exc:

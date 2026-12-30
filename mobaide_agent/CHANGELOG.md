@@ -1,5 +1,62 @@
 # mobaide_agent Changelog
 
+## [0.3.52](https://github.com/syrax90/mobaide/compare/agent-v0.3.51...agent-v0.3.52) (2026-12-24)
+
+
+### Features
+
+* **agent,server,android,ios,web:** allow dev-server previews on a strict computer with the user's consent ([#1252](https://github.com/syrax90/mobaide/issues/1252)) ([#1256](https://github.com/syrax90/mobaide/issues/1256)) ([ac435be](https://github.com/syrax90/mobaide/commit/ac435beb759badfd07a038545e676f979de737ca))
+* **agent,server,android,ios,web:** preview the computer's dev server through the relay ([#1041](https://github.com/syrax90/mobaide/issues/1041)) ([#1149](https://github.com/syrax90/mobaide/issues/1149)) ([c4f0f7e](https://github.com/syrax90/mobaide/commit/c4f0f7e9601dbf04b8a4a7e00ffccc61fc9eff03))
+
+
+### Bug Fixes
+
+* **agent,android,ios,web:** say that devices add needs administrator on Windows ([#1258](https://github.com/syrax90/mobaide/issues/1258)) ([830ee70](https://github.com/syrax90/mobaide/commit/830ee7070aed7b4cc368bf6f1e28d52a158989ff))
+* **agent:** do not ask to trust a new worktree of a trusted folder ([#1240](https://github.com/syrax90/mobaide/issues/1240)) ([b9859df](https://github.com/syrax90/mobaide/commit/b9859df8341a3f0bd29302d0b73ef8f7a2ac067b))
+* **agent:** do not hang when the settings folder is not writable on Windows ([#1257](https://github.com/syrax90/mobaide/issues/1257)) ([ba4412b](https://github.com/syrax90/mobaide/commit/ba4412b72881f5a87c8d9213f75ec378d15a9760))
+* **agent:** give coding agents the PATH of the user's login shell ([#1237](https://github.com/syrax90/mobaide/issues/1237)) ([a07727a](https://github.com/syrax90/mobaide/commit/a07727aef8bdae61d8febc4ca2daf34581481d82))
+* **agent:** give Pi time to shut down when a chat stops ([#1249](https://github.com/syrax90/mobaide/issues/1249)) ([468c4c5](https://github.com/syrax90/mobaide/commit/468c4c543ed0cf16bdef78ccc8de30b5874d635e))
+
+## [0.3.51](https://github.com/syrax90/mobaide/compare/agent-v0.3.50...agent-v0.3.51) (2026-12-22)
+
+
+### Features
+
+* **agent,android,ios,web:** add a Refresh button to the base branch picker ([#1193](https://github.com/syrax90/mobaide/issues/1193)) ([b858a8a](https://github.com/syrax90/mobaide/commit/b858a8a3e8a20f54d0a7484f6e515a3df21b137e))
+* **agent,server,android,ios,web:** run Claude Code Mode in chat sessions ([#1192](https://github.com/syrax90/mobaide/issues/1192)) ([4908b58](https://github.com/syrax90/mobaide/commit/4908b58ba5d4f48334c37a04e78287b44a6cf8be))
+* **agent:** continue Codex and OpenCode chats when the usage limit resets ([#1228](https://github.com/syrax90/mobaide/issues/1228)) ([57e5f87](https://github.com/syrax90/mobaide/commit/57e5f87505132a930d902cdd560eac3f7df72de9))
+* **agent:** move the Windows agent to the managed Python ([#1051](https://github.com/syrax90/mobaide/issues/1051)) ([#1145](https://github.com/syrax90/mobaide/issues/1145)) ([2228657](https://github.com/syrax90/mobaide/commit/2228657cf9d24b542feeebea122dc2fe92879ee8))
+
+
+### Bug Fixes
+
+* **agent:** delete saved settings and the Gemini key on uninstall, and restart a start-limited Linux service on reinstall ([#1182](https://github.com/syrax90/mobaide/issues/1182)) ([9001b18](https://github.com/syrax90/mobaide/commit/9001b1846ef7282656202753cc26dafc8acd2085))
+* **agent:** keep Code Mode in a fork of a Claude Code Mode chat ([#1194](https://github.com/syrax90/mobaide/issues/1194)) ([256560e](https://github.com/syrax90/mobaide/commit/256560ec1c9458ff725de84bac51ef258b88e43a))
+* **agent:** send plaintext replays whole, keep Auto Scan worktrees that a session uses, and list npm Codex models under a service PATH ([#1185](https://github.com/syrax90/mobaide/issues/1185)) ([9f28376](https://github.com/syrax90/mobaide/commit/9f283765c74598e1b51def6d46b4b77a8d5bc1e6))
+* **agent:** start Claude chats on Windows when npm installed Claude Code ([#1222](https://github.com/syrax90/mobaide/issues/1222)) ([bd30054](https://github.com/syrax90/mobaide/commit/bd3005410704f3ea695f5e1c898c26e9ed3a3a92))
+* **agent:** stop asking before read-only shell commands in Copilot chats ([#1221](https://github.com/syrax90/mobaide/issues/1221)) ([43f663d](https://github.com/syrax90/mobaide/commit/43f663dcf48b702422ee99407363278956ab3c76))
+
+## [0.3.50](https://github.com/syrax90/mobaide/compare/agent-v0.3.49...agent-v0.3.50) (2026-12-19)
+
+
+### Features
+
+* **agent,server,android,ios,web:** run OpenCode voice cleanup on the default provider's small model ([#1142](https://github.com/syrax90/mobaide/issues/1142)) ([8f2f28d](https://github.com/syrax90/mobaide/commit/8f2f28dc46aab5758469ef3d37fe8878e8377155))
+
+
+### Bug Fixes
+
+* **agent:** clean up branches and Auto Scan worktrees whose folder was deleted by hand ([#1178](https://github.com/syrax90/mobaide/issues/1178)) ([1298440](https://github.com/syrax90/mobaide/commit/129844045851d5169be8a780d14d8205b23fb010))
+* **agent:** clean up when a terminal session fails to start ([#1177](https://github.com/syrax90/mobaide/issues/1177)) ([583ebc6](https://github.com/syrax90/mobaide/commit/583ebc6138f901f113341f78f4f2228faa6556a3))
+* **agent:** free the PTY and event fanout of a terminal session that exits on its own ([#1143](https://github.com/syrax90/mobaide/issues/1143)) ([6266c4a](https://github.com/syrax90/mobaide/commit/6266c4a015f5e4489291c428c957c5ad6f44ae94))
+* **agent:** keep an agent update from freezing the relay tunnel ([#1165](https://github.com/syrax90/mobaide/issues/1165)) ([dd60bf0](https://github.com/syrax90/mobaide/commit/dd60bf0402114ea6cee8dfe86d562bde3634af31))
+* **agent:** stop re-taking a Linear issue whose claim failed; write the Auto Scan work-item file atomically ([#1160](https://github.com/syrax90/mobaide/issues/1160)) ([91af4d1](https://github.com/syrax90/mobaide/commit/91af4d10fa04d2865045c6291194b1b8ce2cd7fe))
+
+
+### Performance Improvements
+
+* **agent:** cap terminal scrollback by bytes and skip the DA filter's per-CSI copy ([#1176](https://github.com/syrax90/mobaide/issues/1176)) ([6e9a915](https://github.com/syrax90/mobaide/commit/6e9a9155cb0a1f3c1f3b315e8118f75370a273b9))
+
 ## [0.3.49](https://github.com/syrax90/mobaide/compare/agent-v0.3.48...agent-v0.3.49) (2026-12-14)
 
 

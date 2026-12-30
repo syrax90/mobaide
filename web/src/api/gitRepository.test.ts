@@ -33,6 +33,7 @@ const {
   deleteGitItems,
   isDeletable,
   listGitItems,
+  listWorktreeBases,
 } = await import('./gitRepository');
 const { SessionGitError } = await import('./sessionGitRepository');
 const { ApiError } = await import('./errors');
@@ -91,6 +92,25 @@ describe('listGitItems', () => {
       path: '/api/projects/{name}/git/items',
       params: { path: { name: 'proj' }, query: { remote: true } },
     });
+  });
+});
+
+describe('listWorktreeBases', () => {
+  it('asks the agent to fetch again only for the Refresh button', async () => {
+    const bases = { default: null, last_used: null, refs: [], fetch_failed: true };
+    ok(bases);
+    ok(bases);
+
+    await expect(listWorktreeBases('a1', 'proj')).resolves.toEqual(bases);
+    expect(lastRequest()).toEqual({
+      method: 'GET',
+      path: '/api/projects/{name}/git/worktree-bases',
+      params: { path: { name: 'proj' } },
+      body: undefined,
+    });
+
+    await listWorktreeBases('a1', 'proj', true);
+    expect(lastRequest().params).toEqual({ path: { name: 'proj' }, query: { refresh: true } });
   });
 });
 

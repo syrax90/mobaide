@@ -20,6 +20,7 @@ from mobaide.acp.agents import build_chat_agents, build_chat_capabilities
 from mobaide.acp.trust import terminal_folder_trust
 from mobaide.acp.catalog import ChatCatalog
 from mobaide.acp.install import PROBE_POOL
+from mobaide.acp.restore import ChatRecordStore
 from mobaide.core import (
     AntigravityLauncher,
     ClaudeLauncher,
@@ -48,6 +49,7 @@ from mobaide.core.cli_launcher import (
     warm_cli_model_caches,
 )
 from mobaide.core.hook_settings import sweep_hooks_dir
+from mobaide.core.host_path import start_login_path_read
 from mobaide.core.macos_access import full_disk_access
 from mobaide.core.pty_io import resolve_pty_io_mode
 from mobaide.core.terminal_size import TERMINAL_SIZE_FILE_NAME, TerminalSizeMemory
@@ -55,6 +57,8 @@ from mobaide.linear.config import AutoScanConfig
 from mobaide.linear.rate_limiter import LinearRateLimiter
 from mobaide.linear.scanner import AutoScanSessionManager
 from mobaide.linear.worktree import WorktreeManager
+from mobaide.preview.router import router as previews_router
+from mobaide.preview.service import PreviewService
 from mobaide.relay.config import RelayConfig
 from mobaide.relay.envelope import (
     MIN_CLIENT_PROTOCOL_VERSION,
@@ -75,7 +79,7 @@ from mobaide.voice.models import VOICE_CAPABILITIES
 from mobaide.voice.router import router as voice_router
 from mobaide.voice.service import VoiceService
 from mobaide.secure_channel.state import load_secure_channel_state
-from mobaide.secure_channel.store import SecureSettings, secure_channel_dir
+from mobaide.secure_channel.store import DeviceList, SecureSettings, secure_channel_dir
 
 from .auth.jwt_service import JwtService
 from .auth.router import router as auth_router
@@ -96,11 +100,13 @@ from .git.session_router import router as session_git_router
 from .hooks.router import router as hooks_router
 from .settings.models import AGENT_SETTINGS_CAPABILITIES
 from .settings.router import router as agent_settings_router
-from .settings.service import SETTINGS_FILE_NAME, AgentSettingsService
+from .settings.service import AgentSettingsService
+from .settings.store import SETTINGS_FILE_NAME, PreviewPermission
 from .install_paths import (
     default_prefix,
     manifest_url_from_relay_server_url,
     read_trust_public_key,
+    state_outlives_process,
     state_prefix,
 )
 from .logging import bind_request_context, clear_request_context, get_logger
@@ -207,12 +213,20 @@ def _build_updater(app: FastAPI):
         )
         return None
     voice = getattr(app.state, "voice", None)
+
+    def busy() -> bool:
+        if voice is not None and voice.busy():
+            return True
+        # An open preview ends with this process, and the idle chat it belongs
+        # to does not hold the update back.
+        return app.state.config.restore_chat_sessions and app.state.previews.has_grants()
+
     return StagedBinaryUpdater(
         layout=layout,
         public_key_b64=public_key_b64,
         session_manager=app.state.session_manager,
         current_version=__version__,
-        busy_probe=voice.busy if voice is not None else None,
+        busy_probe=busy,
         exit_func=request_restart,
         idle_recheck_seconds=IDLE_RECHECK_SECONDS,
     )
@@ -381,6 +395,7 @@ async def _start_relay_in_process(
                 uninstall_layout.prefix,
                 installed=installed,
                 voice=getattr(app.state, "voice", None),
+                chat_records=app.state.chat_records,
             )
 
         relay_client.set_uninstall_callback(_on_uninstall_requested)
@@ -517,11 +532,18 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
             warm_cli_model_caches(app.state.cli_launchers),
             name="cli-models-warmup",
         )
+        # The first read of a slow shell profile takes longer than a session waits.
+        start_login_path_read()
         # The same for the chat agents' availability probes (`agy help acp`
         # spawns the CLI): the first /api/version then finds the answer cached.
         asyncio.get_running_loop().run_in_executor(
             PROBE_POOL, build_chat_capabilities, app.state.chat_agents
         )
+        # Before the relay connects: the first session list a client gets must
+        # have the chats of the last run, or it closes their open screens.
+        if app.state.chat_records is not None and not config.restore_chat_sessions:
+            await app.state.chat_records.discard()
+        await app.state.session_manager.restore_chats()
         # The agent key is made here at the first start; the device list is
         # the authority on which device may open a secure channel.
         app.state.secure_channel = await asyncio.to_thread(
@@ -671,11 +693,14 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
             app.state.updater = None
             app.state.https_poll_task = None
         # A pre-connect update check that staged a release has already asked
-        # for the restart; start no voice work in a process that is stopping.
+        # for the restart; start no chat agent and no voice work in a process
+        # that is stopping.
         if not restart_requested():
+            app.state.session_manager.start_restored_chats()
             await app.state.voice.start()
         yield
         logger.info("agent.shutting_down")
+        await app.state.session_manager.save_chats()
         if restart_requested():
             await app.state.agent_settings.bridge()
         pairing_task = getattr(app.state, "pairing_task", None)
@@ -700,6 +725,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         relay_client = getattr(app.state, "relay_client", None)
         if relay_client is not None:
             await relay_client.stop()
+        await app.state.previews.shutdown()
         # After the relay stops: a relayed /api/version may restart the model
         # warm task (refresh_stale_model_caches) until then.
         models_warmup = getattr(app.state, "cli_models_warmup", None)
@@ -1034,11 +1060,41 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
             work_dir=voice_cleanup_dir,
         ),
     )
-    # Construction does no I/O; start() applies the stored choice.
+    settings_file = state_prefix(test_mode=config.is_test_mode) / SETTINGS_FILE_NAME
+
+    def _strict_mode() -> bool:
+        settings = getattr(app.state, "secure_settings", None)
+        return isinstance(settings, SecureSettings) and settings.strict_mode
+
+    def _has_enrolled_devices() -> bool:
+        state = getattr(app.state, "secure_channel", None)
+        if state is not None:
+            return bool(state.devices.all())
+        # The secure channel failed to load: read the device file itself. A
+        # damaged file raises, and the preview service counts that as enrolled.
+        return bool(
+            DeviceList(secure_channel_dir(state_prefix(test_mode=config.is_test_mode))).all()
+        )
+
+    async def _session_pid(session_id: str) -> int | None:
+        session = await app.state.session_manager.get_session(session_id)
+        return session.pid if session is not None else None
+
+    app.state.previews = PreviewService(
+        agent_port=config.port,
+        allowed=PreviewPermission(settings_file).allowed,
+        strict_mode=_strict_mode,
+        enrolled_devices=_has_enrolled_devices,
+        session_pid=_session_pid,
+        publish=app.state.event_bus.publish,
+    )
+    # start() applies the stored keep-awake choice.
     app.state.agent_settings = AgentSettingsService(
-        state_prefix(test_mode=config.is_test_mode) / SETTINGS_FILE_NAME,
+        settings_file,
         publish=app.state.event_bus.publish,
         antigravity_key=app.state.antigravity_key,
+        previews=app.state.previews,
+        restores_chats=config.restore_chat_sessions,
     )
     # A chat lists its stored sessions with the login its new chats use.
     catalog_drops: set[asyncio.Task[None]] = set()
@@ -1064,6 +1120,15 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     def _on_session_released(session_id: str) -> None:
         stop_fanout(app.state, session_id)
 
+    app.state.chat_records = (
+        ChatRecordStore(
+            state_prefix(test_mode=config.is_test_mode),
+            port=config.port,
+            agent_version=__version__,
+        )
+        if state_outlives_process(config.is_test_mode)
+        else None
+    )
     app.state.session_manager = SessionManager(
         max_sessions=config.max_sessions,
         workspaces_store=workspaces_store,
@@ -1088,6 +1153,8 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         terminal_sizes=TerminalSizeMemory(
             state_prefix(test_mode=config.is_test_mode) / TERMINAL_SIZE_FILE_NAME,
         ),
+        chat_records=app.state.chat_records if config.restore_chat_sessions else None,
+        continue_interrupted=lambda: app.state.agent_settings.continues_interrupted_chats,
     )
     app.state.jwt_service = JwtService(
         secret_key=config.jwt_secret_key,
@@ -1137,6 +1204,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     app.include_router(updater_router)
     app.include_router(voice_router)
     app.include_router(agent_settings_router)
+    app.include_router(previews_router)
 
     # Health endpoint (no auth)
     @app.get("/api/health", tags=["health"])
@@ -1195,6 +1263,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
                 ),
                 "agent_settings": AGENT_SETTINGS_CAPABILITIES,
                 "custom_agent_types": CUSTOM_AGENT_TYPES_CAPABILITIES,
+                "preview": True,
             },
             "latest_agent_version": newer_version(
                 (manifest or {}).get("version"), __version__

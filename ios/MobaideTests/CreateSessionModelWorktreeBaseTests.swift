@@ -2,7 +2,7 @@ import XCTest
 @testable import Mobaide
 
 /// The New Session base-branch picker: capability gate, preselection, workspace
-/// change reset, and `base_branch` on the request per mode.
+/// change reset, Refresh, and `base_branch` on the request per mode.
 @MainActor
 final class CreateSessionModelWorktreeBaseTests: XCTestCase {
     private static let workspacesJSON = #"""
@@ -149,6 +149,62 @@ final class CreateSessionModelWorktreeBaseTests: XCTestCase {
         StubURLProtocol.enqueue(status: 200, body: Self.basesJSON(default: "origin/main", lastUsed: "origin/develop"))
         await model.loadWorktreeBases(force: true)
         XCTAssertEqual(model.baseBranch, "wip")
+    }
+
+    // MARK: - Refresh
+
+    private static func refsJSON(_ refs: [String], fetchFailed: Bool = false) -> String {
+        let items = refs.map { #"{"ref":"\#($0)","kind":"remote"}"# }.joined(separator: ",")
+        return #"{"default":"origin/main","last_used":null,"refs":[\#(items)],"fetch_failed":\#(fetchFailed)}"#
+    }
+
+    func testRefreshForcesFetchSwapsListAndShowsFetchFailure() async throws {
+        let model = await readyModel()
+        await loaded(model, default: "origin/main", lastUsed: nil)
+        XCTAssertNil(model.worktreeBasesNotice)
+
+        StubURLProtocol.enqueue(status: 200, body: Self.refsJSON(["origin/main", "origin/new"], fetchFailed: true))
+        await model.refreshWorktreeBases()
+        let url = try XCTUnwrap(StubURLProtocol.requests.last?.url?.absoluteString)
+        XCTAssertEqual(url, "http://agent.example.com/api/projects/repo/git/worktree-bases?refresh=true")
+        guard case .loaded(let bases) = model.worktreeBases else { return XCTFail("list kept") }
+        XCTAssertEqual(bases.refs.map(\.ref), ["origin/main", "origin/new"])
+        XCTAssertFalse(model.worktreeBasesRefreshing)
+        XCTAssertEqual(model.worktreeBasesNotice, "Couldn't fetch all remotes. Remote branches may be out of date.")
+    }
+
+    func testRefreshKeepsAPickStillListedAndDropsAGoneOne() async {
+        let model = await readyModel()
+        await loaded(model, default: "origin/main", lastUsed: nil)
+        model.pickBaseBranch("origin/develop")
+        StubURLProtocol.enqueue(status: 200, body: Self.refsJSON(["origin/main", "origin/develop"]))
+        await model.refreshWorktreeBases()
+        XCTAssertEqual(model.baseBranch, "origin/develop")
+
+        model.pickBaseBranch("wip")
+        StubURLProtocol.enqueue(status: 200, body: Self.refsJSON(["origin/main", "origin/develop"]))
+        await model.refreshWorktreeBases()
+        XCTAssertEqual(model.baseBranch, "origin/main", "a deleted pick falls back to the preselection")
+
+        model.pickBaseBranch(nil)
+        StubURLProtocol.enqueue(status: 200, body: Self.refsJSON(["origin/main"]))
+        await model.refreshWorktreeBases()
+        XCTAssertNil(model.baseBranch, "the default-branch pick is never gone")
+    }
+
+    func testRefreshFailureKeepsTheListAndSaysSo() async {
+        let model = await readyModel()
+        await loaded(model, default: "origin/main", lastUsed: nil)
+        let before = model.worktreeBases
+        StubURLProtocol.enqueue(status: 500, body: #"{"detail":"boom"}"#)
+        await model.refreshWorktreeBases()
+        XCTAssertEqual(model.worktreeBases, before)
+        XCTAssertFalse(model.worktreeBasesRefreshing)
+        XCTAssertEqual(model.worktreeBasesNotice, "Couldn't refresh branches. Showing the previous list.")
+
+        StubURLProtocol.enqueue(status: 200, body: Self.refsJSON(["origin/main"]))
+        await model.refreshWorktreeBases()
+        XCTAssertNil(model.worktreeBasesNotice, "a good Refresh clears the notice")
     }
 
     func testWorkspaceChangeResetsPickAndList() async {

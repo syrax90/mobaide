@@ -50,11 +50,7 @@ class SessionEventFanout:
         try:
             while True:
                 event = await self._session.event_queue.get()
-                for q in list(self._subscribers):
-                    try:
-                        q.put_nowait(event)
-                    except asyncio.QueueFull:
-                        pass  # drop for slow consumers
+                self._fan_out(event)
                 if event.event_type in _ROW_EVENTS and self._get_sessions:
                     if self._event_bus is not None:
                         sessions_now = self._get_sessions()
@@ -113,6 +109,13 @@ class SessionEventFanout:
         except asyncio.CancelledError:
             return
 
+    def _fan_out(self, event: SessionEvent) -> None:
+        for q in list(self._subscribers):
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                pass  # drop for slow consumers
+
     def subscribe(self) -> asyncio.Queue[SessionEvent]:
         q: asyncio.Queue[SessionEvent] = asyncio.Queue(maxsize=1000)
         self._subscribers.add(q)
@@ -122,8 +125,13 @@ class SessionEventFanout:
         self._subscribers.discard(q)
 
     def stop(self) -> None:
+        """End the pump. What it did not read yet still goes to the subscribers:
+        a stop queues ``stopped`` right before this, and without it a client
+        shows the session as running."""
         if self._task and not self._task.done():
             self._task.cancel()
+        while not self._session.event_queue.empty():
+            self._fan_out(self._session.event_queue.get_nowait())
 
     @property
     def has_subscribers(self) -> bool:

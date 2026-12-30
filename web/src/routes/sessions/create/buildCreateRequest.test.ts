@@ -11,6 +11,7 @@ import {
   buildResumeRequest,
   buildStartScanRequest,
   richAnswersOffered,
+  type BuildContext,
   type CreateSessionRequest,
 } from './buildCreateRequest';
 import {
@@ -91,7 +92,7 @@ const POPULATED: WizardState = {
     terminalUi: false,
   },
   opencode: { autoApprove: true, terminalUi: false, codeMode: true },
-  copilot: { allowAll: true, sandbox: true, terminalUi: false },
+  copilot: { allowAll: true, sandbox: true, fusionTier: 'high', terminalUi: false },
   cursor: { force: true, terminalUi: false },
   junie: { planMode: true, brave: true, terminalUi: false },
   pi: { terminalUi: false, codeMode: false },
@@ -552,17 +553,17 @@ describe('buildStartScanRequest — agent with capabilities.autoscan', () => {
   // The PC refuses a chat scan for an agent without a chat view, so the chat
   // is sent only once the probe has shown one.
   it.each<[string, AutoScanUi, ChatSupport | undefined, AutoScanUi]>([
-    ['chat chosen and available', 'chat', { kind: 'available', resume: true, live: true }, 'chat'],
+    ['chat chosen and available', 'chat', { kind: 'available', resume: true, live: true, codeMode: false }, 'chat'],
     ['chat probe still out', 'chat', undefined, 'terminal'],
     ['no chat for the agent on this PC', 'chat', { kind: 'unavailable' }, 'terminal'],
     ['agent predates chat', 'chat', { kind: 'outdated' }, 'terminal'],
-    ['terminal chosen', 'terminal', { kind: 'available', resume: true, live: true }, 'terminal'],
+    ['terminal chosen', 'terminal', { kind: 'available', resume: true, live: true, codeMode: false }, 'terminal'],
   ])('sends the session view: %s', (_name, ui, chat, sent) => {
     expect(withSetup({ ui }, 'scan', chat)?.ui).toBe(sent);
   });
 
-  it('sends each agent’s Code Mode, and the chat view ignores Claude Code Mode', () => {
-    const scan = (cli: string, state: Partial<WizardState>) =>
+  it('sends each agent’s Code Mode, and Claude’s in a chat only where the chat honours it', () => {
+    const scan = (cli: string, state: Partial<WizardState>, chatCodeMode = false) =>
       buildStartScanRequest({
         state: {
           ...POPULATED,
@@ -572,12 +573,18 @@ describe('buildStartScanRequest — agent with capabilities.autoscan', () => {
         mode: 'auto_scan',
         workspace: gitWorkspace,
         autoScan,
-        autoScanChat: { kind: 'available', resume: true, live: true },
+        autoScanChat: { kind: 'available', resume: true, live: true, codeMode: chatCodeMode },
       });
     const agents = POPULATED.autoScanAgents;
+    const claudeOn = { autoScan: { ...POPULATED.autoScan, codeMode: true } };
 
-    const claude = scan('claude', { autoScan: { ...POPULATED.autoScan, codeMode: true } });
-    expect([claude?.claude_options?.code_mode, claude?.ui]).toEqual([false, 'chat']);
+    // An older agent ignores Code Mode in a chat scan.
+    const older = scan('claude', claudeOn);
+    expect([older?.claude_options?.code_mode, older?.ui]).toEqual([false, 'chat']);
+    const claude = scan('claude', claudeOn, true);
+    expect([claude?.claude_options?.code_mode, claude?.ui]).toEqual([true, 'chat']);
+    const off = scan('claude', { autoScan: { ...POPULATED.autoScan, codeMode: false } }, true);
+    expect(off?.claude_options?.code_mode).toBe(false);
     const terminal = buildStartScanRequest({
       state: {
         ...POPULATED,
@@ -587,7 +594,7 @@ describe('buildStartScanRequest — agent with capabilities.autoscan', () => {
       mode: 'auto_scan',
       workspace: gitWorkspace,
       autoScan,
-      autoScanChat: { kind: 'available', resume: true, live: true },
+      autoScanChat: { kind: 'available', resume: true, live: true, codeMode: false },
     });
     expect([terminal?.claude_options?.code_mode, terminal?.ui]).toEqual([true, 'terminal']);
     expect(scan('opencode', {})?.opencode_options?.code_mode).toBe(true);
@@ -648,7 +655,7 @@ describe('focus_mode', () => {
 });
 
 describe('Codex — chat view', () => {
-  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: true };
+  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: true, codeMode: false };
 
   it.each<[string, boolean, ChatSupport | undefined, 'chat' | 'terminal']>([
     ['chat available', false, AVAILABLE, 'chat'],
@@ -670,7 +677,7 @@ describe('Codex — chat view', () => {
 });
 
 describe('Antigravity — chat view', () => {
-  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: false };
+  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: false, codeMode: false };
 
   it.each<[string, boolean, ChatSupport | undefined, 'chat' | 'terminal']>([
     ['chat available', false, AVAILABLE, 'chat'],
@@ -691,7 +698,7 @@ describe('Antigravity — chat view', () => {
 });
 
 describe('OpenCode — chat view', () => {
-  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: false };
+  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: false, codeMode: false };
 
   it.each<[string, boolean, ChatSupport | undefined, 'chat' | 'terminal']>([
     ['chat available', false, AVAILABLE, 'chat'],
@@ -729,7 +736,7 @@ describe('OpenCode — chat view', () => {
 });
 
 describe('Copilot — chat view', () => {
-  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: false };
+  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: false, codeMode: false };
 
   it.each<[string, boolean, ChatSupport | undefined, 'chat' | 'terminal']>([
     ['chat available', false, AVAILABLE, 'chat'],
@@ -760,38 +767,56 @@ describe('Copilot — chat view', () => {
   });
 });
 
-describe('Copilot — sandbox capability', () => {
-  it.each<[string, boolean | undefined, boolean]>([
-    ['the agent advertises it', true, true],
-    ['an agent without the capability', false, false],
-    ['the probe still out', undefined, false],
-  ])('sends sandbox only where %s', (_name, copilotSandbox, sent) => {
-    const request = buildCreateRequest({
-      state: POPULATED,
+describe('Copilot — sandbox and Fusion capabilities', () => {
+  const requests = (
+    supported: Pick<BuildContext, 'copilotSandbox' | 'copilotFusion'>,
+    state: WizardState = POPULATED,
+  ) => {
+    const context: BuildContext = {
+      state,
       mode: 'copilot',
       workspace: gitWorkspace,
-      copilotSandbox,
-    });
-    const resumed = buildResumeRequest(
-      { state: POPULATED, mode: 'copilot', workspace: gitWorkspace, copilotSandbox },
-      'copilot',
-      {
+      ...supported,
+    };
+    return [
+      buildCreateRequest(context),
+      buildResumeRequest(context, 'copilot', {
         session_id: 'external-1',
         cwd: gitWorkspace.path,
         title: 'Sandboxed run',
         updated_at: '2026-11-20T10:00:00Z',
         open_session_id: undefined,
         open_elsewhere: undefined,
-      },
-    );
+      }),
+    ];
+  };
 
-    expect(request?.copilot_options?.sandbox).toBe(sent);
-    expect(resumed.copilot_options?.sandbox).toBe(sent);
+  it.each<[string, boolean | undefined, boolean]>([
+    ['the agent advertises it', true, true],
+    ['an agent without the capability', false, false],
+    ['the probe still out', undefined, false],
+  ])('sends each option only where %s', (_name, supported, sent) => {
+    for (const request of requests({ copilotSandbox: supported })) {
+      expect(request?.copilot_options?.sandbox).toBe(sent);
+      expect(request?.copilot_options?.fusion_tier).toBeUndefined();
+    }
+    for (const request of requests({ copilotFusion: supported })) {
+      expect(request?.copilot_options?.sandbox).toBe(false);
+      expect(request?.copilot_options?.fusion_tier).toBe(sent ? 'high' : undefined);
+    }
+  });
+
+  it('leaves the tier out of the body when Copilot Fusion is Off', () => {
+    const off = { ...POPULATED, copilot: { ...POPULATED.copilot, fusionTier: null } };
+
+    for (const request of requests({ copilotFusion: true }, off)) {
+      expect(JSON.stringify(createSessionRequestSchema.parse(request))).not.toContain('fusion');
+    }
   });
 });
 
 describe('Cursor — chat view', () => {
-  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: false };
+  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: false, codeMode: false };
 
   it.each<[string, boolean, ChatSupport | undefined, 'chat' | 'terminal']>([
     ['chat available', false, AVAILABLE, 'chat'],
@@ -823,7 +848,7 @@ describe('Cursor — chat view', () => {
     const request = build('cursor', {
       ...POPULATED,
       cursor: { force: false, terminalUi: false },
-      copilot: { allowAll: true, sandbox: true, terminalUi: true },
+      copilot: { allowAll: true, sandbox: true, fusionTier: 'max', terminalUi: true },
     });
 
     expect(request.cursor_options?.force).toBe(false);
@@ -832,7 +857,7 @@ describe('Cursor — chat view', () => {
 });
 
 describe('Junie — chat view', () => {
-  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: false };
+  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: false, codeMode: false };
 
   it.each<[string, boolean, ChatSupport | undefined, 'chat' | 'terminal']>([
     ['chat available', false, AVAILABLE, 'chat'],
@@ -874,7 +899,7 @@ describe('Junie — chat view', () => {
 });
 
 describe('Pi — chat view', () => {
-  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: false };
+  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: false, codeMode: false };
 
   it.each<[string, boolean, ChatSupport | undefined, 'chat' | 'terminal']>([
     ['chat available', false, AVAILABLE, 'chat'],
@@ -1132,7 +1157,7 @@ describe('buildConnectRequest', () => {
       mode: 'opencode',
       workspace: gitWorkspace,
       worktreeBase: 'origin/dev',
-      chat: { kind: 'available', resume: true, live: false },
+      chat: { kind: 'available', resume: true, live: false, codeMode: false },
     });
 
     expect(request).toEqual({
@@ -1238,7 +1263,7 @@ describe('base_branch', () => {
 });
 
 describe('Code Mode', () => {
-  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: true };
+  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: true, codeMode: false };
   const FRESH: WizardState = {
     ...INITIAL_WIZARD_STATE,
     selection: { kind: 'stored', name: gitWorkspace.name },
@@ -1256,12 +1281,19 @@ describe('Code Mode', () => {
     open_elsewhere: undefined,
   };
 
-  it('sends Claude Code Mode only with the terminal; the chat view ignores it', () => {
-    const chat = buildCreateRequest({
+  it('sends Claude Code Mode with the terminal, and with a chat only where the chat honours it', () => {
+    // An older agent answers 422 to Code Mode in a chat.
+    const olderChat = buildCreateRequest({
       state: CLAUDE_CODE_MODE,
       mode: 'claude',
       workspace: gitWorkspace,
       chat: AVAILABLE,
+    });
+    const chat = buildCreateRequest({
+      state: CLAUDE_CODE_MODE,
+      mode: 'claude',
+      workspace: gitWorkspace,
+      chat: { kind: 'available', resume: true, live: true, codeMode: true },
     });
     const terminal = buildCreateRequest({
       state: { ...CLAUDE_CODE_MODE, claude: { ...CLAUDE_CODE_MODE.claude, terminalUi: true } },
@@ -1270,7 +1302,8 @@ describe('Code Mode', () => {
       chat: AVAILABLE,
     });
 
-    expect([chat?.ui, chat?.claude_options?.code_mode]).toEqual(['chat', false]);
+    expect([olderChat?.ui, olderChat?.claude_options?.code_mode]).toEqual(['chat', false]);
+    expect([chat?.ui, chat?.claude_options?.code_mode]).toEqual(['chat', true]);
     expect([terminal?.ui, terminal?.claude_options?.code_mode]).toEqual(['terminal', true]);
   });
 
@@ -1286,15 +1319,30 @@ describe('Code Mode', () => {
     expect(request?.claude_options?.code_mode).toBe(false);
   });
 
-  it('never sends Claude Code Mode with a Continue, which is always a chat', () => {
+  it.each<[string, WizardState, ChatSupport | undefined, boolean]>([
+    [
+      'the toggle on a chat that honours it',
+      CLAUDE_CODE_MODE,
+      { kind: 'available', resume: true, live: true, codeMode: true },
+      true,
+    ],
+    ['the toggle on an older agent’s chat', CLAUDE_CODE_MODE, AVAILABLE, false],
+    ['the toggle before the probe answers', CLAUDE_CODE_MODE, undefined, false],
+    [
+      'the toggle off',
+      FRESH,
+      { kind: 'available', resume: true, live: true, codeMode: true },
+      false,
+    ],
+  ])('sends Claude Code Mode with a Continue from %s', (_name, state, chat, sent) => {
     const request = buildResumeRequest(
-      { state: CLAUDE_CODE_MODE, mode: 'claude', workspace: gitWorkspace },
+      { state, mode: 'claude', workspace: gitWorkspace, chat },
       'claude',
       stored,
     );
 
     expect(request.ui).toBe('chat');
-    expect(request.claude_options?.code_mode).toBe(false);
+    expect(request.claude_options?.code_mode).toBe(sent);
   });
 
   it('never sends Code Mode with an older agent’s Auto Scan, whatever the buckets hold', () => {
@@ -1439,7 +1487,7 @@ describe('Codex — Auto review', () => {
 });
 
 describe('Rich answers', () => {
-  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: true };
+  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: true, codeMode: false };
   const FRESH: WizardState = {
     ...INITIAL_WIZARD_STATE,
     selection: { kind: 'stored', name: gitWorkspace.name },

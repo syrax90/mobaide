@@ -2,7 +2,7 @@
   "components": {
     "schemas": {
       "AgentSettingsResponse": {
-        "description": "``GET /api/agent/settings``, every settings write, and the\n``agent_settings.changed`` event payload. ``antigravity`` is null on\nan agent without the key store.",
+        "description": "``GET /api/agent/settings``, every settings write, and the\n``agent_settings.changed`` event payload. ``antigravity`` is null on\nan agent without the key store, ``previews`` on an agent without\ndev-server previews, ``continue_interrupted_chats`` on an agent that does\nnot reopen chats (``RESTORE_CHAT_SESSIONS=false``).",
         "properties": {
           "antigravity": {
             "anyOf": [
@@ -14,8 +14,28 @@
               }
             ]
           },
+          "continue_interrupted_chats": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContinueInterruptedChatsStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "keep_awake": {
             "$ref": "#/components/schemas/KeepAwakeStatus"
+          },
+          "previews": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewsSettingsStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -55,6 +75,16 @@
               }
             ]
           },
+          "continue_interrupted_chats": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContinueInterruptedChatsStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "keep_awake": {
             "$ref": "#/components/schemas/KeepAwakeStatus"
           },
@@ -68,6 +98,16 @@
               }
             ],
             "title": "Note"
+          },
+          "previews": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewsSettingsStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1234,7 +1274,7 @@
         "type": "object"
       },
       "ClaudeScanOptionsModel": {
-        "description": "The Claude options an Auto Scan keeps (saved per workspace and in\ntemplates): every launch option but the per-launch prompt, worktree and\nnaming fields. ``code_mode`` works only in the terminal UI: a chat\nsession ignores it.\n\n``effort`` is ``Literal``-typed so an invalid level is rejected with a 422 at\nthe wire boundary; ``model`` stays free-form (the client curates the alias\nlist). ``protected_namespaces=()`` silences pydantic's ``model_*`` guard for\nthe legitimately-named ``model`` field.",
+        "description": "The Claude options an Auto Scan keeps (saved per workspace and in\ntemplates): every launch option but the per-launch prompt, worktree and\nnaming fields.\n\n``effort`` is ``Literal``-typed so an invalid level is rejected with a 422 at\nthe wire boundary; ``model`` stays free-form (the client curates the alias\nlist). ``protected_namespaces=()`` silences pydantic's ``model_*`` guard for\nthe legitimately-named ``model`` field.",
         "properties": {
           "append_system_prompt": {
             "anyOf": [
@@ -1512,6 +1552,34 @@
         "title": "CodexScanOptionsModel",
         "type": "object"
       },
+      "ContinueInterruptedChatsRequest": {
+        "description": "``PUT /api/agent/settings/continue_interrupted_chats``: after a short\nrestart of the agent, a chat whose turn was cut sends one message to\ncontinue it, or waits for the user.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "ContinueInterruptedChatsRequest",
+        "type": "object"
+      },
+      "ContinueInterruptedChatsStatus": {
+        "description": "The \"Continue interrupted chats after a restart\" switch. Off by default:\na continue uses tokens, and a command that was cut can run again.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "ContinueInterruptedChatsStatus",
+        "type": "object"
+      },
       "CopilotOptionsModel": {
         "description": "Wire DTO for GitHub Copilot CLI launch options (see :class:`CopilotOptions`).",
         "properties": {
@@ -1541,6 +1609,22 @@
               }
             ],
             "title": "Branch Name"
+          },
+          "fusion_tier": {
+            "anyOf": [
+              {
+                "enum": [
+                  "standard",
+                  "high",
+                  "max"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fusion Tier"
           },
           "sandbox": {
             "default": false,
@@ -1588,6 +1672,33 @@
           "command"
         ],
         "title": "CreateCustomAgentTypeRequest",
+        "type": "object"
+      },
+      "CreatePreviewRequest": {
+        "description": "``POST /api/previews``: preview this port. ``session_id`` only labels the\ngrant (the session whose dev server it is).",
+        "properties": {
+          "port": {
+            "title": "Port",
+            "type": "integer"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          }
+        },
+        "required": [
+          "port"
+        ],
+        "title": "CreatePreviewRequest",
         "type": "object"
       },
       "CreateSessionRequest": {
@@ -4180,6 +4291,163 @@
         "title": "PiScanOptionsModel",
         "type": "object"
       },
+      "PreviewCandidate": {
+        "description": "A port that a process of the session listens on: a hint only.",
+        "properties": {
+          "port": {
+            "title": "Port",
+            "type": "integer"
+          },
+          "process_name": {
+            "title": "Process Name",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "port",
+          "process_name",
+          "session_id"
+        ],
+        "title": "PreviewCandidate",
+        "type": "object"
+      },
+      "PreviewGrant": {
+        "description": "The user's permission to preview one loopback port. Times are ISO 8601,\nUTC. ``last_used_at`` is null until the first request. ``expires_at`` is\n2 h after the last request (or the grant's start) and at most 24 h after\nthe start; both move with traffic, which sends no event.",
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "port": {
+            "title": "Port",
+            "type": "integer"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          }
+        },
+        "required": [
+          "id",
+          "port",
+          "session_id",
+          "created_at",
+          "last_used_at",
+          "expires_at"
+        ],
+        "title": "PreviewGrant",
+        "type": "object"
+      },
+      "PreviewsResponse": {
+        "description": "``GET /api/previews``. ``reason`` is null while ``enabled``; ``grants``\nlists every open grant of the agent, ``candidates`` only those of the\nsession that the query names.",
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewCandidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewGrant"
+            },
+            "title": "Grants",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "strict_mode",
+                  "previews_off",
+                  "relay_unsupported"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "enabled",
+          "reason",
+          "grants",
+          "candidates"
+        ],
+        "title": "PreviewsResponse",
+        "type": "object"
+      },
+      "PreviewsSettingsRequest": {
+        "description": "``PUT /api/agent/settings/previews``: allow dev-server previews on this\ncomputer, or turn them off and close every open preview. In strict mode,\n``allowed: true`` needs ``accept_unencrypted: true``: the user accepts that\npreview pages pass the relay without end-to-end encryption.",
+        "properties": {
+          "accept_unencrypted": {
+            "default": false,
+            "title": "Accept Unencrypted",
+            "type": "boolean"
+          },
+          "allowed": {
+            "title": "Allowed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allowed"
+        ],
+        "title": "PreviewsSettingsRequest",
+        "type": "object"
+      },
+      "PreviewsSettingsStatus": {
+        "description": "The \"Allow previews\" switch, with the value of the current mode. In\ncompatible mode it is on by default: each grant still needs an explicit\nuser action for its port. In strict mode it is off until the user accepts\nthat preview pages are not end-to-end encrypted.",
+        "properties": {
+          "allowed": {
+            "title": "Allowed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allowed"
+        ],
+        "title": "PreviewsSettingsStatus",
+        "type": "object"
+      },
       "RefreshRequest": {
         "properties": {
           "refresh_token": {
@@ -5567,7 +5835,7 @@
         "type": "object"
       },
       "WorktreeBasesResponse": {
-        "description": "``GET /worktree-bases``: the base-branch picker of the New Session\nscreen. ``default`` is the repository's default branch (``origin/HEAD``\nfirst) and ``last_used`` the base of the last worktree created in this\nworkspace; both are ``null`` or a ``ref`` present in ``refs``. Clients\npreselect ``last_used``, then ``default``.",
+        "description": "``GET /worktree-bases``: the base-branch picker of the New Session\nscreen. ``default`` is the repository's default branch (``origin/HEAD``\nfirst) and ``last_used`` the base of the last worktree created in this\nworkspace; both are ``null`` or a ``ref`` present in ``refs``. Clients\npreselect ``last_used``, then ``default``. ``fetch_failed`` is true when the\nremotes could not be fetched for this reply, so the remote branches are\nthe ones of the last successful fetch.",
         "properties": {
           "default": {
             "anyOf": [
@@ -5579,6 +5847,11 @@
               }
             ],
             "title": "Default"
+          },
+          "fetch_failed": {
+            "default": false,
+            "title": "Fetch Failed",
+            "type": "boolean"
           },
           "last_used": {
             "anyOf": [
@@ -5737,6 +6010,47 @@
         ]
       }
     },
+    "/api/agent/settings/continue_interrupted_chats": {
+      "put": {
+        "operationId": "put_continue_interrupted_chats_api_agent_settings_continue_interrupted_chats_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContinueInterruptedChatsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSettingsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Continue Interrupted Chats",
+        "tags": [
+          "agent-settings"
+        ]
+      }
+    },
     "/api/agent/settings/keep_awake": {
       "put": {
         "operationId": "put_keep_awake_api_agent_settings_keep_awake_put",
@@ -5773,6 +6087,47 @@
           }
         },
         "summary": "Put Keep Awake",
+        "tags": [
+          "agent-settings"
+        ]
+      }
+    },
+    "/api/agent/settings/previews": {
+      "put": {
+        "operationId": "put_previews_api_agent_settings_previews_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewsSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSettingsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Previews",
         "tags": [
           "agent-settings"
         ]
@@ -6728,6 +7083,139 @@
         ]
       }
     },
+    "/api/previews": {
+      "get": {
+        "operationId": "get_previews_api_previews_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Previews",
+        "tags": [
+          "previews"
+        ]
+      },
+      "post": {
+        "operationId": "create_preview_api_previews_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewGrant"
+                }
+              }
+            },
+            "description": "A grant for this port was open already."
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewGrant"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Preview",
+        "tags": [
+          "previews"
+        ]
+      }
+    },
+    "/api/previews/{grant_id}": {
+      "delete": {
+        "operationId": "delete_preview_api_previews__grant_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "title": "Grant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Preview",
+        "tags": [
+          "previews"
+        ]
+      }
+    },
     "/api/projects": {
       "get": {
         "description": "Return all configured workspaces (no secrets).",
@@ -7246,7 +7734,7 @@
     },
     "/api/projects/{name}/git/worktree-bases": {
       "get": {
-        "description": "Return the base branches a new session's worktree can start from.",
+        "description": "Return the base branches a new session's worktree can start from;\n``refresh`` fetches the remotes even when a recent fetch would be reused.",
         "operationId": "list_worktree_bases_endpoint_api_projects__name__git_worktree_bases_get",
         "parameters": [
           {
@@ -7256,6 +7744,16 @@
             "schema": {
               "title": "Name",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Refresh",
+              "type": "boolean"
             }
           }
         ],

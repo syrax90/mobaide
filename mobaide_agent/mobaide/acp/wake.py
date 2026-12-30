@@ -37,6 +37,12 @@ COPILOT_SESSION_IDLE = "session.idle"
 COPILOT_CLIENT_META: Mapping[str, Any] = {
     COPILOT_META: {"events": [COPILOT_TURN_START, COPILOT_FOREGROUND_IDLE, COPILOT_SESSION_IDLE]}
 }
+# Copilot 1.0.127+ asks before each read-only shell command (``ls``, ``git
+# status``) unless the client opts in; its own terminal does not ask. Only for a
+# chat a user started: an Auto Scan runs unattended on untrusted issue text.
+COPILOT_USER_CLIENT_META: Mapping[str, Any] = {
+    COPILOT_META: {**COPILOT_CLIENT_META[COPILOT_META], "approveReadOnlyShellCommands": True}
+}
 
 # Updates that show the agent at work. Metadata (usage, commands, title,
 # mode, config) also comes while the agent is idle, so it never starts a turn.

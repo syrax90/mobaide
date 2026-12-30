@@ -30,8 +30,10 @@ because this is deploy infrastructure -- the same placement as
 from __future__ import annotations
 
 import errno
+import os
 import re
 import ssl
+import subprocess
 import sys
 import types
 import urllib.error
@@ -47,6 +49,7 @@ sys.path.insert(0, str(_REPO_ROOT / "deploy" / "prod"))
 
 import deploy_central  # noqa: E402
 import tls_preflight  # noqa: E402
+from test_install_script_trap import _BASH  # noqa: E402
 
 
 # Verified against the real production artifacts.
@@ -1102,6 +1105,105 @@ class TestDiagnoseControlProbe:
         assert tls_preflight.control_probe().verified_url == second
 
 
+PREVIEW_DOMAIN = "previews.example.dev"
+PREVIEW_WILDCARD = (f"*.{PREVIEW_DOMAIN}", PREVIEW_DOMAIN)
+
+
+class TestPreviewCertWarnings:
+    """The preview certificate is a wildcard of a domain of its own, so a
+    wildcard there is no finding; only a SAN that reaches app.<domain> is."""
+
+    @pytest.mark.parametrize(
+        ("probe", "kinds"),
+        [
+            (tls_preflight.OriginProbe(True, PREVIEW_WILDCARD, "8f4e1c", "8f4e1c", True), []),
+            (
+                tls_preflight.OriginProbe(
+                    True, (*PREVIEW_WILDCARD, "*.mobaide.com"), "8f4e1c", "8f4e1c", True
+                ),
+                ["shadow"],
+            ),
+            (tls_preflight.OriginProbe(True, (PREVIEW_DOMAIN,), "8f4e1c", "8f4e1c", True), ["missing"]),
+            (tls_preflight.OriginProbe(True, PREVIEW_WILDCARD, "8f4e1c", "0b7d22", True), ["pair"]),
+            (tls_preflight.OriginProbe(True, (), "", "", False), ["unchecked", "unchecked"]),
+            (
+                tls_preflight.OriginProbe(
+                    True, PREVIEW_WILDCARD, "8f4e1c", "8f4e1c", True,
+                    datetime(2025, 1, 1, tzinfo=timezone.utc),
+                    datetime(2026, 1, 1, tzinfo=timezone.utc),
+                ),
+                ["expiry"],
+            ),
+            (
+                tls_preflight.OriginProbe(
+                    True, PREVIEW_WILDCARD, "8f4e1c", "8f4e1c", True,
+                    datetime(2026, 7, 1, tzinfo=timezone.utc),
+                    datetime(2027, 7, 1, tzinfo=timezone.utc),
+                ),
+                ["expiry"],
+            ),
+            (tls_preflight.OriginProbe(False, (), "", "", False), []),
+        ],
+        ids=[
+            "wildcard of the preview domain",
+            "a SAN that covers the app host",
+            "apex only",
+            "crossed pair",
+            "unreadable",
+            "expired",
+            "not yet valid",
+            "absent",
+        ],
+    )
+    def test_findings(self, probe: tls_preflight.OriginProbe, kinds: list[str]) -> None:
+        warnings = tls_preflight.preview_cert_warnings(
+            probe, PREVIEW_DOMAIN, "mobaide.com", now=datetime(2026, 6, 1, tzinfo=timezone.utc)
+        )
+        assert [w.kind for w in warnings] == kinds
+
+    @pytest.mark.parametrize(
+        ("not_before", "not_after", "headline"),
+        [
+            (datetime(2026, 7, 1, tzinfo=timezone.utc), datetime(2027, 7, 1, tzinfo=timezone.utc),
+             "Preview cert is not valid until 2026-07-01"),
+            (datetime(2025, 6, 1, tzinfo=timezone.utc), datetime(2026, 6, 11, tzinfo=timezone.utc),
+             "Preview cert expires in 10 day"),
+        ],
+        ids=["not yet valid", "expires soon"],
+    )
+    def test_a_date_finding_names_the_preview_cert(
+        self, not_before: datetime, not_after: datetime, headline: str
+    ) -> None:
+        """The origin cert has the same findings; the operator must see
+        which file to replace."""
+        probe = tls_preflight.OriginProbe(
+            True, PREVIEW_WILDCARD, "8f4e1c", "8f4e1c", True, not_before, not_after
+        )
+        (warning,) = tls_preflight.preview_cert_warnings(
+            probe, PREVIEW_DOMAIN, "mobaide.com", now=datetime(2026, 6, 1, tzinfo=timezone.utc)
+        )
+        assert warning.kind == "expiry"
+        assert warning.headline.startswith(headline)
+
+    def test_preview_facts_are_read_apart_from_the_origin_facts(self) -> None:
+        """Both probes share one preflight stdout; neither may read the other's
+        lines, or a healthy origin cert would vouch for a missing preview cert."""
+        stdout = [
+            "USER=deploy",
+            "ORIGIN_PRESENT=1",
+            f"ORIGIN_SANS={OPENSSL_SAN_OUTPUT}",
+            "ORIGIN_CERT_PUB=8f4e1c",
+            "ORIGIN_KEY_PUB=8f4e1c",
+            f"PREVIEW_DOMAIN={PREVIEW_DOMAIN}",
+            "PREVIEW_CERT_MISSING=1",
+            "OK",
+        ]
+        preview = tls_preflight.parse_origin_probe(stdout, prefix="PREVIEW")
+        origin = tls_preflight.parse_origin_probe(stdout)
+        assert (preview.present, preview.sans, preview.cert_pubkey) == (False, (), "")
+        assert (origin.present, origin.sans) == (True, REISSUED_SANS)
+
+
 class TestDeployCommandInvariants:
     def test_cloudflare_origin_forces_the_caddy_reload(self) -> None:
         """Fault D: certs are referenced by path, so an in-place PEM swap leaves
@@ -1280,3 +1382,84 @@ class TestCaddyfileAcmePrecondition:
     def test_letsencrypt_mode_loads_no_certificate_at_all(self) -> None:
         blocks = _caddyfile("LetsEncrypt")
         assert [h for h, b in blocks.items() if "tls" in _directives(b)] == []
+
+
+_STUB_DOCKER = """#!/bin/sh
+printf '%s\\n' "$*" >> "$DOCKER_LOG"
+if [ "$1" = run ]; then exit "${VALIDATE_EXIT:-0}"; fi
+exit 0
+"""
+
+
+@pytest.mark.skipif(_BASH is None or sys.platform == "win32", reason="POSIX stub docker")
+class TestDeployCommandPreviewSite:
+    """``build_deploy_cmd`` run by a real shell in a stand-in /opt/mobaide,
+    with a stub ``docker`` that logs its arguments. The preview site goes
+    live only after ``caddy validate`` passed with it, and leaves when
+    previews are off."""
+
+    @pytest.fixture
+    def remote(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        base = tmp_path / "opt-mobaide"
+        (base / "tls").mkdir(parents=True)
+        (base / "preview.d").mkdir()
+        (base / "Caddyfile.LetsEncrypt").write_text("main\n", encoding="utf-8")
+        (base / "Caddyfile.preview").write_text("preview v2\n", encoding="utf-8")
+        (base / "preview.d" / "preview.caddy").write_text("preview v1\n", encoding="utf-8")
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        docker = bin_dir / "docker"
+        docker.write_text(_STUB_DOCKER, encoding="utf-8")
+        docker.chmod(0o755)
+        monkeypatch.setattr(deploy_central, "REMOTE_BASE", str(base))
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.setenv("DOCKER_LOG", str(tmp_path / "docker.log"))
+        return base
+
+    @staticmethod
+    def _run(command: str) -> tuple[int, list[str]]:
+        assert _BASH is not None
+        proc = subprocess.run([_BASH, "-c", command], capture_output=True, text=True)
+        log = Path(os.environ["DOCKER_LOG"])
+        calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        return proc.returncode, calls
+
+    def test_the_preview_site_goes_live_after_it_validated(self, remote: Path) -> None:
+        code, calls = self._run(
+            deploy_central.build_deploy_cmd("LetsEncrypt", False, PREVIEW_DOMAIN)
+        )
+
+        assert code == 0
+        assert (remote / "preview.d" / "preview.caddy").read_text(encoding="utf-8") == "preview v2\n"
+        assert (remote / "Caddyfile").read_text(encoding="utf-8") == "main\n"
+        assert not (remote / "preview.next").exists()
+        validate = calls[0]
+        assert validate.startswith("run ")
+        assert f"-v {remote}/preview.next:/etc/caddy/preview.d:ro" in validate
+        assert f"-e PREVIEW_DOMAIN={PREVIEW_DOMAIN}" in validate
+        # The preview site loads its certificate by path, so a plain reload
+        # would keep an old one.
+        assert any("caddy reload --force" in call for call in calls)
+
+    def test_a_preview_site_that_fails_validation_changes_nothing(
+        self, remote: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("VALIDATE_EXIT", "1")
+        code, calls = self._run(
+            deploy_central.build_deploy_cmd("LetsEncrypt", False, PREVIEW_DOMAIN)
+        )
+
+        assert code != 0
+        assert (remote / "preview.d" / "preview.caddy").read_text(encoding="utf-8") == "preview v1\n"
+        assert not (remote / "Caddyfile").exists()
+        assert [call for call in calls if call.startswith("compose")] == []
+
+    def test_without_previews_the_site_is_removed(self, remote: Path) -> None:
+        code, calls = self._run(deploy_central.build_deploy_cmd("LetsEncrypt", False, None))
+
+        assert code == 0
+        assert (remote / "preview.d").is_dir()
+        assert list((remote / "preview.d").iterdir()) == []
+        assert "/etc/caddy/preview.d" not in calls[0]
+        assert "PREVIEW_DOMAIN" not in calls[0]
+        assert not any("--force" in call for call in calls)

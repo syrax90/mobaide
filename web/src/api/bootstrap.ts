@@ -25,8 +25,8 @@ const versionSchema = z.object({
   min_client_version: z.number().default(0),
   google_client_id: z.string().nullish(),
   apple_web_client_id: z.string().nullish(),
-  // A shape this client cannot read must not fail the probe: it gates sign-in.
-  capabilities: z.looseObject({ rich_answers: z.unknown() }).nullish().catch(null),
+  // Walked loosely: a shape this client does not know reads as "no capability".
+  capabilities: z.record(z.string(), z.unknown()).nullish().catch(undefined),
 });
 
 export interface ServerInfo {
@@ -45,6 +45,11 @@ export interface ServerInfo {
    * answers. Only an explicit `true` lets the create wizard offer them.
    */
   richAnswers: boolean;
+  /**
+   * `capabilities.preview`: the relay offers dev-server previews (the launch
+   * route and the preview hosts). Without it the session menus hide Preview.
+   */
+  preview: boolean;
 }
 
 export async function fetchServerInfo(): Promise<ServerInfo> {
@@ -62,6 +67,7 @@ export async function fetchServerInfo(): Promise<ServerInfo> {
     googleClientId: parsed.google_client_id ?? null,
     appleWebClientId: parsed.apple_web_client_id ?? null,
     richAnswers: parsed.capabilities?.rich_answers === true,
+    preview: parsed.capabilities?.preview === true,
   };
 }
 

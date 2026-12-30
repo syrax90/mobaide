@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { Link, useNavigate } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 import { forgotPassword } from '../../api/authRepository';
 import { isApiError } from '../../api/errors';
 import { TextField } from '../../components/form/TextField';
@@ -14,6 +14,7 @@ interface ForgotPasswordForm {
 
 export function ForgotPassword() {
   const navigate = useNavigate();
+  const { search } = useLocation();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [cooldown, startCooldown] = useCooldown();
@@ -38,7 +39,7 @@ export function ForgotPassword() {
       useToastStore
         .getState()
         .show('If an account exists for that email, we sent a code.', 'info');
-      void navigate('/reset-password', { state: { email } });
+      void navigate({ pathname: '/reset-password', search }, { state: { email } });
     } catch (cause) {
       if (isApiError(cause) && cause.status === 429) {
         const seconds = cause.retryAfterSeconds ?? 60;
@@ -88,7 +89,7 @@ export function ForgotPassword() {
       </form>
 
       <p className="auth-footer">
-        <Link to="/login">Back to sign in</Link>
+        <Link to={{ pathname: '/login', search }}>Back to sign in</Link>
       </p>
     </div>
   );

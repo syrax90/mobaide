@@ -38,14 +38,24 @@ data class AntigravityKeySettings(
     }
 }
 
+/** The "Continue interrupted chats after a restart" switch. */
+@Serializable
+data class ContinueInterruptedChatsStatus(
+    val enabled: Boolean,
+)
+
 /**
  * `GET /api/agent/settings`, every settings write, and the `agent_settings.changed` payload.
- * [antigravity] is null on an agent without the key store, or one that predates it.
+ * [antigravity] is null on an agent without the key store, or one that predates it; [previews]
+ * on an agent without dev-server previews; [continue_interrupted_chats] on one that does not
+ * reopen chats.
  */
 @Serializable
 data class AgentSettingsResponse(
     val keep_awake: KeepAwakeStatus,
     val antigravity: AntigravityKeySettings? = null,
+    val previews: PreviewsSettings? = null,
+    val continue_interrupted_chats: ContinueInterruptedChatsStatus? = null,
 )
 
 /** `PUT /api/agent/settings/antigravity_key`: the settings, plus a [note] when the key was saved unchecked. */
@@ -53,9 +63,16 @@ data class AgentSettingsResponse(
 data class AntigravityKeySaveResponse(
     val keep_awake: KeepAwakeStatus,
     val antigravity: AntigravityKeySettings? = null,
+    val previews: PreviewsSettings? = null,
+    val continue_interrupted_chats: ContinueInterruptedChatsStatus? = null,
     val note: String? = null,
 ) {
-    fun settings() = AgentSettingsResponse(keep_awake = keep_awake, antigravity = antigravity)
+    fun settings() = AgentSettingsResponse(
+        keep_awake = keep_awake,
+        antigravity = antigravity,
+        previews = previews,
+        continue_interrupted_chats = continue_interrupted_chats,
+    )
 }
 
 /** The `PUT /api/agent/settings/antigravity_key` body. Not a data class: its `toString` must not print the key. */
@@ -75,5 +92,11 @@ data class AntigravityUseForRequest(
 /** `PUT /api/agent/settings/keep_awake`; answers the full [AgentSettingsResponse]. */
 @Serializable
 data class KeepAwakeSettingsRequest(
+    val enabled: Boolean,
+)
+
+/** `PUT /api/agent/settings/continue_interrupted_chats`; answers the full [AgentSettingsResponse]. */
+@Serializable
+data class ContinueInterruptedChatsRequest(
     val enabled: Boolean,
 )

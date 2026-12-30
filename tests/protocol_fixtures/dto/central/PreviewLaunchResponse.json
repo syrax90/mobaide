@@ -1,0 +1,12 @@
+{
+  "type": "PreviewLaunchResponse",
+  "cases": [
+    {
+      "name": "launch_link",
+      "wire": {
+        "url": "https://k5xq3vbn2c7dfm4h6jprstuwyz.preview.mobaide.com/__mobaide/launch?code=N2Q4ZjYxYzBhZTM5NGI1ZGE3YzFlOGYwYjI2ZDRhOT",
+        "expires_in": 60
+      }
+    }
+  ]
+}

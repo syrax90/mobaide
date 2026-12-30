@@ -17,6 +17,8 @@ const api = vi.hoisted(() => ({
   creates: [] as { name: string; path: string }[],
   /** When set, the POST fails with it instead of answering. */
   createError: null as Error | null,
+  /** When set, the PUT fails with it instead of answering. */
+  updateError: null as Error | null,
 }));
 
 vi.mock('../../api/workspaceRepository', async (importOriginal) => {
@@ -25,6 +27,7 @@ vi.mock('../../api/workspaceRepository', async (importOriginal) => {
     ...actual,
     updateWorkspace: (_agentId: string, currentName: string, body: Record<string, unknown>) => {
       api.updates.push({ currentName, body });
+      if (api.updateError !== null) return Promise.reject(api.updateError);
       return Promise.resolve(workspace({ name: currentName }));
     },
     // Answers with fields the form never sent, so a caller handed the draft
@@ -46,6 +49,8 @@ let closed: number;
 /** `onCreated` and `onClose` in the order the dialog called them. */
 const calls: string[] = [];
 const received: WorkspaceInfo[] = [];
+/** Every `onRenaming` argument, in order. */
+const renamings: (string | undefined)[] = [];
 
 const tree = (editing: WorkspaceInfo | null) => (
   <QueryClientProvider client={client}>
@@ -55,6 +60,9 @@ const tree = (editing: WorkspaceInfo | null) => (
       onCreated={(created) => {
         calls.push('created');
         received.push(created);
+      }}
+      onRenaming={(renamingTo) => {
+        renamings.push(renamingTo);
       }}
       onClose={() => {
         calls.push('closed');
@@ -78,6 +86,8 @@ beforeEach(() => {
   api.updates.length = 0;
   api.creates.length = 0;
   api.createError = null;
+  api.updateError = null;
+  renamings.length = 0;
   closed = 0;
   calls.length = 0;
   received.length = 0;
@@ -187,5 +197,57 @@ describe('WorkspaceFormDialog flags touch gate', () => {
       expect(api.updates).toHaveLength(1);
     });
     expect(sentBody()).toEqual({ default_flags: { model: 'haiku' } });
+  });
+});
+
+describe('WorkspaceFormDialog onRenaming', () => {
+  it('reports the trimmed new name before a renaming Save is sent', async () => {
+    render(tree(workspace()));
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: '  renamed  ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(renamings).toEqual(['renamed']);
+    await waitFor(() => {
+      expect(closed).toBe(1);
+    });
+    expect(sentBody()).toEqual({ name: 'renamed' });
+    expect(renamings).toEqual(['renamed']);
+  });
+
+  it('stays silent for a Save that keeps the name', async () => {
+    render(tree(workspace()));
+
+    // Padding alone is not a rename: the patch trims it away too.
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: ' proj ' } });
+    fireEvent.change(screen.getByLabelText('Path'), { target: { value: '/srv/moved' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(closed).toBe(1);
+    });
+    expect(sentBody()).toEqual({ path: '/srv/moved' });
+    expect(renamings).toEqual([]);
+  });
+
+  it('withdraws the new name when the renaming Save fails', async () => {
+    const message = "Workspace 'taken' already exists";
+    api.updateError = new ApiError({
+      status: 409,
+      message,
+      code: null,
+      retryAfterSeconds: null,
+      detail: message,
+    });
+    render(tree(workspace()));
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'taken' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Name')).toHaveAccessibleDescription(message);
+    });
+    expect(renamings).toEqual(['taken', undefined]);
+    expect(closed).toBe(0);
   });
 });

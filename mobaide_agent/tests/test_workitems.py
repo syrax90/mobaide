@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -56,6 +56,34 @@ class TestStoreReadWrite:
         store = ActiveWorkItemsStore(path)
         await store.write([_item()])
         assert path.exists()
+
+    @pytest.mark.asyncio
+    async def test_interrupted_write_keeps_the_previous_list(self, tmp_path, monkeypatch):
+        path = tmp_path / "items.json"
+        store = ActiveWorkItemsStore(path)
+        await store.write([_item("CLA-1", "u1"), _item("CLA-2", "u2")])
+
+        real_write_text = Path.write_text
+
+        def write_half_then_fail(self, data, *args, **kwargs):
+            real_write_text(self, data[: len(data) // 2], *args, **kwargs)
+            raise OSError("disk full")
+
+        monkeypatch.setattr(Path, "write_text", write_half_then_fail)
+        with pytest.raises(OSError):
+            await store.write([_item("CLA-3", "u3")])
+        monkeypatch.undo()
+
+        assert [i.id for i in await store.read()] == ["CLA-1", "CLA-2"]
+
+    @pytest.mark.asyncio
+    async def test_write_leaves_no_temporary_file(self, tmp_path):
+        path = tmp_path / "items.json"
+        store = ActiveWorkItemsStore(path)
+        await store.write([_item()])
+        await store.write([_item("CLA-2", "u2")])
+        assert [i.id for i in await store.read()] == ["CLA-2"]
+        assert not (tmp_path / "items.json.tmp").exists()
 
     @pytest.mark.asyncio
     async def test_corrupt_json_returns_empty_with_warning(self, tmp_path):

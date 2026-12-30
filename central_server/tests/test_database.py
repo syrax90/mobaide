@@ -1016,6 +1016,33 @@ class TestPushColumnsMigration:
         await db.close()
 
 
+class TestPreviewBlockMigration:
+    async def test_v32_adds_the_block_to_an_existing_db(self, tmp_path):
+        db_path = str(tmp_path / "pre_v32.db")
+        db = Database(db_path)
+        await db.connect()
+        owner = await _create_test_user(db)
+        # Simulate a pre-v32 on-disk schema: drop the column and roll
+        # user_version back so reopening replays the v32 block.
+        await db.conn.execute("ALTER TABLE users DROP COLUMN preview_blocked_at")
+        await db.conn.execute("PRAGMA user_version = 31")
+        await db.conn.commit()
+        await db.close()
+
+        db = Database(db_path)
+        await db.connect()
+        cursor = await db.conn.execute("PRAGMA user_version")
+        assert (await cursor.fetchone())[0] == await _schema_head(tmp_path)
+        assert (await db.get_user_by_id(owner))["preview_blocked_at"] is None
+        await db.set_preview_blocked(owner, True)
+        [listed] = await db.list_users_with_agents()
+        assert listed["preview_blocked_at"] is not None
+
+        await db.delete_user(owner)
+        assert await db.get_user_by_id(owner) is None
+        await db.close()
+
+
 class TestUserCRUD:
     async def test_duplicate_email_raises(self, db: Database):
         await db.create_user(email="dup@example.com")
@@ -1323,6 +1350,33 @@ class TestRefreshTokens:
         await db.revoke_mobile_tokens("device-1", agent_id)
         assert await db.validate_and_consume_refresh("r1") is None
         assert await db.validate_and_consume_refresh("r2") is None
+
+    async def test_concurrent_mobile_refreshes_with_one_token_consume_it_once(
+        self, db: Database
+    ):
+        owner = await _create_test_user(db)
+        agent_id, _ = await db.register_agent("test", owner)
+        await db.store_refresh_token("shared", "device-1", agent_id, 60)
+
+        results = await asyncio.gather(
+            db.validate_and_consume_refresh("shared"),
+            db.validate_and_consume_refresh("shared"),
+        )
+
+        assert sorted(r is not None for r in results) == [False, True]
+
+    async def test_concurrent_user_refreshes_with_one_token_consume_it_once(
+        self, db: Database
+    ):
+        owner = await _create_test_user(db)
+        await db.store_user_refresh_token("shared", owner, 60, device_id="dev-1")
+
+        results = await asyncio.gather(
+            db.validate_and_consume_user_refresh("shared"),
+            db.validate_and_consume_user_refresh("shared"),
+        )
+
+        assert sorted(r is not None for r in results) == [False, True]
 
 
 class TestRefreshTokenNeverExpires:
@@ -2284,6 +2338,30 @@ class TestAgentStrictModeMigration:
         await db.close()
 
 
+class TestPreviewUsageMigration:
+    async def test_v31_adds_the_table_and_keeps_existing_rows(self, tmp_path):
+        db_path = str(tmp_path / "pre_v31.db")
+        db = Database(db_path)
+        await db.connect()
+        owner = await _create_test_user(db)
+        await db.add_cloud_voice_usage(owner, "2026-12-14", 30)
+        # Simulate a v30 on-disk schema: drop the new table and roll
+        # user_version back so reopening replays the v31 block.
+        await db.conn.execute("DROP TABLE preview_usage")
+        await db.conn.execute("PRAGMA user_version = 30")
+        await db.conn.commit()
+        await db.close()
+
+        db = Database(db_path)
+        await db.connect()
+        cursor = await db.conn.execute("PRAGMA user_version")
+        assert (await cursor.fetchone())[0] == await _schema_head(tmp_path)
+        await db.add_preview_usage([(owner, "2026-12-14", 5), (owner, "2026-12-14", 7)])
+        assert await db.get_preview_bytes(owner, "2026-12-14") == 12
+        assert await db.get_cloud_voice_seconds(owner, "2026-12-14") == 30
+        await db.close()
+
+
 class TestDeviceTokenRevocationMigration:
     async def test_v22_creates_and_backfills_the_revocation_table(self, tmp_path):
         db_path = str(tmp_path / "pre_v22.db")
@@ -2294,12 +2372,17 @@ class TestDeviceTokenRevocationMigration:
         await db.upsert_mobile_device(device_id="dev-live", user_id=owner, name="B")
         await db.revoke_mobile_device("dev-gone", owner)
         await db.store_user_refresh_token("r-legacy", owner, 60)
-        cursor = await db.conn.execute(
-            "SELECT revoked_at FROM mobile_devices WHERE device_id = 'dev-gone'"
+        # Fixed times far from a second boundary: some SQLite builds round
+        # ``strftime('%s')`` of x.9995 s up, where ``int()`` truncates.
+        revoked_at = "2026-12-16T20:39:36.250000+00:00"
+        legacy_created_at = "2026-12-16T20:40:01.500000+00:00"
+        await db.conn.execute(
+            "UPDATE mobile_devices SET revoked_at = ? WHERE device_id = 'dev-gone'",
+            (revoked_at,),
         )
-        revoked_at = (await cursor.fetchone())[0]
-        cursor = await db.conn.execute("SELECT created_at FROM user_refresh_tokens")
-        legacy_created_at = (await cursor.fetchone())[0]
+        await db.conn.execute(
+            "UPDATE user_refresh_tokens SET created_at = ?", (legacy_created_at,)
+        )
         # Simulate a v21 on-disk schema: drop the new table and columns and
         # roll user_version back so reopening replays the v22 block. The
         # device row keeps its ``revoked_at``.

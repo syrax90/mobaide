@@ -79,6 +79,18 @@ def _no_node_version_manager_env(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_login_shell(monkeypatch):
+    """No test runs the developer's shell profile or gets its PATH.
+    ``test_host_path.py`` puts the real reader back."""
+    from mobaide.core import host_path
+
+    monkeypatch.setattr(host_path, "_login_path", [])
+    monkeypatch.setattr(host_path, "_login_path_due", 0.0)
+    monkeypatch.setattr(host_path, "_login_read", None)
+    monkeypatch.setattr(host_path, "_read_login_shell_path", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _pin_claude_binary(monkeypatch):
     """Pin the resolver to the literal string ``"claude"`` for every test.
 
@@ -293,6 +305,23 @@ def _pin_secure_channel_state(monkeypatch, tmp_path_factory):
         lambda *_a, **_kw: load_secure_channel_state(
             tmp_path_factory.mktemp("secure-state")
         ),
+    )
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _no_real_chat_records(monkeypatch):
+    """No test reopens the developer's own chats, or takes their file.
+
+    A lifespan with a production config would otherwise lock and read
+    ``<real state prefix>/chat_sessions``. A test that wants the records sets
+    ``MOBAIDE_AGENT_PREFIX`` to its own folder.
+    """
+    from mobaide.agent import app as agent_app
+
+    monkeypatch.setattr(
+        agent_app, "state_outlives_process",
+        lambda *_a, **_kw: bool(os.environ.get("MOBAIDE_AGENT_PREFIX")),
     )
     yield
 

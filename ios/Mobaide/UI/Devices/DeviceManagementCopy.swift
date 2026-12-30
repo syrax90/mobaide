@@ -184,6 +184,9 @@ enum SecureDevicesCopy {
 
     static let strictMode = "Encrypted devices only"
     static let strictModeHint = "This computer refuses every connection that is not encrypted end to end."
+    static let strictModeHintWithPreviews =
+        "This computer refuses every connection that is not encrypted end to end, "
+        + "except the previews that you allowed."
     static let strictOnTitle = "Turn on encrypted devices only?"
     /// The name of an account device without one, as on the Devices screen.
     static let unnamedDevice = "Unnamed device"

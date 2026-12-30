@@ -26,7 +26,7 @@ What it does:
      wheel for every supported platform and a trial install proves that pip
      accepts the lock; SHA-256 of all three. A release never picks new
      dependency versions: --update-lock does, for a pull request. The
-     managed Python pin of deploy/install.sh must fit the lock
+     managed Python pin of the install scripts must fit the lock
   3) Sign the manifest with the local Ed25519 key. The signed body names
      the lock by SHA-256, lists the keys agents may trust and carries the
      managed Python pin
@@ -143,10 +143,10 @@ VERIFIER_PIN_BLOCKS = {
     "deploy/install.sh": ("    cat > \"$1\" <<'VERIFIER_REQUIREMENTS'", "VERIFIER_REQUIREMENTS"),
     "deploy/install.ps1": ("$Script:VerifierRequirements = @'", "'@"),
 }
-# The CPython build deploy/install.sh downloads when a computer has no
-# suitable python3. The script is the one source: the release copies its pin
-# into the signed manifest, and agents on that Python move to the build the
-# manifest names.
+# The CPython build the install scripts download when a computer has no
+# suitable Python: install.sh (macOS, Linux) and install.ps1 (Windows) pin the
+# same version and build, each with its own platforms' hashes. The release
+# copies the pin into the signed manifest.
 MANAGED_PYTHON_SCRIPT = "deploy/install.sh"
 MANAGED_PYTHON_VERSION_RE = re.compile(r'^MANAGED_PYTHON_VERSION="([^"]*)"$', re.MULTILINE)
 MANAGED_PYTHON_BUILD_RE = re.compile(r'^MANAGED_PYTHON_BUILD="([^"]*)"$', re.MULTILINE)
@@ -158,6 +158,18 @@ MANAGED_PYTHON_LEGACY_MIRROR_RE = re.compile(
 MANAGED_PYTHON_HASHES_RE = re.compile(r"^managed_python_sha256\(\) \{\n(.*?)^\}", re.MULTILINE | re.DOTALL)
 MANAGED_PYTHON_CASE_RE = re.compile(r"^\s+([^\s)]+)\)", re.MULTILINE)
 MANAGED_PYTHON_HASH_RE = re.compile(r"^\s+([a-z0-9_]+(?:-[a-z0-9_]+)+)\)\s+echo ([0-9a-f]{64}) ;;$", re.MULTILINE)
+MANAGED_PYTHON_PS1_SCRIPT = "deploy/install.ps1"
+MANAGED_PYTHON_PS1_VERSION_RE = re.compile(r'^\$Script:ManagedPythonVersion = "([^"]*)"$', re.MULTILINE)
+MANAGED_PYTHON_PS1_BUILD_RE = re.compile(r'^\$Script:ManagedPythonBuild = "([^"]*)"$', re.MULTILINE)
+MANAGED_PYTHON_PS1_MIRROR_RE = re.compile(
+    r'^\$Script:ManagedPythonDefaultMirror = "([^"]+)"$', re.MULTILINE
+)
+MANAGED_PYTHON_PS1_HASHES_RE = re.compile(
+    r"^\$Script:ManagedPythonSha256 = @\{\n(.*?)^\}", re.MULTILINE | re.DOTALL
+)
+MANAGED_PYTHON_PS1_HASH_RE = re.compile(
+    r"^\s+'([a-z0-9_]+(?:-[a-z0-9_]+)+)'\s+=\s+'([0-9a-f]{64})'$", re.MULTILINE
+)
 
 
 # ------------------------------------------------------------ signing key
@@ -345,10 +357,9 @@ def read_minimum_version(root: Path) -> str | None:
     return next(iter(found.values()))
 
 
-def read_managed_python(root: Path) -> tuple[dict, str] | None:
-    """The managed Python pin of deploy/install.sh, in the shape the signed
-    manifest carries it, and the URL the script downloads it from. None for
-    a script from before the managed Python."""
+def _read_install_sh_pin(root: Path) -> tuple[str, str, dict[str, str], str] | None:
+    """Version, build, SHA-256 per triple and default mirror of the managed
+    Python of deploy/install.sh. None for a script from before it."""
     text = (root / MANAGED_PYTHON_SCRIPT).read_text(encoding="utf-8")
     version = MANAGED_PYTHON_VERSION_RE.search(text)
     build = MANAGED_PYTHON_BUILD_RE.search(text)
@@ -362,18 +373,6 @@ def read_managed_python(root: Path) -> tuple[dict, str] | None:
             "MANAGED_PYTHON_VERSION, MANAGED_PYTHON_BUILD, managed_python_sha256 "
             "and MANAGED_PYTHON_DEFAULT_MIRROR"
         )
-    v, b = version.group(1), build.group(1)
-    if not SEMVER_RE.match(v) or not re.fullmatch(r"\d{8}", b):
-        raise ReleaseError(
-            f"{MANAGED_PYTHON_SCRIPT}: the managed Python must be X.Y.Z with an 8-digit "
-            f"build tag, found {v!r} and {b!r}"
-        )
-    minor = v.rsplit(".", 1)[0]
-    if minor not in LOCK_PYTHON_VERSIONS:
-        raise ReleaseError(
-            f"{MANAGED_PYTHON_SCRIPT} pins Python {v}, but the dependency lock covers only "
-            f"{', '.join(LOCK_PYTHON_VERSIONS)}. Add {minor} to LOCK_PYTHON_VERSIONS first."
-        )
     cases = [c for c in MANAGED_PYTHON_CASE_RE.findall(hashes.group(1)) if c != "*"]
     sha256 = dict(MANAGED_PYTHON_HASH_RE.findall(hashes.group(1)))
     if not sha256 or sorted(cases) != sorted(sha256):
@@ -381,10 +380,80 @@ def read_managed_python(root: Path) -> tuple[dict, str] | None:
             f"{MANAGED_PYTHON_SCRIPT}: every managed_python_sha256 entry must be "
             "'<target triple>) echo <sha256> ;;'"
         )
+    return version.group(1), build.group(1), sha256, mirror.group(1)
+
+
+def _read_install_ps1_pin(root: Path) -> tuple[str, str, dict[str, str], str] | None:
+    """The same for deploy/install.ps1. None for a script from before it."""
+    try:
+        text = (root / MANAGED_PYTHON_PS1_SCRIPT).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    version = MANAGED_PYTHON_PS1_VERSION_RE.search(text)
+    build = MANAGED_PYTHON_PS1_BUILD_RE.search(text)
+    hashes = MANAGED_PYTHON_PS1_HASHES_RE.search(text)
+    mirror = MANAGED_PYTHON_PS1_MIRROR_RE.search(text)
+    if not (version or build or hashes):
+        return None
+    if not (version and build and hashes and mirror):
+        raise ReleaseError(
+            f"{MANAGED_PYTHON_PS1_SCRIPT} has only part of its managed Python pin: it needs "
+            "$Script:ManagedPythonVersion, $Script:ManagedPythonBuild, "
+            "$Script:ManagedPythonSha256 and $Script:ManagedPythonDefaultMirror"
+        )
+    entries = [line for line in hashes.group(1).splitlines() if line.strip()]
+    sha256 = dict(MANAGED_PYTHON_PS1_HASH_RE.findall(hashes.group(1)))
+    if not sha256 or len(entries) != len(sha256):
+        raise ReleaseError(
+            f"{MANAGED_PYTHON_PS1_SCRIPT}: every $Script:ManagedPythonSha256 entry must be "
+            "\"'<target triple>' = '<sha256>'\""
+        )
+    return version.group(1), build.group(1), sha256, mirror.group(1)
+
+
+def read_managed_python(root: Path) -> tuple[dict, str] | None:
+    """The managed Python pin of the install scripts, in the shape the signed
+    manifest carries it, and the URL they download it from. None for scripts
+    from before the managed Python."""
+    pins = {
+        rel: pin
+        for rel, pin in (
+            (MANAGED_PYTHON_SCRIPT, _read_install_sh_pin(root)),
+            (MANAGED_PYTHON_PS1_SCRIPT, _read_install_ps1_pin(root)),
+        )
+        if pin is not None
+    }
+    if not pins:
+        return None
+    if len({(v, b, m) for v, b, _, m in pins.values()}) > 1:
+        raise ReleaseError(
+            "the install scripts pin different managed Pythons: "
+            + ", ".join(f"{rel} {v}+{b} from {m}" for rel, (v, b, _, m) in pins.items())
+            + ". Pin the same version, build and default mirror in both."
+        )
+    scripts = " and ".join(pins)
+    v, b, _, mirror = next(iter(pins.values()))
+    sha256: dict[str, str] = {}
+    for rel, (_, _, hashes, _) in pins.items():
+        both = sorted(set(hashes) & set(sha256))
+        if both:
+            raise ReleaseError(f"{rel} pins a managed Python for {', '.join(both)} too")
+        sha256.update(hashes)
+    if not SEMVER_RE.match(v) or not re.fullmatch(r"\d{8}", b):
+        raise ReleaseError(
+            f"{scripts}: the managed Python must be X.Y.Z with an 8-digit "
+            f"build tag, found {v!r} and {b!r}"
+        )
+    minor = v.rsplit(".", 1)[0]
+    if minor not in LOCK_PYTHON_VERSIONS:
+        raise ReleaseError(
+            f"{scripts} pin Python {v}, but the dependency lock covers only "
+            f"{', '.join(LOCK_PYTHON_VERSIONS)}. Add {minor} to LOCK_PYTHON_VERSIONS first."
+        )
     unknown = sorted(set(sha256) - set(LOCK_TARGET_PLATFORMS))
     if unknown:
         raise ReleaseError(
-            f"{MANAGED_PYTHON_SCRIPT} pins a managed Python for {', '.join(unknown)}, "
+            f"{scripts} pin a managed Python for {', '.join(unknown)}, "
             "which LOCK_TARGET_PLATFORMS does not cover"
         )
     # The updater does not check glibc, so the pin must install on every
@@ -396,16 +465,17 @@ def read_managed_python(root: Path) -> tuple[dict, str] | None:
     )
     if raised:
         raise ReleaseError(
-            f"{MANAGED_PYTHON_SCRIPT} pins Python {v}, but the dependency lock has glibc Linux wheels "
+            f"{scripts} pin Python {v}, but the dependency lock has glibc Linux wheels "
             f"for Python {minor} only on {', '.join(raised)} (LOCK_PLATFORM_FOR_PYTHON). Agents on an "
             "older glibc could not install the release. Pin an older Python minor version."
         )
     pin = {"version": v, "build": b, "sha256": dict(sorted(sha256.items()))}
-    return pin, mirror.group(1)
+    return pin, mirror
 
 
 def managed_python_url(mirror: str, pin: dict, triple: str) -> str:
-    """Same URL as install_managed_python in deploy/install.sh and the updater."""
+    """Same URL as the install scripts (install_managed_python, Install-ManagedPython)
+    and the updater."""
     name = f"cpython-{pin['version']}+{pin['build']}"
     return f"{mirror.rstrip('/')}/{pin['build']}/{name}-{triple}-install_only_stripped.tar.gz"
 
@@ -934,7 +1004,7 @@ def sign_manifest(key, version: str, server_url: str, tarball: Path, tarball_sha
         },
     }
     if managed_python is not None:
-        # The CPython build of deploy/install.sh: version, build tag and the
+        # The CPython build of the install scripts: version, build tag and the
         # SHA-256 of the archive for each target triple.
         body["managed_python"] = managed_python
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
@@ -1030,7 +1100,7 @@ def run(args: argparse.Namespace) -> int:
         check_install_scripts(src, key, version)
         managed_python, python_mirror = read_managed_python(src) or (None, None)
         if managed_python is None:
-            warn(f"{MANAGED_PYTHON_SCRIPT} at this tag has no managed Python; the manifest names none")
+            warn("The install scripts at this tag have no managed Python; the manifest names none")
         else:
             ok(f"Managed Python {managed_python['version']}+{managed_python['build']} "
                f"for {len(managed_python['sha256'])} platforms")

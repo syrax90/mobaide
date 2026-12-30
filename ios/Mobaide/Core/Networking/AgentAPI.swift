@@ -173,9 +173,11 @@ struct AgentAPI: Sendable {
         return try await execute(method: "GET", url: "\(try await base())/api/projects/\(name)/git/items?remote=true")
     }
 
-    func getWorktreeBases(workspaceName: String) async throws -> WorktreeBasesResponse {
+    /// `refresh` makes the agent fetch the remotes even when it fetched moments ago.
+    func getWorktreeBases(workspaceName: String, refresh: Bool = false) async throws -> WorktreeBasesResponse {
         let name = Self.encodePathSegment(workspaceName)
-        return try await execute(method: "GET", url: "\(try await base())/api/projects/\(name)/git/worktree-bases")
+        let query = refresh ? "?refresh=true" : ""
+        return try await execute(method: "GET", url: "\(try await base())/api/projects/\(name)/git/worktree-bases\(query)")
     }
 
     func createGitBranch(workspaceName: String, request: GitBranchCreateRequest) async throws -> GitBranchResponse {
@@ -469,6 +471,14 @@ struct AgentAPI: Sendable {
         )
     }
 
+    func setContinueInterruptedChats(enabled: Bool) async throws -> AgentSettingsResponse {
+        try await execute(
+            method: "PUT",
+            url: "\(try await base())/api/agent/settings/continue_interrupted_chats",
+            body: ContinueInterruptedChatsRequest(enabled: enabled)
+        )
+    }
+
     /// The agent checks the key with Google first (up to about 10 s).
     func saveAntigravityKey(_ apiKey: String) async throws -> AntigravityKeySaveResponse {
         try await execute(
@@ -488,6 +498,71 @@ struct AgentAPI: Sendable {
             url: "\(try await base())/api/agent/settings/antigravity_use_for",
             body: AntigravityUseForRequest(use_for: useFor)
         )
+    }
+
+    /// "Allow previews"; turning it off closes every preview of the agent.
+    /// `409 unencrypted_consent_required` in strict mode without `acceptUnencrypted`.
+    func setPreviewsAllowed(_ allowed: Bool, acceptUnencrypted: Bool = false) async throws -> AgentSettingsResponse {
+        try await execute(
+            method: "PUT",
+            url: "\(try await base())/api/agent/settings/previews",
+            body: PreviewsSettingsRequest(allowed: allowed, accept_unencrypted: acceptUnencrypted ? true : nil)
+        )
+    }
+
+    // MARK: - Dev-server previews
+
+    /// Every open grant of the agent, and the port hints of `sessionId` (none when nil).
+    func getPreviews(sessionId: String?) async throws -> PreviewsResponse {
+        let query = sessionId.map { "?session_id=\(Self.encodeQueryValue($0))" } ?? ""
+        return try await execute(method: "GET", url: "\(try await base())/api/previews\(query)")
+    }
+
+    /// `201` with a new grant, or `200` with the one that is open for `port` already.
+    func createPreview(port: Int, sessionId: String?) async throws -> PreviewGrant {
+        try await execute(
+            method: "POST",
+            url: "\(try await base())/api/previews",
+            body: CreatePreviewRequest(port: port, session_id: sessionId)
+        )
+    }
+
+    /// `404 grant_not_found` when the grant is not open.
+    func deletePreview(grantId: String) async throws {
+        try await executeRaw(
+            method: "DELETE",
+            url: "\(try await base())/api/previews/\(Self.encodePathSegment(grantId))"
+        )
+    }
+
+    /// The relay's own `GET /api/version`: `capabilities.preview` says
+    /// whether it offers previews. Public, so it goes without a token.
+    func getRelayVersion() async throws -> VersionInfoResponse {
+        guard let address = await agent?(), let url = URL(string: "\(trimTrailingSlashes(address.relayServerURL))/api/version") else {
+            throw AgentURLNotConfiguredError()
+        }
+        let (body, response) = try await client.send(Self.request(method: "GET", url: url, body: nil))
+        let (data, _) = try Self.checked(body, response)
+        return try WireJSON.decoder().decode(VersionInfoResponse.self, from: data)
+    }
+
+    /// A one-time launch link for this device. The route is the relay's own,
+    /// not an agent call, so it never takes the request channel; it carries
+    /// the agent's token. The link works once, for 60 s: never store or log it.
+    func launchPreview(grantId: String, path: String?) async throws -> PreviewLaunchResponse {
+        guard let address = await agent?(), WireID.isValidAgentId(address.agentId) else {
+            throw AgentURLNotConfiguredError()
+        }
+        let relay = trimTrailingSlashes(address.relayServerURL)
+        let route = "/api/preview/agents/\(Self.encodePathSegment(address.agentId))"
+            + "/grants/\(Self.encodePathSegment(grantId))/launch"
+        guard let url = URL(string: relay + route) else {
+            throw AgentURLNotConfiguredError()
+        }
+        let body = try WireJSON.encoder().encode(PreviewLaunchRequest(path: path))
+        let (answer, response) = try await authorizedSend(Self.request(method: "POST", url: url, body: body))
+        let (data, _) = try Self.checked(answer, response)
+        return try WireJSON.decoder().decode(PreviewLaunchResponse.self, from: data)
     }
 
     func getAutoScanList() async throws -> AutoScanListResponse {

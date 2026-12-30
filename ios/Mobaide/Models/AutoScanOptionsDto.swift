@@ -16,7 +16,7 @@ struct ClaudeScanOptionsDto: Codable, Equatable, Sendable {
     var append_system_prompt: String?
     var debug: Bool
     var focus_mode: Bool?
-    /// Terminal UI only: a chat scan ignores it.
+    /// A chat scan ignores it on an agent without `capabilities.chat.claude.code_mode`.
     var code_mode: Bool
 
     init(

@@ -96,6 +96,8 @@ def test_build_updater_defers_while_voice_is_busy(tmp_path, monkeypatch):
         state=SimpleNamespace(
             session_manager=session_manager,
             voice=SimpleNamespace(busy=lambda: busy["value"]),
+            config=SimpleNamespace(restore_chat_sessions=True),
+            previews=SimpleNamespace(has_grants=lambda: False),
         )
     )
 
@@ -105,6 +107,30 @@ def test_build_updater_defers_while_voice_is_busy(tmp_path, monkeypatch):
 
     busy["value"] = True
     assert updater._is_idle() is False
+
+
+@pytest.mark.parametrize("restores_chats", [True, False])
+def test_an_open_preview_defers_an_update_that_its_idle_chat_does_not(
+    tmp_path, monkeypatch, restores_chats
+):
+    """The preview ends with the agent, and the chat comes back without it.
+    With no restore every open chat defers already, and nothing changes."""
+    prefix = tmp_path / "mobaide"
+    prefix.mkdir()
+    _write_trust_key(prefix)
+    monkeypatch.setenv("MOBAIDE_AGENT_PREFIX", str(prefix))
+    monkeypatch.delenv("MOBAIDE_AGENT_TRUST_KEY", raising=False)
+    monkeypatch.setattr(
+        "mobaide.agent.app._is_running_managed_release", lambda layout: True
+    )
+    fake = _fake_app()
+    fake.state.session_manager.list_sessions.return_value = []
+    fake.state.config = SimpleNamespace(restore_chat_sessions=restores_chats)
+    fake.state.previews = SimpleNamespace(has_grants=lambda: True)
+
+    updater = _build_updater(fake)
+    assert updater is not None
+    assert updater._is_idle() is not restores_chats
 
 
 def test_build_updater_retries_a_deferred_release_when_idle(tmp_path, monkeypatch):

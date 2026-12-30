@@ -51,9 +51,13 @@ function touch(key: string, order: readonly string[]): string[] {
  * says so, and both mobile clients behave that way. Disposing the model the user
  * is looking at would destroy the scrollback and hand the re-acquire effect an
  * empty emulator, so the one visible terminal opts out. Nothing is leaked: the
- * exemption ends when the screen unmounts, and `MAX_RETAINED` still bounds the
- * set. Background terminals for dead sessions are evicted as before.
+ * model reported gone while on screen is remembered, and `releaseTerminal`
+ * disposes it when the screen leaves. The report is not repeated after that —
+ * the next snapshot no longer names the session — and the model's socket would
+ * otherwise keep reconnecting to a session the agent answers with 4004.
+ * Background terminals for dead sessions are evicted as before.
  */
+const goneWhileOnScreen = new WeakSet<TerminalSessionModel>();
 
 /**
  * Return the model for a session, building and connecting one if needed.
@@ -109,9 +113,17 @@ export function evictTerminalSessions(
   const exempt = mountedTerminal();
   for (const sessionId of sessionIds) {
     const key = sessionChannelName(agentId, sessionId);
-    if (key === exempt) continue;
-    models[key]?.dispose();
+    const model = models[key];
+    if (model === undefined) continue;
+    if (key === exempt) goneWhileOnScreen.add(model);
+    else model.dispose();
   }
+}
+
+/** The screen left this terminal: drop the model if its session was reported gone. */
+export function releaseTerminal(key: string): void {
+  const model = useTerminalStore.getState().models[key];
+  if (model !== undefined && goneWhileOnScreen.has(model)) model.dispose();
 }
 
 setTerminalEvictor(evictTerminalSessions);

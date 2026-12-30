@@ -61,22 +61,39 @@ class AgentRepository(
      */
     fun observeListReads(): SharedFlow<String> = _listReads.asSharedFlow()
 
+    /**
+     * Reads the account's agent list. An answer that lands after a sign-out or
+     * an account switch is dropped: it must not put the previous account's
+     * computers back into a cache that [clear] emptied.
+     */
     suspend fun refreshAgents() {
-        val token = userIdentityStore.requireAccessToken()
         val userId = userIdentityStore.getUserId()
+        val token = userIdentityStore.requireAccessToken()
+        fun sameAccount() = userIdentityStore.getUserId() == userId
         try {
             // An agent whose ID is not valid is refused here, where it enters:
             // no row, no pin, no connection, no call.
             val agents = centralApi.listAgents(token).filter { isValidAgentId(it.agent_id) }
+            if (!sameAccount()) return
             _agents.value = agents
             savedOrder = agents.map { it.agent_id }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            userId?.let(_listReads::tryEmit)
+            if (sameAccount()) userId?.let(_listReads::tryEmit)
             throw e
         }
         userId?.let(_listReads::tryEmit)
+    }
+
+    /**
+     * Drops the cached list at the account boundary (sign-out, account switch).
+     * A queued order save of the old account is skipped too.
+     */
+    fun clear() {
+        orderGeneration.incrementAndGet()
+        _agents.value = emptyList()
+        savedOrder = emptyList()
     }
 
     /**

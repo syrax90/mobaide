@@ -1,5 +1,52 @@
 # Changelog
 
+## [1.1.25](https://github.com/syrax90/mobaide/compare/ios-v1.1.24...ios-v1.1.25) (2026-12-24)
+
+
+### Features
+
+* **agent,server,android,ios,web:** allow dev-server previews on a strict computer with the user's consent ([#1252](https://github.com/syrax90/mobaide/issues/1252)) ([#1256](https://github.com/syrax90/mobaide/issues/1256)) ([ac435be](https://github.com/syrax90/mobaide/commit/ac435beb759badfd07a038545e676f979de737ca))
+* **agent,server,android,ios,web:** preview the computer's dev server through the relay ([#1041](https://github.com/syrax90/mobaide/issues/1041)) ([#1149](https://github.com/syrax90/mobaide/issues/1149)) ([c4f0f7e](https://github.com/syrax90/mobaide/commit/c4f0f7e9601dbf04b8a4a7e00ffccc61fc9eff03))
+* **android,ios,web:** stop open previews from the agent settings ([#1253](https://github.com/syrax90/mobaide/issues/1253)) ([7f600b0](https://github.com/syrax90/mobaide/commit/7f600b0aba75d52675e21f275f8987c7943536c1))
+
+
+### Bug Fixes
+
+* **agent,android,ios,web:** say that devices add needs administrator on Windows ([#1258](https://github.com/syrax90/mobaide/issues/1258)) ([830ee70](https://github.com/syrax90/mobaide/commit/830ee7070aed7b4cc368bf6f1e28d52a158989ff))
+
+## [1.1.24](https://github.com/syrax90/mobaide/compare/ios-v1.1.23...ios-v1.1.24) (2026-12-22)
+
+
+### Features
+
+* **agent,android,ios,web:** add a Refresh button to the base branch picker ([#1193](https://github.com/syrax90/mobaide/issues/1193)) ([b858a8a](https://github.com/syrax90/mobaide/commit/b858a8a3e8a20f54d0a7484f6e515a3df21b137e))
+* **agent,server,android,ios,web:** run Claude Code Mode in chat sessions ([#1192](https://github.com/syrax90/mobaide/issues/1192)) ([4908b58](https://github.com/syrax90/mobaide/commit/4908b58ba5d4f48334c37a04e78287b44a6cf8be))
+
+
+### Bug Fixes
+
+* **agent:** start Claude chats on Windows when npm installed Claude Code ([#1222](https://github.com/syrax90/mobaide/issues/1222)) ([bd30054](https://github.com/syrax90/mobaide/commit/bd3005410704f3ea695f5e1c898c26e9ed3a3a92))
+
+## [1.1.23](https://github.com/syrax90/mobaide/compare/ios-v1.1.22...ios-v1.1.23) (2026-12-19)
+
+
+### Features
+
+* **agent,server,android,ios,web:** run OpenCode voice cleanup on the default provider's small model ([#1142](https://github.com/syrax90/mobaide/issues/1142)) ([8f2f28d](https://github.com/syrax90/mobaide/commit/8f2f28dc46aab5758469ef3d37fe8878e8377155))
+* **server,android,ios,web:** warn about Antigravity terms in the voice-cleanup notice ([#1140](https://github.com/syrax90/mobaide/issues/1140)) ([76a240e](https://github.com/syrax90/mobaide/commit/76a240ec1875a3466c55a55b26763ba86bf425c2))
+
+
+### Bug Fixes
+
+* **android:** stop the Auto Scan detail replaying its log on reconnect and keep the log following ([#1159](https://github.com/syrax90/mobaide/issues/1159)) ([6df9b0d](https://github.com/syrax90/mobaide/commit/6df9b0d50adc43df2f2d5a8db72e9a1d32122268))
+* **ios:** cancel a swiped-away pairing code and reload a computer's device list when it comes online ([#1169](https://github.com/syrax90/mobaide/issues/1169)) ([3aa1219](https://github.com/syrax90/mobaide/commit/3aa121934c110390711bcfcc9f09fa62afbcec4b))
+* **ios:** keep stale async answers out of the next account or computer ([#1170](https://github.com/syrax90/mobaide/issues/1170)) ([57112dc](https://github.com/syrax90/mobaide/commit/57112dc3dd2e82c55e10691f4a6fc97ea91ca4b3))
+* **ios:** report template save and load results and stop a form-default crash ([#1166](https://github.com/syrax90/mobaide/issues/1166)) ([93930f1](https://github.com/syrax90/mobaide/commit/93930f17400b784f8e79d0917e78a58fdec52833))
+* **ios:** restart the Auto Scan detail when a reconnect lists a new run ([#1186](https://github.com/syrax90/mobaide/issues/1186)) ([5faa307](https://github.com/syrax90/mobaide/commit/5faa307314131b869366785bdc19a1a9d07d3c34))
+* **ios:** show a failed template save on the editor sheet ([#1189](https://github.com/syrax90/mobaide/issues/1189)) ([04f9335](https://github.com/syrax90/mobaide/commit/04f9335c7ace59b1e17235575b5f235feae657ef))
+* **ios:** show the session kind for a blank title and clear a stale "Load more" error ([#1179](https://github.com/syrax90/mobaide/issues/1179)) ([bb9b748](https://github.com/syrax90/mobaide/commit/bb9b7487f0cfe988b78d47bf4e8e5c2f520d938c))
+* **ios:** stop a late connection state from unsyncing the sessions list, and fix flaky CI tests ([#1180](https://github.com/syrax90/mobaide/issues/1180)) ([9a7606b](https://github.com/syrax90/mobaide/commit/9a7606b8021d387addd7027731cc7fb0907fd58d))
+
 ## [1.1.22](https://github.com/syrax90/mobaide/compare/ios-v1.1.21...ios-v1.1.22) (2026-12-14)
 
 

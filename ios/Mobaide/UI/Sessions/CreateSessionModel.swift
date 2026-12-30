@@ -116,6 +116,8 @@ final class CreateSessionModel {
     static let reasoningEfforts = ["minimal", "low", "medium", "high"]
     static let codexSandboxes = ["read-only", "workspace-write", "danger-full-access"]
     static let codexApprovals = ["on-request", "never"]
+    /// As the wire's `fusion_tier` spells them.
+    static let copilotFusionTiers = ["standard", "high", "max"]
 
     private(set) var step: Step = .workspaceSelect
     private(set) var workspaces: [WorkspaceInfo] = [] {
@@ -215,8 +217,8 @@ final class CreateSessionModel {
     /// Off by default: a Claude Code session opens in the chat view whenever
     /// the agent can run it.
     var terminalUI = false
-    /// Claude Code's experimental Code Mode. It runs in the terminal UI only,
-    /// so it also opens the session there.
+    /// Claude Code's experimental Code Mode. The chat view sends it only when
+    /// the agent's chat honours it (`claudeChatCodeMode`).
     var claudeCodeMode = false
     /// `capabilities.chat.claude`; nil until the probe answers, and chat is
     /// then assumed available (the agent decides).
@@ -325,6 +327,10 @@ final class CreateSessionModel {
     var copilotSandbox = false
     /// `capabilities.cli.copilot.sandbox`: an older agent drops the field.
     private(set) var copilotSandboxSupported = false
+    /// Copilot Fusion at this tier (`copilotFusionTiers`); nil is Off.
+    var copilotFusionTier: String?
+    /// `capabilities.cli.copilot.fusion_tier`: an older agent drops the field.
+    private(set) var copilotFusionSupported = false
     /// Off by default: a Copilot session opens in the chat view whenever the
     /// agent can run it.
     var copilotTerminalUI = false
@@ -369,6 +375,10 @@ final class CreateSessionModel {
     private(set) var baseBranch: String?
     /// Set once the user picks, so a later list load does not overwrite it.
     private var baseBranchPicked = false
+    /// The picker's Refresh is running; the shown list stays until it answers.
+    private(set) var worktreeBasesRefreshing = false
+    /// The last Refresh did not answer; the previous list is still shown.
+    private(set) var worktreeBasesRefreshFailed = false
     private var worktreeBasesLoadedFor: String?
     private var worktreeBasesGeneration = 0
 
@@ -480,6 +490,9 @@ final class CreateSessionModel {
 
     /// The Claude Code session will open in the chat view.
     var claudeUsesChat: Bool { !terminalUI && !chatUnavailable }
+
+    /// The agent's Claude chat honours Code Mode; an older agent refuses it there.
+    var claudeChatCodeMode: Bool { chatCapability?.codeMode == true }
 
     var chatUnavailableReason: String? { Self.chatUnavailableReason(chatCapability) }
 
@@ -948,6 +961,7 @@ final class CreateSessionModel {
         copilotAvailable = version.cliAvailable("copilot")
         copilotNeedsAgentUpdate = !version.cliKnown("copilot")
         copilotSandboxSupported = version.cliFeature("copilot", "sandbox")
+        copilotFusionSupported = version.cliFeature("copilot", "fusion_tier")
         cursorAvailable = version.cliAvailable("cursor")
         cursorNeedsAgentUpdate = !version.cliKnown("cursor")
         junieAvailable = version.cliAvailable("junie")
@@ -1180,6 +1194,8 @@ final class CreateSessionModel {
         worktreeBasesGeneration += 1
         let generation = worktreeBasesGeneration
         worktreeBases = .loading
+        worktreeBasesRefreshing = false
+        worktreeBasesRefreshFailed = false
         do {
             let response = try await agentAPI.getWorktreeBases(workspaceName: name)
             guard generation == worktreeBasesGeneration else { return }
@@ -1195,6 +1211,41 @@ final class CreateSessionModel {
                 worktreeBases = .failed
             }
         }
+    }
+
+    /// The picker's Refresh: the agent fetches the remotes even if it fetched
+    /// moments ago. A pick the new list no longer has falls back to the preselection.
+    func refreshWorktreeBases() async {
+        guard showsBaseBranchPicker, let name = Self.storedName(selection),
+              case .loaded = worktreeBases, !worktreeBasesRefreshing else { return }
+        worktreeBasesGeneration += 1
+        let generation = worktreeBasesGeneration
+        worktreeBasesRefreshing = true
+        worktreeBasesRefreshFailed = false
+        do {
+            let response = try await agentAPI.getWorktreeBases(workspaceName: name, refresh: true)
+            guard generation == worktreeBasesGeneration else { return }
+            worktreeBasesRefreshing = false
+            worktreeBases = .loaded(response)
+            let pickKept = baseBranchPicked
+                && (baseBranch == nil || response.refs.contains { $0.ref == baseBranch })
+            if !pickKept {
+                baseBranch = response.preselected
+                baseBranchPicked = false
+            }
+        } catch {
+            guard generation == worktreeBasesGeneration else { return }
+            worktreeBasesRefreshing = false
+            worktreeBasesRefreshFailed = true
+        }
+    }
+
+    /// Why the picker's list may be out of date, or nil when it is current.
+    var worktreeBasesNotice: String? {
+        guard case .loaded(let bases) = worktreeBases else { return nil }
+        if worktreeBasesRefreshFailed { return "Couldn't refresh branches. Showing the previous list." }
+        if bases.fetch_failed { return "Couldn't fetch all remotes. Remote branches may be out of date." }
+        return nil
     }
 
     func pickBaseBranch(_ ref: String?) {
@@ -1213,6 +1264,8 @@ final class CreateSessionModel {
         worktreeBasesGeneration += 1
         worktreeBasesLoadedFor = nil
         worktreeBases = .idle
+        worktreeBasesRefreshing = false
+        worktreeBasesRefreshFailed = false
         baseBranch = nil
         baseBranchPicked = false
     }
@@ -1462,10 +1515,13 @@ final class CreateSessionModel {
             await refreshCustomTypes()
         } catch {
             submitting = false
-            // The agent's own reason, not the raw HTTP body.
-            let reason = (error as? APIError).flatMap { ConflictDetail.stringOrNil(from: $0.errorBody) }
-            self.error = "Failed to create session: \(reason ?? String(describing: error))"
+            self.error = "Failed to create session: \(Self.failureReason(error))"
         }
+    }
+
+    /// The agent's own reason, not the raw HTTP body.
+    private static func failureReason(_ error: any Error) -> String {
+        (error as? APIError).flatMap { ConflictDetail.stringOrNil(from: $0.errorBody) } ?? String(describing: error)
     }
 
     /// The relay's proto-gate 409 carries a top-level marker (unlike the codex
@@ -1737,7 +1793,7 @@ final class CreateSessionModel {
             focus_mode: autoScanFocusMode,
             // The older-agent panel has no Code Mode toggle.
             code_mode: autoScanSetup.isAvailable && autoScanSetup.claudeCodeMode
-                && autoScanSetup.effectiveSessionView == .terminal
+                && autoScanSetup.claudeCodeModeOffered
         )
     }
 
@@ -1837,7 +1893,7 @@ final class CreateSessionModel {
                     worktree: effectiveWorktree,
                     branchName: effectiveBranch,
                     baseBranch: effectiveBase,
-                    codeMode: claudeCodeMode && !claudeUsesChat
+                    codeMode: claudeCodeMode && (!claudeUsesChat || claudeChatCodeMode)
                 ),
                 ui: claudeUsesChat ? "chat" : "terminal",
                 rich_answers: claudeOffersRichAnswers && claudeRichAnswers ? true : nil
@@ -1923,8 +1979,8 @@ final class CreateSessionModel {
         }
     }
 
-    /// `codeMode` comes from the caller: Claude Code has it in the terminal UI
-    /// only, so Continue (always the chat view) never sends it.
+    /// `codeMode` comes from the caller: a chat sends it only when the agent's
+    /// chat honours it.
     private func claudeOptions(
         worktree: Bool,
         branchName: String?,
@@ -2018,6 +2074,7 @@ final class CreateSessionModel {
         CopilotOptionsModel(
             allow_all: copilotAllowAll,
             sandbox: copilotSandbox && copilotSandboxSupported,
+            fusion_tier: copilotFusionSupported ? copilotFusionTier : nil,
             worktree: worktree,
             branch_name: branchName,
             base_branch: baseBranch
@@ -2154,7 +2211,11 @@ final class CreateSessionModel {
             cwd: cwd,
             workspace_name: workspaceName,
             cli: "claude",
-            claude_options: claudeOptions(worktree: false, branchName: nil),
+            claude_options: claudeOptions(
+                worktree: false,
+                branchName: nil,
+                codeMode: claudeCodeMode && claudeChatCodeMode
+            ),
             ui: "chat",
             chat_resume_id: stored.session_id,
             rich_answers: claudeRichAnswersOffered && claudeRichAnswers ? true : nil
@@ -2187,7 +2248,7 @@ final class CreateSessionModel {
             error = Self.chatUnavailableMessage(Self.chatUnavailableDetail(apiError.errorBody))
         } catch {
             submitting = false
-            self.error = "Failed to continue the session: \(String(describing: error))"
+            self.error = "Failed to continue the session: \(Self.failureReason(error))"
         }
     }
 
@@ -2284,6 +2345,7 @@ final class CreateSessionModel {
             preferencesStore.setLastUsedCopilotOptions(CopilotLaunchPrefs(
                 allowAll: copilotAllowAll,
                 sandbox: copilotSandbox,
+                fusionTier: copilotFusionTier,
                 terminalUI: copilotTerminalUI
             ))
         case .cursor:
@@ -2360,6 +2422,7 @@ final class CreateSessionModel {
         if let copilot = preferencesStore.getLastUsedCopilotOptions() {
             copilotAllowAll = copilot.allowAll
             copilotSandbox = copilot.sandbox
+            copilotFusionTier = copilot.fusionTier
             copilotTerminalUI = copilot.terminalUI
         }
         if let cursor = preferencesStore.getLastUsedCursorOptions() {

@@ -39,8 +39,8 @@ _TIMEOUT_RC = 124
 # timeout again would push the later ones past the proxy budget.
 _FETCH_BACKOFF = 60.0
 _fetch_timed_out_at: dict[tuple[str, tuple[str, ...]], float] = {}
-# The base-branch picker refetches on every open and window focus; one
-# network fetch per repo in this window serves all of them.
+# The base-branch picker refetches on every open; one network fetch per repo
+# in this window serves all of them. The picker's Refresh skips the window.
 _REMOTES_FRESH_FOR = 30.0
 # A listing waits out the whole fetch bound: nothing tells an open picker
 # that refs changed later. The margin covers the thread hand-off.
@@ -214,16 +214,24 @@ async def _run_git(
     return (result.rc, stdout, stderr)
 
 
-async def _fetch(*args: str, cwd: str) -> None:
-    """Best-effort fetch: on failure or timeout the cached refs are used."""
+async def _fetch(*args: str, cwd: str, skip_backoff: bool = False) -> bool:
+    """Best-effort fetch: on failure or timeout the cached refs are used.
+
+    True when the fetch ran and succeeded. ``skip_backoff`` runs it even
+    within the backoff after a timeout.
+    """
     key = (os.path.normcase(os.path.realpath(cwd)), tuple(a for a in args if a != "--"))
     timed_out_at = _fetch_timed_out_at.get(key)
-    if timed_out_at is not None and time.monotonic() - timed_out_at < _FETCH_BACKOFF:
+    if (
+        not skip_backoff
+        and timed_out_at is not None
+        and time.monotonic() - timed_out_at < _FETCH_BACKOFF
+    ):
         logger.info(
             "worktree.fetch_skipped args=%s: timed out %.0f s ago",
             " ".join(args), time.monotonic() - timed_out_at,
         )
-        return
+        return False
     rc, _, stderr = await _run_git("fetch", *args, cwd=cwd, timeout=_FETCH_TIMEOUT)
     if rc == _TIMEOUT_RC:
         _fetch_timed_out_at[key] = time.monotonic()
@@ -236,6 +244,7 @@ async def _fetch(*args: str, cwd: str) -> None:
         )
     elif rc != 0:
         logger.info("worktree.fetch_failed args=%s: %s", " ".join(args), stderr.strip())
+    return rc == 0
 
 
 _TRACK_PATTERN = re.compile(r"\[(?:ahead (\d+))?(?:, )?(?:behind (\d+))?\]")
@@ -472,8 +481,9 @@ class WorktreeManager:
         self._branch_prefix = branch_prefix
         self._main_branch = main_branch
         self._repo_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
-        self._refresh_tasks: dict[str, asyncio.Task[None]] = {}
-        self._remotes_fetched_at: dict[str, float] = {}
+        self._refresh_tasks: dict[str, asyncio.Task[bool]] = {}
+        # Per repo: when the last remotes fetch ended, and whether it succeeded.
+        self._remotes_fetched: dict[str, tuple[float, bool]] = {}
 
     def _lock_for(self, workspace_root: str) -> asyncio.Lock:
         try:
@@ -552,34 +562,46 @@ class WorktreeManager:
             return self._main_branch
         return None
 
-    async def refresh_remotes(self, workspace_root: str) -> None:
+    async def refresh_remotes(self, workspace_root: str, *, force: bool = False) -> bool:
         """Best-effort ``fetch --all --prune`` of the remote-tracking refs.
 
         Callers share one fetch, reused for ``_REMOTES_FRESH_FOR``, and wait
-        at most ``_REMOTES_WAIT``. Takes no repo lock, so a running create
-        never delays a listing; offline or a timeout keeps the cached refs.
+        at most ``_REMOTES_WAIT``. ``force`` skips the reuse window and the
+        timeout backoff but still joins a fetch already running: a second
+        ``fetch`` in the same repo would fail on git's ref locks. Takes no
+        repo lock, so a running create never delays a listing; offline or a
+        timeout keeps the cached refs.
+
+        True when the refs come from a fetch that succeeded.
         """
         key = _canonical_root(workspace_root)
         task = self._refresh_tasks.get(key)
         if task is None:
-            fetched_at = self._remotes_fetched_at.get(key)
-            if fetched_at is not None and time.monotonic() - fetched_at < _REMOTES_FRESH_FOR:
-                return
+            last = self._remotes_fetched.get(key)
+            if (
+                not force
+                and last is not None
+                and time.monotonic() - last[0] < _REMOTES_FRESH_FOR
+            ):
+                return last[1]
             task = asyncio.create_task(
-                self._fetch_remotes(key, workspace_root),
+                self._fetch_remotes(key, workspace_root, force=force),
                 name="worktree-refresh-remotes",
             )
             self._refresh_tasks[key] = task
-        await asyncio.wait({task}, timeout=_REMOTES_WAIT)
+        done, _ = await asyncio.wait({task}, timeout=_REMOTES_WAIT)
+        return task in done and task.result()
 
-    async def _fetch_remotes(self, key: str, workspace_root: str) -> None:
+    async def _fetch_remotes(self, key: str, workspace_root: str, *, force: bool) -> bool:
+        ok = False
         try:
-            await _fetch("--all", "--prune", cwd=workspace_root)
+            ok = await _fetch("--all", "--prune", cwd=workspace_root, skip_backoff=force)
         except Exception:
             logger.warning("worktree.refresh_remotes_failed", exc_info=True)
         finally:
-            self._remotes_fetched_at[key] = time.monotonic()
+            self._remotes_fetched[key] = (time.monotonic(), ok)
             self._refresh_tasks.pop(key, None)
+        return ok
 
     async def _remote_of(self, workspace_root: str, ref: str) -> str | None:
         """The configured remote ``ref`` (``<remote>/<branch>``) lives under;
@@ -865,11 +887,46 @@ class WorktreeManager:
         async with self._lock_for(workspace_root):
             rc, _, stderr = await _run_git(*args, cwd=workspace_root)
             if rc != 0:
+                # A folder deleted by hand whose registration git has since
+                # pruned leaves nothing to remove; failing here would keep the
+                # work item and retry it every cycle.
+                if await self._worktree_gone(workspace_root, path):
+                    logger.info("Worktree already removed: %s", path)
+                    return True
                 logger.error("Failed to remove worktree %s: %s", path, stderr.strip())
                 return False
             logger.info("Worktree removed: %s", path)
             audit_event("audit.worktree.removed", target=path, outcome="ok")
             return True
+
+    async def _worktree_gone(self, workspace_root: str, path: str) -> bool:
+        """True when ``path`` is missing on disk and git no longer lists it.
+
+        A failed listing counts as not gone, so the caller keeps today's
+        retry. ``_same_dir`` cannot compare a missing path.
+        """
+        if os.path.lexists(path):
+            return False
+        try:
+            worktrees = await self.list_worktrees(workspace_root)
+        except RuntimeError as exc:
+            logger.warning("Could not list worktrees of %s: %s", workspace_root, exc)
+            return False
+        target = _canonical_root(path)
+        return all(_canonical_root(wt.path) != target for wt in worktrees)
+
+    async def prune_worktrees(self, workspace_root: str) -> None:
+        """Drop the registrations of linked worktrees whose folder is gone.
+
+        git refuses to delete a branch that a registered worktree still holds,
+        even after that worktree's folder was deleted by hand. Never raises.
+        """
+        async with self._lock_for(workspace_root):
+            rc, _, stderr = await _run_git("worktree", "prune", cwd=workspace_root)
+            if rc != 0:
+                logger.warning(
+                    "git worktree prune failed in %s: %s", workspace_root, stderr.strip(),
+                )
 
     async def list_branches(self, workspace_root: str) -> list[BranchInfo]:
         """Enumerate local branches via ``git for-each-ref refs/heads/``."""

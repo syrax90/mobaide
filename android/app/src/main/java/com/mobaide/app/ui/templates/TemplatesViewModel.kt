@@ -23,6 +23,7 @@ data class TemplatesUiState(
     val error: String? = null,
     val editorState: EditorState = EditorState.Hidden,
     val deleteTarget: TemplateDto? = null,
+    val isSaving: Boolean = false,
 )
 
 @HiltViewModel
@@ -74,7 +75,9 @@ class TemplatesViewModel @Inject constructor(
     }
 
     fun saveFromEditor(name: String, body: String) {
+        if (_uiState.value.isSaving) return
         val state = _uiState.value.editorState as? EditorState.Open ?: return
+        _uiState.update { it.copy(isSaving = true) }
         viewModelScope.launch {
             try {
                 if (state.target == null) {
@@ -91,6 +94,8 @@ class TemplatesViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(error = t.message ?: "Failed to save template")
                 }
+            } finally {
+                _uiState.update { it.copy(isSaving = false) }
             }
         }
     }

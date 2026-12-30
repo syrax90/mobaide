@@ -207,6 +207,17 @@ class TestChatHookSettings:
             assert hook["headers"] == {"X-Mobaide-Hook-Token": "$MOBAIDE_HOOK_TOKEN"}
             assert hook["allowedEnvVars"] == ["MOBAIDE_HOOK_TOKEN"]
 
+    def test_fail_open_makes_every_hook_continue_on_failure(self):
+        # A Code Mode chat, as a Code Mode terminal: a hook that fails or
+        # times out must not refuse the tool call.
+        plain = _registrations(hook_settings.chat_hook_settings("sid-1", port=9100))
+        doc = hook_settings.chat_hook_settings("sid-1", port=9100, fail_open=True)
+
+        registrations = _registrations(doc)
+        assert set(registrations) == set(plain)
+        for key, hook in registrations.items():
+            assert hook == {**plain[key], "onFailure": "continue"}
+
 
 class TestRemoveSessionHooks:
     def test_removes_existing_file(self):

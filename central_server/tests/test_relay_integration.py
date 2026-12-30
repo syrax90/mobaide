@@ -851,20 +851,25 @@ class TestCloseDesyncedHelper:
         import logging
 
         from central_server.relay import mobile_ws
-        from central_server.relay.routing import RoutingTable
+        from central_server.relay.routing import RoutingTable, WS_CLOSE_STREAM_DESYNC
 
         monkeypatch.setattr(mobile_ws, "_DESYNC_CLOSE_TIMEOUT_S", 0.01)
         routing = RoutingTable()
         client = self._registered_client(routing, "agent-1", "session_io:s1")
 
         class _StalledSocket:
-            async def close(self, code: int, reason: str = "") -> None:
-                await asyncio.Event().wait()
+            def __init__(self) -> None:
+                self.release = asyncio.Event()
+                self.closed: int | None = None
 
+            async def close(self, code: int, reason: str = "") -> None:
+                await self.release.wait()
+                self.closed = code
+
+        stalled = _StalledSocket()
         with caplog.at_level(logging.WARNING, logger=mobile_ws.logger.name):
             await mobile_ws._close_desynced(
-                _StalledSocket(), "agent-1", "session_io:s1", "s1", client,
-                routing,
+                stalled, "agent-1", "session_io:s1", "s1", client, routing,
             )
 
         assert client.send_queue.empty()
@@ -872,6 +877,16 @@ class TestCloseDesyncedHelper:
             r for r in caplog.records
             if "relay.stream_desync.close_timeout" in r.getMessage()
         ]
+
+        # The close is not cancelled at the bound: the peer gets it once it
+        # reads again, so the endpoint still ends.
+        assert stalled.closed is None
+        stalled.release.set()
+        for _ in range(100):
+            if stalled.closed is not None:
+                break
+            await asyncio.sleep(0.01)
+        assert stalled.closed == WS_CLOSE_STREAM_DESYNC
 
     async def test_close_on_already_closed_socket_is_swallowed(self):
         from central_server.relay.mobile_ws import _close_desynced

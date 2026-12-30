@@ -302,8 +302,10 @@ async def checkout_endpoint(
 async def list_worktree_bases_endpoint(
     name: str,
     request: Request,
+    refresh: bool = Query(False),
 ) -> WorktreeBasesResponse:
-    """Return the base branches a new session's worktree can start from."""
+    """Return the base branches a new session's worktree can start from;
+    ``refresh`` fetches the remotes even when a recent fetch would be reused."""
     workspace_name, workspace_root = _resolve_workspace(request, name)
     manager = _worktree_manager(request)
     try:
@@ -311,6 +313,7 @@ async def list_worktree_bases_endpoint(
             workspace_root,
             manager,
             last_used=_store(request).get_last_worktree_base(workspace_name),
+            refresh=refresh,
         )
     except Exception as exc:
         _raise_mapped(exc)

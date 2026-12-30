@@ -20,6 +20,7 @@ from tests.conftest import skip_if_not_linux
 pytestmark = pytest.mark.timeout(30)
 
 EXITS_ON_EOF = "import sys\nfor _ in sys.stdin:\n    pass\n"
+EXITS_LATE = "import sys, time\nfor _ in sys.stdin:\n    pass\ntime.sleep(0.5)\n"
 OUTLIVES_EOF = "import sys, time\nfor _ in sys.stdin:\n    pass\ntime.sleep(60)\n"
 # Starts a child that holds none of the agent's pipes, reports its pid as a
 # notification, then exits cleanly on EOF: the child is left in the group.
@@ -45,6 +46,7 @@ def _connection(
     exits: list[int | None],
     on_notification: Any = lambda _method, _params: None,
     on_request: Any = _no_requests,
+    min_grace: float = 0.0,
 ) -> AcpConnection:
     return AcpConnection(
         [sys.executable, "-c", script],
@@ -54,6 +56,7 @@ def _connection(
         on_request=on_request,
         on_exit=exits.append,
         name="acp-test",
+        min_grace=min_grace,
     )
 
 
@@ -115,6 +118,32 @@ class TestClose:
         assert exits == [-9]
         assert conn.alive is False
         assert not psutil.pid_exists(pid)
+
+    async def test_a_short_grace_still_waits_the_least_time_of_the_connection(self):
+        exits: list[int | None] = []
+        conn = _connection(EXITS_LATE, exits, min_grace=20.0)
+        await conn.start()
+
+        await conn.close(grace=0.01)
+
+        assert exits == [0]
+
+    @skip_if_not_linux
+    @pytest.mark.parametrize("already_closing", [False, True])
+    async def test_a_forced_close_does_not_wait_the_least_time(self, already_closing):
+        exits: list[int | None] = []
+        conn = _connection(OUTLIVES_EOF, exits, min_grace=60.0)
+        await conn.start()
+        pid = conn.pid
+        waiting = asyncio.create_task(conn.close()) if already_closing else None
+        await asyncio.sleep(0)
+
+        await asyncio.wait_for(conn.close(grace=0.2, force=True), timeout=10.0)
+
+        assert exits == [-9]
+        assert not psutil.pid_exists(pid)
+        if waiting is not None:
+            await waiting
 
     @skip_if_not_linux
     async def test_kills_a_background_child_left_in_the_group_after_a_clean_exit(self):

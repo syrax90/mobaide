@@ -27,12 +27,13 @@ fun CreateOrEditTemplateDialog(
     target: TemplateDto?,
     onSave: (name: String, body: String) -> Unit,
     onDismiss: () -> Unit,
+    saving: Boolean = false,
 ) {
     var name by remember(target?.template_id) { mutableStateOf(target?.name ?: "") }
     var body by remember(target?.template_id) { mutableStateOf(target?.body ?: "") }
 
     PixelAlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = { Text(if (target == null) "New template" else "Edit template") },
         text = {
             Column {
@@ -70,11 +71,11 @@ fun CreateOrEditTemplateDialog(
         confirmButton = {
             PixelTextButton(
                 onClick = { onSave(name.trim(), body) },
-                enabled = name.trim().isNotEmpty() && body.isNotEmpty(),
+                enabled = !saving && name.trim().isNotEmpty() && body.isNotEmpty(),
             ) { Text("Save") }
         },
         dismissButton = {
-            PixelTextButton(onClick = onDismiss) { Text("Cancel") }
+            PixelTextButton(onClick = onDismiss, enabled = !saving) { Text("Cancel") }
         },
     )
 }

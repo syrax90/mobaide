@@ -3,6 +3,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent } from '../api/agentRepository';
+import { fakeEventTarget } from '../realtime/__testing__/fakeEventTarget';
 import { FakeSocket } from '../realtime/__testing__/fakeSocket';
 import type { SecureSocketRequest } from './secureConnect';
 
@@ -63,7 +64,7 @@ let stopHints: (() => void) | null = null;
 
 beforeEach(() => {
   vi.stubGlobal('IDBKeyRange', IDBKeyRange);
-  vi.stubGlobal('window', { location: { origin: 'https://app.test' } });
+  vi.stubGlobal('window', { ...fakeEventTarget(), location: { origin: 'https://app.test' } });
   fetched = [];
   vi.stubGlobal('fetch', (request: Request) => {
     fetched.push(request);

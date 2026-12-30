@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -62,7 +61,6 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import com.mobaide.app.data.network.dto.CloudVoiceStatus
 import com.mobaide.app.data.network.dto.VoiceCapability
 import com.mobaide.app.data.network.dto.VoiceErrorInfo
 import com.mobaide.app.data.network.dto.VoiceHostInfo
@@ -83,9 +81,10 @@ import com.mobaide.app.ui.common.pixel.PixelBlinkCursor
 import com.mobaide.app.ui.common.pixel.PixelBottomSheet
 import com.mobaide.app.ui.common.pixel.PixelButton
 import com.mobaide.app.ui.common.pixel.PixelButtonStyle
-import com.mobaide.app.ui.common.pixel.PixelCheckbox
+import com.mobaide.app.ui.common.pixel.PixelCheckboxRow
 import com.mobaide.app.ui.common.pixel.PixelIconButton
 import com.mobaide.app.ui.common.pixel.PixelProgressBar
+import com.mobaide.app.ui.common.pixel.PixelSettingsSection
 import com.mobaide.app.ui.common.pixel.PixelTextButton
 import com.mobaide.app.ui.common.pixel.pixelFrame
 import com.mobaide.app.ui.theme.MobaideTheme
@@ -659,16 +658,12 @@ internal fun ShowMicToggle(
     onShowMicChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .toggleable(value = !micHidden, role = Role.Checkbox, onValueChange = onShowMicChange)
-            .testTag("voice_show_mic_checkbox"),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PixelCheckbox(checked = !micHidden, onCheckedChange = null)
-        Text("Show the mic in the command field", style = MaterialTheme.typography.bodyMedium)
-    }
+    PixelCheckboxRow(
+        label = "Show the mic in the command field",
+        checked = !micHidden,
+        onCheckedChange = onShowMicChange,
+        modifier = modifier.testTag("voice_show_mic_checkbox"),
+    )
 }
 
 /** The enable sheet offers cleanup once voice is on its way or ready. */
@@ -693,26 +688,18 @@ fun VoiceCleanupToggle(
     modifier: Modifier = Modifier,
 ) {
     var noticeOpen by rememberSaveable { mutableStateOf(false) }
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .toggleable(
-                value = checked,
-                role = Role.Checkbox,
-                onValueChange = { on ->
-                    when {
-                        !on -> onCheckedChange(false)
-                        noticeSeen -> onCheckedChange(true)
-                        else -> noticeOpen = true
-                    }
-                },
-            )
-            .testTag("voice_cleanup_checkbox"),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PixelCheckbox(checked = checked, onCheckedChange = null)
-        Text(VoiceCleanupCopy.TOGGLE_LABEL, style = MaterialTheme.typography.bodyMedium)
-    }
+    PixelCheckboxRow(
+        label = VoiceCleanupCopy.TOGGLE_LABEL,
+        checked = checked,
+        onCheckedChange = { on ->
+            when {
+                !on -> onCheckedChange(false)
+                noticeSeen -> onCheckedChange(true)
+                else -> noticeOpen = true
+            }
+        },
+        modifier = modifier.testTag("voice_cleanup_checkbox"),
+    )
     if (noticeOpen) {
         PixelAlertDialog(
             onDismissRequest = { noticeOpen = false },
@@ -836,13 +823,7 @@ fun VoiceSettingsSection(
             embedded = embedded,
         )
     }
-    Column(
-        modifier = modifier
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .testTag("voice_settings_section"),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(text = "Voice input", style = MaterialTheme.typography.titleMedium)
+    PixelSettingsSection(title = "Voice input", modifier = modifier.testTag("voice_settings_section")) {
         if (cloud != null) {
             VoiceEngineSetting(
                 route = state.route,

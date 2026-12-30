@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 import websockets
 
-from mock_mobile_client import FRAME_INPUT, MockMobileClient
+from mock_mobile_client import FRAME_INPUT, FRAME_OUTPUT, FRAME_REPLAY_END, MockMobileClient
 
 pytestmark = pytest.mark.timeout(240)
 
@@ -109,15 +109,43 @@ def _session_state(client, agent_id, token, session_id) -> str | None:
     return None
 
 
-async def _type_line(client, agent_id, session_id, token, line: bytes) -> None:
-    """Wait for the CLI's marker, then type ``line`` and Enter. Call it right
-    after the session is made: a marker already in the replay is not seen."""
-    await client.drive_session(
-        agent_id, session_id, token, frame=[], expect=READY, io_timeout=30.0
-    )
+async def _await_ready(ws, timeout: float = 30.0) -> None:
+    """Read until the CLI's marker has arrived and the replay has ended. The
+    marker counts in the replay too: the CLI can print it before the attach."""
+    buf = bytearray()
+    replay_ended = False
+
+    async def _loop() -> None:
+        nonlocal replay_ended
+        while READY not in buf or not replay_ended:
+            msg = await ws.recv()
+            if isinstance(msg, str) or not msg:
+                continue
+            if msg[:1] == FRAME_OUTPUT:
+                buf.extend(msg[1:])
+            elif msg[:1] == FRAME_REPLAY_END:
+                replay_ended = True
+
+    try:
+        await asyncio.wait_for(_loop(), timeout=timeout)
+    except TimeoutError:
+        raise TimeoutError(
+            f"{READY!r} not in the output after {timeout}s; it ends with "
+            f"{bytes(buf[-800:])!r}"
+        ) from None
+
+
+async def _wait_ready(client, agent_id, session_id, token) -> None:
     url = client._session_ws_url(agent_id, session_id, token)
     async with websockets.connect(url, open_timeout=15) as ws:
-        await client._await_replay_end(ws, 15.0)
+        await _await_ready(ws)
+
+
+async def _type_line(client, agent_id, session_id, token, line: bytes) -> None:
+    """Wait for the CLI's marker, then type ``line`` and Enter."""
+    url = client._session_ws_url(agent_id, session_id, token)
+    async with websockets.connect(url, open_timeout=15) as ws:
+        await _await_ready(ws)
         await ws.send(FRAME_INPUT + line + b"\r")
         # Keep the socket open until the process is gone, as an app does.
         try:
@@ -192,9 +220,7 @@ def test_shell_exit_and_user_stop_stay_silent(cli_agent, e2e_stack, tmp_path):
 
             # The user stops a running Codex session.
             stopped_id = _create_cli(client, agent_id, token, "codex", tmp_path)
-            await client.drive_session(
-                agent_id, stopped_id, token, frame=[], expect=READY, io_timeout=30.0
-            )
+            await _wait_ready(client, agent_id, stopped_id, token)
             stop = client.proxy_request(agent_id, token, "DELETE", f"api/sessions/{stopped_id}")
             assert stop.status_code == 204, stop.text
 
@@ -210,7 +236,6 @@ def test_shell_exit_and_user_stop_stay_silent(cli_agent, e2e_stack, tmp_path):
                 )
 
             # Then a CLI exits: its alert comes after any the others raised.
-            # Made now, so its marker comes after the attach, not in the replay.
             last_id = _create_cli(client, agent_id, token, "antigravity", tmp_path)
             await _type_line(client, agent_id, last_id, token, b"quit")
             alert, before = await _ended(events, last_id)

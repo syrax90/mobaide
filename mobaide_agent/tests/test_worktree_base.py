@@ -188,6 +188,7 @@ class TestListWorktreeBases:
     async def test_default_first_then_newest(self, clone):
         resp = await list_worktree_bases(clone, _manager(), last_used=None)
 
+        assert resp.fetch_failed is False
         assert resp.default == "origin/main"
         assert resp.refs[0].ref == "origin/main"
         assert {(r.ref, r.kind) for r in resp.refs} == {
@@ -231,6 +232,7 @@ class TestListWorktreeBases:
         resp = await list_worktree_bases(clone, _manager(), last_used=None)
 
         assert {r.ref for r in resp.refs} >= {"origin/main", "origin/develop"}
+        assert resp.fetch_failed is True
 
     async def test_recent_fetch_is_reused_then_refetched_once_stale(
         self, clone, tmp_path, monkeypatch
@@ -248,30 +250,87 @@ class TestListWorktreeBases:
         assert "origin/fresh" not in {r.ref for r in cached.refs}
         assert "origin/fresh" in {r.ref for r in stale.refs}
 
+    async def test_refresh_fetches_inside_the_reuse_window(self, clone, tmp_path):
+        """The picker's Refresh lists a branch pushed moments after a listing,
+        which a plain listing in the same 30 s still hides."""
+        mgr = _manager()
+        seed = str(tmp_path / "seed")
+        await list_worktree_bases(clone, mgr, last_used=None)
+        run_git_sync(seed, "checkout", "-q", "-b", "fresh")
+        run_git_sync(seed, "push", "-q", "origin", "fresh")
+
+        cached = await list_worktree_bases(clone, mgr, last_used=None)
+        refreshed = await list_worktree_bases(clone, mgr, last_used=None, refresh=True)
+
+        assert "origin/fresh" not in {r.ref for r in cached.refs}
+        assert "origin/fresh" in {r.ref for r in refreshed.refs}
+        assert refreshed.fetch_failed is False
+
 
 class TestRefreshRemotes:
     async def test_concurrent_callers_share_one_fetch(self):
         fetches: list[tuple[str, ...]] = []
         release = asyncio.Event()
 
-        async def fake_fetch(*args: str, cwd: str) -> None:
+        async def fake_fetch(*args: str, cwd: str, skip_backoff: bool = False) -> bool:
             fetches.append(args)
             await release.wait()
+            return True
 
         mgr = _manager()
         with patch("mobaide.linear.worktree._fetch", fake_fetch):
             calls = [asyncio.create_task(mgr.refresh_remotes("/r")) for _ in range(3)]
             await asyncio.sleep(0)
             release.set()
-            await asyncio.gather(*calls)
+            results = await asyncio.gather(*calls)
 
         assert fetches == [("--all", "--prune")]
+        assert results == [True, True, True]
+
+    async def test_force_refetches_inside_the_reuse_window_and_past_the_backoff(self):
+        fetches: list[bool] = []
+
+        async def fake_fetch(*args: str, cwd: str, skip_backoff: bool = False) -> bool:
+            fetches.append(skip_backoff)
+            return True
+
+        mgr = _manager()
+        with patch("mobaide.linear.worktree._fetch", fake_fetch):
+            assert await mgr.refresh_remotes("/r") is True
+            assert await mgr.refresh_remotes("/r") is True
+            assert await mgr.refresh_remotes("/r", force=True) is True
+
+        assert fetches == [False, True]
+
+    async def test_force_joins_a_fetch_already_running(self):
+        """Two fetches in one repo would fail on git's ref locks, so Refresh
+        waits for the running one instead of starting its own."""
+        fetches: list[bool] = []
+        release = asyncio.Event()
+
+        async def fake_fetch(*args: str, cwd: str, skip_backoff: bool = False) -> bool:
+            fetches.append(skip_backoff)
+            await release.wait()
+            return True
+
+        mgr = _manager()
+        with patch("mobaide.linear.worktree._fetch", fake_fetch):
+            plain = asyncio.create_task(mgr.refresh_remotes("/r"))
+            await asyncio.sleep(0)
+            forced = asyncio.create_task(mgr.refresh_remotes("/r", force=True))
+            await asyncio.sleep(0)
+            release.set()
+            results = await asyncio.wait_for(asyncio.gather(plain, forced), timeout=5)
+
+        assert fetches == [False]
+        assert results == [True, True]
 
     async def test_runs_while_a_create_holds_the_repo_lock(self, tmp_path):
         fetches: list[str] = []
 
-        async def fake_fetch(*args: str, cwd: str) -> None:
+        async def fake_fetch(*args: str, cwd: str, skip_backoff: bool = False) -> bool:
             fetches.append(cwd)
+            return True
 
         mgr = _manager()
         root = str(tmp_path)
@@ -286,34 +345,37 @@ class TestRefreshRemotes:
         release = asyncio.Event()
         done = asyncio.Event()
 
-        async def fake_fetch(*args: str, cwd: str) -> None:
+        async def fake_fetch(*args: str, cwd: str, skip_backoff: bool = False) -> bool:
             fetches.append(args)
             await release.wait()
             done.set()
+            return True
 
         mgr = _manager()
         with patch("mobaide.linear.worktree._fetch", fake_fetch), patch(
             "mobaide.linear.worktree._REMOTES_WAIT", 0.01,
         ):
-            await asyncio.wait_for(mgr.refresh_remotes("/r"), timeout=5)
+            # Not fetched yet: the listing must say its remote refs are old.
+            assert await asyncio.wait_for(mgr.refresh_remotes("/r"), timeout=5) is False
             assert fetches == [("--all", "--prune")]
             assert not done.is_set()
 
-            await asyncio.wait_for(mgr.refresh_remotes("/r"), timeout=5)
+            assert await asyncio.wait_for(mgr.refresh_remotes("/r"), timeout=5) is False
             assert fetches == [("--all", "--prune")]
 
             release.set()
             await asyncio.wait_for(done.wait(), timeout=5)
             await asyncio.sleep(0)
-            await asyncio.wait_for(mgr.refresh_remotes("/r"), timeout=5)
+            assert await asyncio.wait_for(mgr.refresh_remotes("/r"), timeout=5) is True
 
         assert fetches == [("--all", "--prune")]
 
     async def test_refetches_once_the_last_fetch_is_stale(self):
         fetches: list[str] = []
 
-        async def fake_fetch(*args: str, cwd: str) -> None:
+        async def fake_fetch(*args: str, cwd: str, skip_backoff: bool = False) -> bool:
             fetches.append(cwd)
+            return True
 
         mgr = _manager()
         with patch("mobaide.linear.worktree._fetch", fake_fetch), patch(
@@ -327,16 +389,17 @@ class TestRefreshRemotes:
     async def test_a_failed_fetch_answers_and_is_not_retried_at_once(self):
         attempts: list[str] = []
 
-        async def failing_fetch(*args: str, cwd: str) -> None:
+        async def failing_fetch(*args: str, cwd: str, skip_backoff: bool = False) -> bool:
             attempts.append(cwd)
             raise OSError("offline")
 
         mgr = _manager()
         with patch("mobaide.linear.worktree._fetch", failing_fetch):
-            await asyncio.wait_for(mgr.refresh_remotes("/r"), timeout=5)
-            await asyncio.wait_for(mgr.refresh_remotes("/r"), timeout=5)
+            first = await asyncio.wait_for(mgr.refresh_remotes("/r"), timeout=5)
+            reused = await asyncio.wait_for(mgr.refresh_remotes("/r"), timeout=5)
 
         assert attempts == ["/r"]
+        assert (first, reused) == (False, False)
 
 
 class TestWorkspacesStoreLastBase:

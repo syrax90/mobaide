@@ -193,6 +193,8 @@ async function mint(agentId: string): Promise<AgentTokenPair | null> {
         mobile_device_name: getDeviceName(),
         platform: DEVICE_PLATFORM,
       },
+      // Bounded like `rotate`: a stalled mint would hold the cross-tab lock.
+      signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
     },
   );
   if (error !== undefined || data === undefined) return null;

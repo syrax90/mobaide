@@ -17,7 +17,9 @@ start, never to a supervisor that exited by itself, whatever the code.
 
 Pure stdlib — never imports ``mobaide`` and never imports ``pywin32``. The
 Scheduled Task action invokes it with whichever Python ``install.ps1``
-resolved at install time; the supervisor must survive partially-staged or
+resolved at install time; on the agent's own Python that is the venv
+``<prefix>/svc/runtime``, which ``mobaide.launcher`` moves to the Python of
+the current release. The supervisor must survive partially-staged or
 rolled-back releases (the release-pinned ``mobaide.launcher`` does the
 crash-loop / rollback work via ``<prefix>/current_version`` rewrites and
 the next supervisor iteration picks up the new version on respawn).

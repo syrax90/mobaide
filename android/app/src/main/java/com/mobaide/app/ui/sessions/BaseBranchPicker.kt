@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -45,6 +48,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.mobaide.app.data.network.dto.WorktreeBaseRef
 import com.mobaide.app.data.network.dto.WorktreeBasesResponse
+import com.mobaide.app.ui.common.pixel.PixelBlinkCursor
 import com.mobaide.app.ui.common.pixel.PixelBottomSheet
 import com.mobaide.app.ui.common.pixel.PixelChip
 import com.mobaide.app.ui.common.pixel.PixelIconButton
@@ -65,6 +69,9 @@ const val BASE_BRANCH_SHEET_TAG = "base_branch_sheet"
 const val BASE_BRANCH_FILTER_TAG = "base_branch_filter"
 const val BASE_BRANCH_DEFAULT_ROW_TAG = "base_branch_row_default"
 const val BASE_BRANCH_ROW_TAG_PREFIX = "base_branch_row_"
+const val BASE_BRANCH_REFRESH_TAG = "base_branch_refresh"
+const val BASE_BRANCH_REFRESHING_TAG = "base_branch_refreshing"
+const val BASE_BRANCH_NOTICE_TAG = "base_branch_notice"
 
 internal const val DEFAULT_BRANCH_LABEL = "Default branch"
 
@@ -73,6 +80,13 @@ internal fun filterBaseRefs(refs: List<WorktreeBaseRef>, query: String): List<Wo
     val needle = query.trim()
     if (needle.isEmpty()) return refs
     return refs.filter { it.ref.contains(needle, ignoreCase = true) }
+}
+
+/** Why the sheet's list may be out of date, or null when it is current. */
+internal fun baseBranchNotice(load: BaseBranchesLoad.Loaded): String? = when {
+    load.refreshFailed -> "Couldn't refresh branches. Showing the previous list."
+    load.response.fetch_failed -> "Couldn't fetch all remotes. Remote branches may be out of date."
+    else -> null
 }
 
 /** "5m ago" from the agent's ISO-8601 commit time, or null when it is absent or unreadable. */
@@ -163,6 +177,9 @@ internal fun BaseBranchField(
 internal fun BaseBranchSheet(
     response: WorktreeBasesResponse,
     selected: String?,
+    refreshing: Boolean,
+    notice: String?,
+    onRefresh: () -> Unit,
     onSelect: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -176,6 +193,9 @@ internal fun BaseBranchSheet(
         BaseBranchList(
             response = response,
             selected = selected,
+            refreshing = refreshing,
+            notice = notice,
+            onRefresh = onRefresh,
             onSelect = { ref ->
                 onSelect(ref)
                 scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
@@ -187,7 +207,10 @@ internal fun BaseBranchSheet(
     }
 }
 
-/** The sheet body; `internal` so a test can compose it without a sheet window. */
+/**
+ * The sheet body; `internal` so a test can compose it without a sheet window.
+ * Refresh keeps the list on screen and swaps it when the agent answers.
+ */
 @Composable
 internal fun BaseBranchList(
     response: WorktreeBasesResponse,
@@ -195,7 +218,10 @@ internal fun BaseBranchList(
     onSelect: (String?) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
-    now: Instant = remember { Instant.now() },
+    refreshing: Boolean = false,
+    notice: String? = null,
+    onRefresh: () -> Unit = {},
+    now: Instant = remember(response) { Instant.now() },
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     val filtered = remember(response.refs, query) { filterBaseRefs(response.refs, query) }
@@ -215,8 +241,35 @@ internal fun BaseBranchList(
                 text = "Base branch",
                 style = MaterialTheme.typography.titleMedium.copy(fontFamily = ChromeFontFamily),
                 color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
             )
+            if (refreshing) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clearAndSetSemantics { contentDescription = "Refreshing branches" }
+                        .testTag(BASE_BRANCH_REFRESHING_TAG),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PixelBlinkCursor(height = 18.dp)
+                }
+            } else {
+                PixelIconButton(
+                    Icons.Default.Refresh,
+                    "Refresh branches",
+                    onClick = onRefresh,
+                    modifier = Modifier.testTag(BASE_BRANCH_REFRESH_TAG),
+                )
+            }
             PixelIconButton(Icons.Default.Close, "Close", onClick = onClose)
+        }
+        if (notice != null) {
+            Text(
+                text = notice,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag(BASE_BRANCH_NOTICE_TAG),
+            )
         }
         OutlinedTextField(
             colors = PixelTextFieldDefaults.colors(),
@@ -353,6 +406,15 @@ private fun BaseBranchPreviewContent() {
             selected = "origin/develop",
             onSelect = {},
             onClose = {},
+            now = Instant.parse("2026-11-09T12:00:00Z"),
+        )
+        BaseBranchList(
+            response = previewResponse.copy(fetch_failed = true),
+            selected = null,
+            onSelect = {},
+            onClose = {},
+            refreshing = true,
+            notice = baseBranchNotice(BaseBranchesLoad.Loaded(previewResponse.copy(fetch_failed = true))),
             now = Instant.parse("2026-11-09T12:00:00Z"),
         )
     }

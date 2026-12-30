@@ -45,6 +45,10 @@ const { markSessionsSynced, resetSessionsSynced } = await import(
 );
 const { useToastStore } = await import('../../stores/toastStore');
 const { useSessionGone } = await import('./useSessionGone');
+const { setTerminalEvictor } = await import('../../terminal/terminalEviction');
+
+/** What the eject reports gone, through the seam the terminal store fills. */
+let evicted: [string, readonly string[]][] = [];
 
 const session = (sessionId: string): SessionResponse =>
   sessionResponseSchema.parse({
@@ -55,19 +59,24 @@ const session = (sessionId: string): SessionResponse =>
 
 let client: QueryClient;
 
-function Harness() {
-  useSessionGone('a1', 's1');
+function Harness({ sessionId }: { sessionId: string }) {
+  useSessionGone('a1', sessionId);
   return <span data-testid="location">{useLocation().pathname}</span>;
 }
 
-function renderHarness() {
-  return render(
+/** The screen at one session; `rerender` swaps the route without a remount. */
+function screenAt(sessionId: string) {
+  return (
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/agents/a1/sessions/s1']}>
-        <Harness />
+        <Harness sessionId={sessionId} />
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+}
+
+function renderHarness() {
+  return render(screenAt('s1'));
 }
 
 const currentPath = (): string | null => screen.getByTestId('location').textContent;
@@ -77,6 +86,10 @@ const markSynced = () => markSessionsSynced('a1');
 beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   api.sessions = [];
+  evicted = [];
+  setTerminalEvictor((agentId, sessionIds) => {
+    evicted.push([agentId, sessionIds]);
+  });
 });
 
 afterEach(() => {
@@ -84,6 +97,7 @@ afterEach(() => {
   client.clear();
   resetSessionsSynced();
   useToastStore.setState({ toasts: [] });
+  setTerminalEvictor(null);
 });
 
 describe('useSessionGone', () => {
@@ -99,6 +113,9 @@ describe('useSessionGone', () => {
     expect(useToastStore.getState().toasts.map((toast) => toast.message)).toEqual([
       'That session has ended.',
     ]);
+    // No snapshot will ever report it removed, so the eject marks the model the
+    // screen built for it.
+    expect(evicted).toEqual([['a1', ['s1']]]);
   });
 
   it('stays put while the list is not agent-authoritative', async () => {
@@ -151,6 +168,48 @@ describe('useSessionGone', () => {
       expect(currentPath()).toBe('/agents/a1/sessions/s1');
     });
 
+    act(() => {
+      client.setQueryData(queryKeys.sessions('a1'), []);
+    });
+
+    expect(currentPath()).toBe('/agents/a1/sessions/s1');
+    expect(useToastStore.getState().toasts).toEqual([]);
+    // The ending reaches the store as a snapshot removal; the screen does not
+    // report it a second time.
+    expect(evicted).toEqual([]);
+  });
+
+  it('checks the next session afresh when the route swaps without a remount', async () => {
+    // A notification tap navigates terminal to terminal: the params change and
+    // this hook stays mounted. The latch that s1 was seen alive must not keep
+    // the user on a session the synced list does not name.
+    markSynced();
+    client.setQueryData(queryKeys.sessions('a1'), [session('s1')]);
+    const { rerender } = renderHarness();
+    await waitFor(() => {
+      expect(currentPath()).toBe('/agents/a1/sessions/s1');
+    });
+
+    rerender(screenAt('s2'));
+
+    await waitFor(() => {
+      expect(currentPath()).toBe('/');
+    });
+    expect(useToastStore.getState().toasts.map((toast) => toast.message)).toEqual([
+      'That session has ended.',
+    ]);
+  });
+
+  it('keeps the user on the next session when the list names it', async () => {
+    markSynced();
+    client.setQueryData(queryKeys.sessions('a1'), [session('s1'), session('s2')]);
+    const { rerender } = renderHarness();
+    await waitFor(() => {
+      expect(currentPath()).toBe('/agents/a1/sessions/s1');
+    });
+
+    rerender(screenAt('s2'));
+    // Then s2 ends under the user: seen alive on this route, so it stays.
     act(() => {
       client.setQueryData(queryKeys.sessions('a1'), []);
     });

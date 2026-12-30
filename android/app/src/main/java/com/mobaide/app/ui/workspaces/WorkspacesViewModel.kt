@@ -404,11 +404,15 @@ class WorkspacesViewModel @Inject constructor(
     }
 
     fun onSwipeDelete(workspace: WorkspaceInfo) {
-        if (_uiState.value.busyWorkspaceNames.contains(workspace.name)) {
-            _uiState.update { it.copy(pendingDelete = workspace) }
+        // The UNDO snapshot comes from the current list, not the caller's copy,
+        // which can predate an edit of this workspace.
+        val state = _uiState.value
+        val current = state.workspaces.firstOrNull { it.name == workspace.name } ?: workspace
+        if (state.busyWorkspaceNames.contains(current.name)) {
+            _uiState.update { it.copy(pendingDelete = current) }
             return
         }
-        performDelete(workspace, announceUndo = true)
+        performDelete(current, announceUndo = true)
     }
 
     fun confirmBusyDelete() {

@@ -348,6 +348,71 @@ final class AutoScanDetailModelTests: XCTestCase {
         XCTAssertTrue(model.stopped)
         XCTAssertEqual(model.logLines.count, 1)
     }
+
+    // MARK: - A reconnect that lands on a new run
+
+    func testAReconnectSnapshotOfANewRunClearsTheLogAndResumesWithNoCursor() async throws {
+        let stack = try await liveModel(listedRun: 1.5)
+        defer { stack.runTask.cancel() }
+        let model = stack.model
+        let first = try await stack.sockets.connection(1)
+
+        // The socket drops; the run ends and a new one starts while it is down.
+        first.emit(.closed(code: 1006, reason: ""))
+        let second = try await stack.sockets.connection(2)
+        second.emit(.opened)
+        await waitUntil { !second.sentTexts.isEmpty }
+        XCTAssertEqual(resumeMap(second.sentTexts.first)?["p"] as? Int64, 5)
+        second.emit(.text(#"{"type":"snapshot","data":{"scans":[\#(scanJSON(startedAt: 2.5))],"events":{}}}"#))
+
+        let third = try await stack.sockets.connection(3)
+        XCTAssertTrue(model.logLines.isEmpty)
+        XCTAssertNil(model.instance)
+        XCTAssertFalse(model.stopped)
+        third.emit(.opened)
+        await waitUntil { !third.sentTexts.isEmpty }
+        let resume = try XCTUnwrap(resumeMap(third.sentTexts.first))
+        XCTAssertTrue(resume.isEmpty, "the new run's seq starts at 1, so the old cursor must not carry over")
+
+        third.emit(.text(#"{"type":"snapshot","data":{"scans":[\#(scanJSON(startedAt: 2.5))],"events":{}}}"#))
+        third.emit(.text(wsEvent(seq: 1, type: "log", payload: #"{"line":"new run","level":"info","ansi":false}"#)))
+        await waitUntil { model.logLines.count == 1 }
+        XCTAssertEqual(model.logLines.map { String($0.text.characters) }, ["new run"])
+        XCTAssertEqual(model.instance?.started_at, 2.5)
+        let noFourthSocket = await stack.sockets.assertNoConnection(beyond: 3)
+        XCTAssertTrue(noFourthSocket, "the restarted stream's own snapshot of the same run must not restart again")
+    }
+
+    func testAReconnectSnapshotOfTheSameRunKeepsTheStreamAndTheLog() async throws {
+        let stack = try await liveModel(listedRun: 1.5)
+        defer { stack.runTask.cancel() }
+        let model = stack.model
+        let first = try await stack.sockets.connection(1)
+
+        first.emit(.closed(code: 1006, reason: ""))
+        let second = try await stack.sockets.connection(2)
+        second.emit(.opened)
+        await waitUntil { !second.sentTexts.isEmpty }
+        second.emit(.text(#"{"type":"snapshot","data":{"scans":[\#(scanJSON(startedAt: 1.5))],"events":{}}}"#))
+        second.emit(.text(wsEvent(seq: 5, type: "log", payload: #"{"line":"old run","level":"info","ansi":false}"#)))
+        second.emit(.text(wsEvent(seq: 6, type: "log", payload: #"{"line":"after reconnect","level":"info","ansi":false}"#)))
+        await waitUntil { model.logLines.count == 2 }
+
+        XCTAssertEqual(model.logLines.map { String($0.text.characters) }, ["old run", "after reconnect"])
+        let noNewSocket = await stack.sockets.assertNoConnection(beyond: 2)
+        XCTAssertTrue(noNewSocket)
+    }
+
+    func testASnapshotOfANewRunBeforeAnyEventIsNotARestart() async {
+        // No cursor yet: nothing would be dropped, so the snapshot is adopted as is.
+        let model = makeModel()
+        await model.handle(.snapshot(scans: [instance()], events: [:]))
+        let newRun = AutoScanInstanceDto(workspace_name: "p", status: "scanning", started_at: 2.5,
+                                         last_activity_at: 2.5, next_scan_at: nil, cycle_number: 1)
+        await model.handle(.snapshot(scans: [newRun], events: ["p": [logFrame(seq: 1, line: "first").parsedEvent]]))
+        XCTAssertEqual(model.instance?.started_at, 2.5)
+        XCTAssertEqual(model.logLines.count, 1)
+    }
 }
 
 private extension AutoScanFrame {

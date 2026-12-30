@@ -796,6 +796,39 @@ and that the user then removes from the queue turns them on again too.
 folds it into a steps row, and the client cap does not drop it as a finished
 step. Inside a subagent card, a card shows as a tool row with its text version.
 
+### Dev-server preview (#1139)
+
+**Preview…** in the `⋯` menu of the chat and terminal screens. Behaviour and
+texts are in docs/features.md, "Dev-server Preview"; Android and web hold the
+same rules.
+
+- **Data.** `Models/PreviewDto.swift`; `AgentAPI` has the grant routes and
+  the switch (they take the request channel for an enrolled device like every
+  agent call), plus `getRelayVersion()` and `launchPreview(grantId:path:)`,
+  which go to the relay itself with the agent token and never take the request
+  channel. `Data/Repository/PreviewRepository.swift` keeps the
+  `previews.changed` snapshot; `AppContainer` starts it before the event bus.
+- **UI.** `UI/Preview/`: `PreviewModel` (one per session screen),
+  `PreviewSheet`, `PreviewPresenter` (the sheet, the Safari sheet and the
+  link alert) and `PreviewMenuItem`. A launch link opens in `SafariView`
+  (`SFSafariViewController`), never in a web view. When the preview sheet is
+  open, the Safari sheet is presented from it, because a second sheet from the
+  screen would collide with it.
+- **Links.** `ChatScreen` sets one `OpenURLAction` on the timeline, built
+  once so the `.equatable()` timeline sees the same value. `Text` links and
+  `Link` rows use it. `SelectableText` routes a link tap through the same
+  `openURL` with `textView(_:primaryActionFor:defaultAction:)`.
+  Foundation's Markdown parser does not turn a bare `http://[::1]:<port>`
+  into a link.
+- **Agent settings.** `UI/Settings/PreviewsSettingSection.swift`: the "Allow
+  previews" switch and the open previews of the computer with **Stop**.
+  `KeepAwakeModel.load()` probes `capabilities.agent_settings.previews` with
+  the other agent-settings capabilities. A preview whose session is not in the
+  synced session list shows "Session closed". On a computer in strict mode the
+  agent answers `409 unencrypted_consent_required`; the switch then stays on
+  while an alert asks, and the request goes again with `accept_unencrypted`
+  only after **Allow**. **Cancel** puts the switch back, and nothing is stored.
+
 ## Layout
 
 ```

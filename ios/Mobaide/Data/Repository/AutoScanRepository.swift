@@ -101,6 +101,10 @@ final class AutoScanRepository {
     }
 
     // MARK: - Optimistic mutations (rolled back on failure)
+    //
+    // Each mutation reads `computerEpoch` before its request. When the computer
+    // changed during the request, the answer is still returned or thrown, but
+    // it does not touch the list of the next computer and raises no toast.
 
     func startScan(workspaceName: String, claudeOptions: ClaudeOptionsModel? = nil) async throws {
         try await startScan(StartScanRequest(workspace_name: workspaceName, claude_options: claudeOptions))
@@ -109,6 +113,7 @@ final class AutoScanRepository {
     func startScan(_ request: StartScanRequest) async throws {
         let workspaceName = request.workspace_name
         let previous = currentList
+        let epoch = computerEpoch
         if !currentList.scans.contains(where: { $0.workspace_name == workspaceName }) {
             let now = Date().timeIntervalSince1970
             let placeholder = AutoScanInstanceDto(
@@ -124,34 +129,35 @@ final class AutoScanRepository {
         do {
             try await agentAPI.startAutoScan(request)
         } catch let error as APIError where error.code == 409 {
-            rollback(previous, message: "Auto scan is already running for \(workspaceName).")
+            rollback(previous, epoch: epoch, message: "Auto scan is already running for \(workspaceName).")
             throw AutoScanStartError.alreadyRunning(workspaceName: workspaceName)
         } catch let error as APIError where error.code == 429 {
-            rollback(previous, message: "Auto scan capacity reached (max \(previous.max_scans)).")
+            rollback(previous, epoch: epoch, message: "Auto scan capacity reached (max \(previous.max_scans)).")
             throw AutoScanStartError.capacity(maxScans: previous.max_scans)
         } catch let error as APIError where error.code == 400 {
             // The wizard shows the detail next to its Start button, so no toast.
-            setList(previous)
+            if epoch == computerEpoch { setList(previous) }
             throw AutoScanStartError.rejected(
                 detail: ConflictDetail.stringOrNil(from: error.errorBody)
                     ?? "The PC refused to start the scan (HTTP 400)."
             )
         } catch {
-            rollback(previous, message: "Failed to start auto scan for \(workspaceName).")
+            rollback(previous, epoch: epoch, message: "Failed to start auto scan for \(workspaceName).")
             throw error
         }
     }
 
     func stopScan(workspaceName: String) async throws {
         let previous = currentList
+        let epoch = computerEpoch
         setScans(currentList.scans.filter { $0.workspace_name != workspaceName })
         do {
             try await agentAPI.stopAutoScan(workspaceName: workspaceName)
         } catch let error as APIError where error.code == 404 {
-            dropNotRunning(previous, workspaceName: workspaceName, verb: "stop")
+            dropNotRunning(previous, epoch: epoch, workspaceName: workspaceName, verb: "stop")
             throw error
         } catch {
-            rollback(previous, message: "Failed to stop auto scan for \(workspaceName).")
+            rollback(previous, epoch: epoch, message: "Failed to stop auto scan for \(workspaceName).")
             throw error
         }
     }
@@ -159,24 +165,27 @@ final class AutoScanRepository {
     @discardableResult
     func runNow(workspaceName: String) async throws -> RunNowResponse {
         let previous = currentList
+        let epoch = computerEpoch
         setScans(currentList.scans.map { $0.workspace_name == workspaceName ? $0.replacingNextScanAt(nil) : $0 })
         do {
             let response = try await agentAPI.runAutoScanNow(workspaceName: workspaceName)
+            guard epoch == computerEpoch else { return response }
             setScans(currentList.scans.map {
                 $0.workspace_name == workspaceName ? $0.replacingNextScanAt(response.next_scan_at) : $0
             })
             return response
         } catch let error as APIError where error.code == 404 {
-            dropNotRunning(previous, workspaceName: workspaceName, verb: "run")
+            dropNotRunning(previous, epoch: epoch, workspaceName: workspaceName, verb: "run")
             throw error
         } catch {
-            rollback(previous, message: "Failed to run auto scan now for \(workspaceName).")
+            rollback(previous, epoch: epoch, message: "Failed to run auto scan now for \(workspaceName).")
             throw error
         }
     }
 
     /// A 404: the PC no longer runs the scan, so its row goes instead of coming back.
-    private func dropNotRunning(_ list: AutoScanListResponse, workspaceName: String, verb: String) {
+    private func dropNotRunning(_ list: AutoScanListResponse, epoch: Int, workspaceName: String, verb: String) {
+        guard epoch == computerEpoch else { return }
         setList(list)
         setScans(currentList.scans.filter { $0.workspace_name != workspaceName })
         errorBroadcaster.emit(AutoScanUiError(message: Self.notRunningMessage(verb: verb)))
@@ -187,7 +196,8 @@ final class AutoScanRepository {
         "Cannot \(verb) the scan: it is no longer running on the PC."
     }
 
-    private func rollback(_ list: AutoScanListResponse, message: String) {
+    private func rollback(_ list: AutoScanListResponse, epoch: Int, message: String) {
+        guard epoch == computerEpoch else { return }
         setList(list)
         errorBroadcaster.emit(AutoScanUiError(message: message))
     }

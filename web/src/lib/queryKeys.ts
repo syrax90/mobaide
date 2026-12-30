@@ -170,6 +170,15 @@ export const queryKeys = {
    */
   agentCustomTypesSupport: (agentId: string) =>
     ['agent', agentId, 'capabilities', 'custom-agent-types'] as const,
+  /**
+   * The dev-server previews of one agent, with the port hints of one session
+   * (`null`: none). `previews.changed` writes the grants and the state into
+   * every entry of the agent; the hints come from the GET alone.
+   */
+  previews: (agentId: string, sessionId: string | null) =>
+    ['agent', agentId, 'previews', sessionId] as const,
+  /** Every `previews` entry of one agent, for the event that patches them all. */
+  previewsOfAgent: (agentId: string) => ['agent', agentId, 'previews'] as const,
   /** "Continue a session": one chat agent's stored sessions, in one folder or all (`null`). */
   chatStoredSessions: (agentId: string, kind: string, cwd: string | null) =>
     ['agent', agentId, 'chat-stored', kind, cwd] as const,

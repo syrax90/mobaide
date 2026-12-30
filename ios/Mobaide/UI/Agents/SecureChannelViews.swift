@@ -273,7 +273,7 @@ struct SecureChannelSection: View {
                     }
                     SecureChannelActionButton(
                         state: state,
-                        onSecure: { requestScan(agentId) },
+                        onSecure: { container.secureConnectedAgent(router) },
                         onRetry: { container.secureChannelStatus.retry() }
                     )
                 }
@@ -283,11 +283,6 @@ struct SecureChannelSection: View {
             }
             .pixelFormSection()
         }
-    }
-
-    private func requestScan(_ agentId: String) {
-        container.secureChannelStatus.requestScan(agentId: agentId)
-        router.popToRoot()
     }
 }
 
@@ -321,12 +316,7 @@ struct SecureChannelBlockBanner: View {
             SecureChannelDetail(state: state)
             SecureChannelActionButton(
                 state: state,
-                onSecure: {
-                    if let agentId = container.tokenStore.getAgentId() {
-                        container.secureChannelStatus.requestScan(agentId: agentId)
-                    }
-                    router.popToRoot()
-                },
+                onSecure: { container.secureConnectedAgent(router) },
                 onRetry: { container.secureChannelStatus.retry() }
             )
         }
@@ -335,6 +325,14 @@ struct SecureChannelBlockBanner: View {
 }
 
 extension AppContainer {
+    /// "Secure this computer" for the connected computer: its steps open on the agents list.
+    func secureConnectedAgent(_ router: Router) {
+        if let agentId = tokenStore.getAgentId() {
+            secureChannelStatus.requestScan(agentId: agentId)
+        }
+        router.popToRoot()
+    }
+
     /// The secure channel state of the connected computer when it blocks the
     /// connection, else nil.
     var connectedAgentSecureBlock: SecureChannelState? {

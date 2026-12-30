@@ -8,12 +8,15 @@ import com.mobaide.app.data.repository.PasswordResetOutcome
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -37,8 +40,10 @@ class ForgotPasswordViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(ForgotPasswordUiState())
     val uiState: StateFlow<ForgotPasswordUiState> = _uiState.asStateFlow()
 
-    private val _navEvents = MutableSharedFlow<ForgotPasswordNavEvent>(extraBufferCapacity = 1)
-    val navEvents: SharedFlow<ForgotPasswordNavEvent> = _navEvents.asSharedFlow()
+    // A Channel buffers the event while the screen is recreated (rotation, fold),
+    // where a SharedFlow with no collector would drop it.
+    private val _navEvents = Channel<ForgotPasswordNavEvent>(Channel.BUFFERED)
+    val navEvents: Flow<ForgotPasswordNavEvent> = _navEvents.receiveAsFlow()
 
     private val _errorEvents = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val errorEvents: SharedFlow<String> = _errorEvents.asSharedFlow()
@@ -64,7 +69,7 @@ class ForgotPasswordViewModel @Inject constructor(
                     PasswordResetOutcome.Sent -> {
                         _uiState.update { it.copy(isSending = false) }
                         _errorEvents.tryEmit(GENERIC_SENT_MESSAGE)
-                        _navEvents.tryEmit(ForgotPasswordNavEvent.CodeSent(trimmed))
+                        _navEvents.trySend(ForgotPasswordNavEvent.CodeSent(trimmed))
                     }
                     is PasswordResetOutcome.RateLimited -> {
                         _uiState.update { it.copy(isSending = false) }

@@ -22,6 +22,7 @@ The **"Production (central server on a VPS)"** section below is the recommended 
   - [Security response headers](#security-response-headers)
   - [Client IP behind Caddy](#client-ip-behind-caddy)
   - [Google Ads conversion upload ("Agent paired")](#google-ads-conversion-upload-agent-paired)
+  - [Dev-server previews](#dev-server-previews)
   - [Rollback](#rollback)
   - [Verify](#verify)
 - [Per-machine agent deployment](#per-machine-agent-deployment)
@@ -110,7 +111,9 @@ python deploy/prod/deploy_central.py --force                      # allow dirty 
 ├── docker-compose.prod.yml      # synced from deploy/prod/ each run
 ├── Caddyfile                    # copied from deploy/prod/Caddyfile.<TlsMode>
 ├── .env                         # secrets, chmod 600, NEVER synced
-├── tls/                         # origin-cert.pem/key only for CloudflareOrigin mode
+├── tls/                         # origin-cert.pem/key only for CloudflareOrigin mode;
+│                                #   preview-cert.pem/key when dev-server previews are on
+├── preview.d/                   # preview.caddy when previews are on, else empty (see Dev-server previews)
 ├── central_server/              # current source (synced from repo)
 ├── central_server.prev/         # previous source (kept for rollback)
 ├── www/                         # browser SPA, served by Caddy at app.mobaide.com
@@ -152,10 +155,11 @@ It then runs `caddy reload` inside the caddy container after `compose up`. Compo
 
 `stream_close_delay` on both proxied site blocks (apex/api and app.mobaide.com) does **not** spare established WebSockets from a reload. It buys a 5-minute grace and then closes every stream registered against the unloaded config, all on one timer. So a reload that actually swaps config is a *deferred* mass disconnect, not a free one. A reload that changes nothing (`config is unchanged`) costs nothing.
 
-That is why `--force` is used **only in `CloudflareOrigin` mode**.
+That is why `--force` is used **only in `CloudflareOrigin` mode, or when the preview site is installed**.
 
 - **`CloudflareOrigin`:** forcing is unavoidable, because swapping `tls/origin-*.pem` in place leaves the config byte-identical and a plain reload keeps serving the old certificate — see [TLS certificates](#tls-certificates).
 - **`LetsEncrypt`:** this mode loads no certificate from a path at all (that Caddyfile has zero `tls` directives). Forcing there would buy nothing and would turn every no-op deploy into a disconnect of every agent tunnel and client socket.
+- **Previews on (either mode):** the preview site loads `tls/preview-*.pem` by path, so the same reasoning as `CloudflareOrigin` applies.
 
 ### TLS certificates
 
@@ -166,6 +170,7 @@ Which host gets its certificate from where:
 | `mobaide.com`, `api.mobaide.com` | Caddy, ACME HTTP-01 | Cloudflare Origin CA, loaded from `/opt/mobaide/tls/` |
 | `www.mobaide.com` | Caddy, ACME HTTP-01 | Cloudflare Origin CA (must be an explicit SAN) |
 | `app.mobaide.com` | Caddy, ACME HTTP-01 | Caddy, ACME HTTP-01 — **conditionally**, see below |
+| `<label>.<PREVIEW_DOMAIN>` (only when previews are on) | Cloudflare Origin CA for `*.<PREVIEW_DOMAIN>`, loaded from `/opt/mobaide/tls/preview-*.pem` | Same |
 
 #### The origin certificate must not be a wildcard
 
@@ -330,6 +335,8 @@ The relay emits a `monitoring.sample` structured log line every 60 s (`MONITORIN
 - routing gauges (`agents_online`, `mobile_sockets`, `user_sockets`, `users_connected`, `attached_sessions`, `agent_queue_depth_max`/`_total`)
 - cumulative per-site send-queue drop counters (`queue_drops`, `queue_drops_total`). `agent_to_mobile` counts every frame the relay could not queue for a mobile socket. `stream_desync_close` counts the `session_io` sockets the relay closed with 4013 because of such a drop; each one also logs one `relay.stream_desync` WARN line. A steady rise in `stream_desync_close` means reconnect replays are looping (see PROTOCOL.md, close code 4013).
 - `secure_closes`: secure connections that ended with a code from 4020 to 4027, keyed `{code}|{platform}`
+- dev-server previews: `preview_bytes_in`, `preview_bytes_out`, `preview_frames_in`, `preview_streams_opened`, `preview_stream_resets`, `preview_budget_refusals`, `preview_header_refusals`, `preview_sockets_stalled`, `preview_violations` (totals since start) and `preview_sockets`, `preview_streams` (now). `preview_bytes_in` and `preview_bytes_out` are all bytes that the relay wrote to and read from the agents' preview sockets, with headers and control frames. `preview_frames_in` counts the messages that agents sent there: compare it with `loop_lag_ms_*` to see whether a rate limit is needed. `preview_header_refusals` counts requests that got 431, `preview_sockets_stalled` preview sockets that ended while the agent took nothing for more than 10 s, and `preview_violations` those that closed because the agent sent what a correct agent cannot send. All are 0 while previews are off.
+- memory of dev-server previews (see [Dev-server previews](#dev-server-previews)): `preview_held_bytes` and `preview_upgrades` (now), `preview_held_bytes_peak` and `preview_held_bytes_account_peak` (the highest total and the highest count of one account since start), `preview_account_waits` (how often an account reached its mark), `preview_upgrade_waits` (WebSocket handshakes that waited for a place) and `preview_relay_full_resets` (streams that ended because the relay was above its mark). Set the marks from the peaks.
 
 The table `secure_channel_daily` holds the secure connections that opened and the ends by close code, for each device and UTC day. The relay writes it once a minute and deletes rows after 35 days. To print the numbers of gate G2, run the read-only report from your machine:
 
@@ -358,7 +365,7 @@ The agent has the same knob with the same name and the same default. The agent l
 
 #### Headers on every response
 
-Four headers go on **every** response, from `central_server/central_server/security_headers.py` (a pure-ASGI middleware, the outermost of the three):
+Four headers go on **every** response of the product, from `central_server/central_server/security_headers.py` (a pure-ASGI middleware, the outermost of the three product middlewares). Only `PreviewHostMiddleware` sits outside it, for the preview hosts:
 
 | Header | Value |
 | --- | --- |
@@ -375,6 +382,11 @@ Four headers go on **every** response, from `central_server/central_server/secur
 #### Known gap in header coverage
 
 One deliberate gap: an **unhandled** exception is turned into a 500 by Starlette's `ServerErrorMiddleware`, which wraps the entire user middleware stack, so that one response carries none of these. Everything else does, including every `HTTPException` (404 / 403 / 405) and every static file.
+
+The preview hosts (`<label>.<PREVIEW_DOMAIN>`) are outside this coverage by design, see [Dev-server previews](#dev-server-previews):
+
+- The relay's own pages there set `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a CSP of their own (`preview/pages.py`).
+- Forwarded dev-server responses get only `Cache-Control: private, no-store`, `Referrer-Policy: same-origin` and `X-Robots-Tag: noindex`. The page belongs to the dev server, so the relay adds no CSP.
 
 #### Cross-Origin-Opener-Policy
 
@@ -417,7 +429,7 @@ Headers are applied with `setdefault`, so a route that sets its own value still 
 | Surface | Policy |
 | --- | --- |
 | `/` (the landing page) | `default-src 'self'; script-src 'self' https://www.googletagmanager.com https://www.googleadservices.com https://www.google.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net; img-src 'self' https://www.googletagmanager.com https://googleads.g.doubleclick.net https://www.google.com https://www.googleadservices.com https://pagead2.googlesyndication.com; connect-src 'self' https://pagead2.googlesyndication.com https://www.googleadservices.com https://googleads.g.doubleclick.net https://ad.doubleclick.net https://www.google.com; frame-src https://www.googletagmanager.com; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'` (note 1) |
-| `/robots.txt`, `/sitemap.xml`, `/favicon.ico`, `/privacy.html`, `/voice-input`, `/agents/<slug>` | `default-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'` |
+| `/robots.txt`, `/sitemap.xml`, `/favicon.ico`, `/privacy.html`, `/voice-input`, `/auto-scan`, `/localhost-preview`, `/agents/<slug>` | `default-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'` |
 | `/portal/*`, `/dashboard/*` | `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` (note 2) |
 | everything else — `/api/*`, `/proxy/*`, `/relay/*`, `/static/*`, 404s | `default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` |
 | `/docs`, `/redoc` | **no CSP** — see below |
@@ -696,6 +708,81 @@ Any of these logs one `ads.credentials_rejected reason=… status=… message=�
 
 Rejections that only happen during processing (such as an expired click, `EVENT_TOO_OLD`) never fail the upload; they surface in the status line's `errors=` and in Diagnostics. A missing account-side flag (enhanced conversions for leads, the data terms) fails the upload up front as `http_4xx` and clears the attribution. Click ids, emails and hashes never appear in the logs; the `request_id` is what Google support asks for. The first real pairing after deploy is the end-to-end test.
 
+
+### Dev-server previews
+
+A preview shows a dev server that runs on the user's computer (`http://localhost:<port>`) in a browser tab, at `https://<label>.<PREVIEW_DOMAIN>/`. The relay passes each request to the user's agent over the agent's preview socket. The wire is in PROTOCOL.md, "Dev-server preview". Previews are **off** until both settings below are set.
+
+A computer in strict mode opens previews only after its user allowed them there (PROTOCOL.md, "Dev-server preview"). The relay cannot turn this on and does not check it. After an update of the relay from a version without `preview_strict`, such a computer offers previews at its next tunnel connect.
+
+#### Settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PREVIEW_ENABLED` | `false` | Turns previews on. Without `PREVIEW_DOMAIN` the relay logs `preview.misconfigured` and keeps them off. |
+| `PREVIEW_DOMAIN` | unset | The preview domain, for example `previews.example.net`. The relay refuses to start when it is `mobaide.com`, a host under it, or the site of `SITE_BASE_URL`, `WEB_APP_BASE_URL` or `PUBLIC_BASE_URL`. |
+| `PREVIEW_USER_DAILY_BYTES` | 2 GiB | Bytes each account can move through previews in one UTC day, with headers and control frames. 0 = no limit. |
+| `PREVIEW_GLOBAL_DAILY_BYTES` | 50 GiB | Bytes all accounts together can move in one UTC day. 0 = no limit. |
+| `PREVIEW_NEW_ACCOUNT_DAILY_BYTES` | 512 MiB | The daily bytes of a new account, in place of `PREVIEW_USER_DAILY_BYTES` when it is lower. An account is new while it is younger than `PREVIEW_NEW_ACCOUNT_DAYS` or its e-mail is not verified. 0 = no rule for new accounts. |
+| `PREVIEW_NEW_ACCOUNT_DAYS` | 7 | How many days an account is new, 0 to 3650. 0 = no rule for new accounts, also not for an unverified e-mail. |
+| `PREVIEW_HELD_BYTES_PER_ACCOUNT` | 32 MiB | Bytes that the previews of one account can hold in the relay's memory while a browser or an agent is slow. At this mark the account waits. When its agents and its browsers are all slow, it can reach about twice the mark and two messages of 16 MiB. At least 16 MiB, and at least 512 KiB for each WebSocket of `PREVIEW_UPGRADES_PER_ACCOUNT`: below that, an account at its mark can hang. |
+| `PREVIEW_HELD_BYTES_TOTAL` | 1 GiB | The same for all accounts together. When the total stays above it for 10 s, the account that holds the most loses its preview streams. At least 16 MiB. Keep it well below the memory limit of the container: terminals and chats use the same process. |
+| `PREVIEW_UPGRADES_PER_ACCOUNT` | 16 | Preview WebSockets that one account can have open at once. A further one waits up to 30 s and then gets 503. 1 to 1000. |
+| `PREVIEW_BLOCKED_EMAILS` | empty | Comma-separated accounts that cannot open previews. A restart applies a change. To block an account without a restart, use the dashboard (see [Blocking an account](#blocking-an-account)). |
+| `PREVIEW_INSECURE_HTTP` | `false` | Local tests only: plain-HTTP preview links and a cookie without `Secure`. The relay logs a warning at start. |
+
+#### Why a domain of its own
+
+A preview page runs any script the user's dev server sends. On a host under `mobaide.com` that script could set cookies for the product's hosts. So the preview domain must be a different registrable domain.
+
+All labels of the preview domain are one site for the browser. The relay therefore refuses cross-site requests on its own (Fetch Metadata and `Origin` checks), not with `SameSite` alone.
+
+The relay removes `Domain` from each `Set-Cookie` of a dev server, but a page script can still set a cookie for the whole preview domain. To close this, submit the preview domain to the [Public Suffix List](https://publicsuffix.org/submit/). Then each label is a site of its own. A change to the list takes weeks to reach browsers.
+
+#### One-time setup
+
+1. Register the preview domain and add it to Cloudflare as its own zone.
+2. Add a wildcard DNS record `*` (A record to the VPS) with **Proxied** (orange cloud).
+3. In that zone, set **SSL/TLS → Overview** to **Full (strict)**.
+4. Create a Cloudflare Origin Certificate for `*.<PREVIEW_DOMAIN>` (and `<PREVIEW_DOMAIN>` if you like). Never add a `mobaide.com` name: Caddy's certificate cache is global (see [The origin certificate must not be a wildcard](#the-origin-certificate-must-not-be-a-wildcard)).
+5. Save it on the server as `/opt/mobaide/tls/preview-cert.pem` and `preview-key.pem` (chmod 600), and check the pair as for the origin certificate.
+6. Add a Cache Rule for the zone: **Bypass cache** for all requests. The relay sends `Cache-Control: private, no-store` too, and drops the headers that can override it at the edge (`CDN-Cache-Control`, `Cloudflare-CDN-Cache-Control`, `Surrogate-Control`), but a rule is the safe default for user pages.
+7. Turn off features that change pages: Rocket Loader, Email Address Obfuscation, Automatic HTTPS Rewrites and Bot Fight Mode.
+8. Add `PREVIEW_ENABLED=true` and `PREVIEW_DOMAIN=<domain>` to `/opt/mobaide/.env`, then deploy.
+
+The WebSocket idle limit of Cloudflare (about 100 s) does not close HMR sockets: uvicorn pings each browser socket every 20 s.
+
+#### What the deploy does
+
+- The preflight reads `PREVIEW_DOMAIN` from `.env`. It stops the deploy when the value is on `mobaide.com` (the relay would refuse to start) or is not a plain host name.
+- With `PREVIEW_DOMAIN` set, it checks `tls/preview-*.pem`: present, a pair, not expired, covering `*.<PREVIEW_DOMAIN>`, and not covering `app.mobaide.com`. Findings are warnings and are printed again at the end.
+- When `PREVIEW_DOMAIN` is set and both PEMs exist, the deploy validates `deploy/prod/Caddyfile.preview` with the main Caddyfile, then copies it to `/opt/mobaide/preview.d/preview.caddy`. Otherwise it removes that file.
+- Both Caddyfiles end with `import /etc/caddy/preview.d/*.caddy`. Compose mounts `preview.d/` and passes `PREVIEW_DOMAIN` to the caddy container.
+- With the preview site installed, `caddy reload` runs with `--force` (see [Reloads and open WebSockets](#reloads-and-open-websockets)).
+
+#### Limits, data and logs
+
+- Each agent has at most 8 grants, and each grant at most 32 streams; a request body is at most 10 MiB and a response body at most 50 MiB.
+- Request headers are at most 256 headers and 256 KiB; a larger request gets 431. A proxy in front of the relay can have a lower limit and refuse the request first. The same limit holds for the response headers of the dev server, with the 502 page.
+- At most 8 MiB of frames wait in the relay for one agent. An upload then waits for room. A new request waits up to 30 s and gets 503. An agent that does not read loses its preview socket after about 40 to 60 s, because uvicorn's ping gets no answer, and dials again.
+- The relay counts the bytes that previews hold in its memory, for each account and in total (`PREVIEW_HELD_BYTES_*`). An account at its mark becomes slower, and nothing is reset. Only a relay above the total mark ends streams. The messages that uvicorn reads ahead from the browser sockets, up to 16 MiB for each socket, count only in the total, so `PREVIEW_UPGRADES_PER_ACCOUNT` bounds the memory of one account too. The rules are in PROTOCOL.md, "Relay limits".
+- Caddy uses one pool of connections to the relay for all previews. So the relay checks each response head from an agent, sends no body bytes where HTTP allows none (`204`, `304`, the answer to a `HEAD` request), and ends each response at its `Content-Length`. A head that fails the checks gives the 502 page. The rules are in PROTOCOL.md, "Dev-server preview".
+- The daily bytes are all bytes on the preview sockets of an account's agents, not only page bodies. When they are used up, preview pages get 429, and the relay closes these sockets with 1008 and refuses new ones until 00:00 UTC. The agents dial again with their usual backoff.
+- An agent that sends what a correct agent cannot send loses its preview socket (close code 1008, log line `preview.socket_violation`). A rise of `preview_violations` is a modified or broken agent.
+- The table `preview_usage` holds bytes per account and UTC day. The relay writes it every 60 s and at shutdown, and deletes rows after 35 days.
+- No preview path, query, header or body reaches a log: only agent IDs, grant IDs, counters and error codes. uvicorn's own lines about preview requests are dropped too.
+- Metrics are in `monitoring.sample` (see [Observability](#observability)).
+
+#### Blocking an account
+
+On `/dashboard`, select **Block previews** in the row of the user. No restart is needed. New preview requests and launches are refused at once, open previews end, and the agents of the account get no preview socket. Terminals and chats do not change. **Unblock previews** lifts the block, and the agents connect again within their reconnect delay. An account in `PREVIEW_BLOCKED_EMAILS` stays blocked also after that.
+
+The block is the column `users.preview_blocked_at`. It ends when the account is deleted: to keep an e-mail address blocked after that, add it to `PREVIEW_BLOCKED_EMAILS`.
+
+#### Turning previews off
+
+Set `PREVIEW_ENABLED=false` (or remove it) and deploy. Preview hosts then answer 404, and agents stop dialing the preview socket after their next tunnel connect. To remove the Caddy site too, remove `PREVIEW_DOMAIN` from `.env` before the deploy.
+
 ### Rollback
 
 - **Automatic**: only if `docker compose up` itself fails (and only on a full deploy, not `--skip-build`) — the script swaps `central_server.prev` back in and rebuilds.
@@ -728,20 +815,21 @@ The mobile and web apps never talk to the agent directly; they always go through
 
 - macOS 11 or newer on a Mac. The agent installs binary packages only, and its dependency lock has none for older macOS versions.
 - 64-bit Python on an x86-64 or ARM64 computer, for the same reason. The install scripts stop on a 32-bit Python or another CPU.
-- Python 3.12+ for the conda dev path. The production installers need no pre-installed Python: `install.ps1` on Windows auto-installs Python 3.12 via `winget` (python.org-installer fallback), and `install.sh` on macOS and Linux uses a suitable `python3` on `PATH` or downloads its own (see the Linux and macOS install steps below)
+- Python 3.12+ for the conda dev path. The production installers need no pre-installed Python: `install.ps1` on Windows uses a Python 3.13+ on `PATH` or downloads its own, and `install.sh` on macOS and Linux uses a suitable `python3` on `PATH` or downloads its own (see the Linux and macOS install steps below)
 - `git`, `curl`
 - Claude CLI installed on the same machine (the agent spawns `claude` via PTY — see https://claude.ai/code).
   - **v2.1.108 or newer is recommended.** The agent presets `ENABLE_PROMPT_CACHING_1H=1` on every spawn to enable the 1-hour prompt-cache TTL introduced in that release ([release notes](https://github.com/anthropics/claude-code/releases/tag/v2.1.108)); older CLIs ignore the variable.
-  - The CLI must be on the agent's `PATH`. Windows installs auto-detect `claude.cmd` from the installing user's `%APPDATA%\npm` and pin it as `MOBAIDE_CLAUDE_BIN` in `<prefix>\mobaide_agent\.env`. The Linux/macOS unit files ship with `%h/.npm-global/bin` and `%h/.local/bin` already appended.
+  - The CLI must be on the agent's `PATH`. Windows installs auto-detect `claude.cmd` from the installing user's `%APPDATA%\npm` and pin it as `MOBAIDE_CLAUDE_BIN` in `<prefix>\mobaide_agent\.env`. Terminal sessions run that shim. Chat sessions need the `claude.exe` that npm installs with it, in Claude Code 2.1.113 or newer. The Linux/macOS unit files ship with `%h/.npm-global/bin` and `%h/.local/bin` already appended.
   - For a non-standard location set `MOBAIDE_CLAUDE_BIN=/absolute/path/to/claude` in `<prefix>/agent.env`.
 - Codex CLI (optional — the second managed agent; install with `npm install -g @openai/codex`). Windows installs auto-detect `codex` the same way and pin `MOBAIDE_CODEX_BIN`; otherwise the agent probes the same npm-global locations on `PATH`. For a non-standard location set `MOBAIDE_CODEX_BIN=/absolute/path/to/codex` in `<prefix>/agent.env`.
 - Antigravity CLI (optional — the third managed agent; binary `agy`, a standalone install — **not** an npm package). Windows installs auto-detect `agy` from the installing user's `%USERPROFILE%\.local\bin` or the `Antigravity` program folders and pin `MOBAIDE_AGY_BIN`; otherwise the agent probes `~/.local/bin` and the standard install locations on `PATH`. For a non-standard location set `MOBAIDE_AGY_BIN=/absolute/path/to/agy` in `<prefix>/agent.env`.
-  - Antigravity auth is host-side — pre-authenticate `agy` on the host via Google Sign-In, or save an optional Gemini API key in the app (agent settings → Antigravity; see `docs/features.md`). Chat sessions also sign in from the chat card.
+  - Antigravity auth is host-side — pre-authenticate `agy` on the host via Google Sign-In, or save an optional Gemini API key in the app (agent settings → Antigravity API key; see `docs/features.md`). Chat sessions also sign in from the chat card.
 - OpenCode (optional — the fourth managed agent; install script, npm, Homebrew or Bun). The agent looks for the binary in `MOBAIDE_OPENCODE_BIN`, then on `PATH`, then in `~/.opencode/bin/opencode`, npm-global, Homebrew and `~/.bun/bin` (Windows: `%USERPROFILE%\.opencode\bin\opencode.exe`, npm shims, Bun). The Windows installer does **not** auto-detect OpenCode (no `--opencode-bin`): set `MOBAIDE_OPENCODE_BIN` in `<prefix>\mobaide_agent\.env` for a non-standard location. OpenCode needs no account to start. Chat sessions run `opencode acp` (override with `MOBAIDE_ACP_OPENCODE_COMMAND`), with no Node.js.
 - GitHub Copilot CLI (optional managed agent; binary `copilot`; install with `npm install -g @github/copilot`, or `winget install GitHub.Copilot` on Windows). The agent looks for the binary in `MOBAIDE_COPILOT_BIN`, then on `PATH`, then in the npm-global folders (Windows: also `%LOCALAPPDATA%\Microsoft\WinGet\Links\copilot.exe`). Windows installs auto-detect `copilot` the same way and pin `MOBAIDE_COPILOT_BIN`. Sign in with `copilot login` on the host, or from a chat session in the app. Chat sessions run `copilot --acp` (override with `MOBAIDE_ACP_COPILOT_COMMAND`), with no Node.js adapter.
 - Junie CLI (optional managed agent; binary `junie`; install with `curl -fsSL https://junie.jetbrains.com/install.sh | bash`). The agent looks for the binary in `MOBAIDE_JUNIE_BIN`, then on `PATH`, then in `~/.local/bin/junie` (Windows: `%USERPROFILE%\.local\bin\junie.bat`). Windows installs auto-detect `junie` the same way and pin `MOBAIDE_JUNIE_BIN`. Sign in from a Junie terminal session with **Open sessions in** set to **Terminal**: the chat has no sign-in. Chat sessions run `junie --acp=true` (override with `MOBAIDE_ACP_JUNIE_COMMAND`), with no Node.js adapter.
 - Cursor CLI (optional managed agent; binary `cursor-agent`; install with `curl https://cursor.com/install -fsS | bash`, or `irm 'https://cursor.com/install?win32=true' | iex` in PowerShell on Windows). The agent looks for the binary in `MOBAIDE_CURSOR_BIN`, then on `PATH`, then in `~/.local/bin` (Windows: also `%LOCALAPPDATA%\cursor-agent\cursor-agent.exe` and `.cmd`). Windows installs auto-detect `cursor-agent` the same way and pin `MOBAIDE_CURSOR_BIN`. Sign in with `cursor-agent login` on the host, or from a chat session in the app. Chat sessions run `cursor-agent acp` (override with `MOBAIDE_ACP_CURSOR_COMMAND`), with no Node.js adapter.
-- Pi (optional managed agent; binary `pi`; installer and docs at https://pi.dev/docs/latest/quickstart). The agent looks for the binary in `MOBAIDE_PI_BIN`, then on `PATH`, then in `~/.pi/agent/bin` (Pi's own installer), then in the npm fallback folders. Windows installs auto-detect `pi` the same way and pin `MOBAIDE_PI_BIN`. Sign in from a chat session in the app (ChatGPT or Claude account), or on the PC with `/login` in Pi. Chat sessions run the agent's own bridge over `pi --mode rpc` (override with `MOBAIDE_ACP_PI_COMMAND`; the override must speak ACP), with no Node.js adapter. Pi runs its tools without asking.
+- Pi (optional managed agent; binary `pi`; installer and docs at https://pi.dev/docs/latest/quickstart). The agent looks for the binary in `MOBAIDE_PI_BIN`, then on `PATH`, then in `~/.pi/agent/bin` (Pi's own installer), then in the npm fallback folders. Windows installs auto-detect `pi` the same way and pin `MOBAIDE_PI_BIN`. Sign in from a chat session in the app (ChatGPT, Claude, GitHub Copilot or Radius account, or an API key), or on the PC with `/login` in Pi. Chat sessions run the agent's own bridge over `pi --mode rpc` (override with `MOBAIDE_ACP_PI_COMMAND`; the override must speak ACP), with no Node.js adapter. Pi runs its tools without asking.
+- **`PATH` in sessions (macOS and Linux).** The service has a fixed `PATH`, so the agent asks the user's login shell for its `PATH` (`<shell> -l -i -c …`) when it starts and before it starts a coding agent. A session waits at most 5 s for the answer. A slower shell may go on for up to 60 s, and its answer serves the sessions after that. Chat, terminal and Auto Scan sessions get those folders first and the service's own folders after them, so a coding agent finds the same tools as a terminal. A workspace's conda environment still comes first. Only `PATH` is taken, no other variable. The agent reads it again for new sessions (one read serves 30 s), so a new tool needs no agent restart. If the shell does not answer, sessions keep the last known `PATH` and the agent tries again after 5 minutes. For fish and other shells that are not POSIX, `/bin/sh` is asked. The agent finds the CLIs themselves as the lines above say.
 - A paired agent: `RELAY_AGENT_ID` + `RELAY_AGENT_TOKEN` issued by `central-server`. Pair from the Android app: **Settings → Agents → Pair new**, or via the admin REST API.
 
 ### Windows (conda — recommended for development)
@@ -779,7 +867,7 @@ irm https://get.mobaide.com/install.ps1 | iex
 The script does the following:
 
 1. Self-elevates via UAC.
-2. Auto-installs Python 3.12 (`winget` fast path, python.org installer fallback).
+2. Picks the Python: an agent already on its own Python keeps it; otherwise a 64-bit Python 3.13+ on `PATH`; otherwise it downloads the agent's own CPython (python-build-standalone, SHA-256 pinned in the script) into `<prefix>\python\`. Python 3.12 does not count: it has had no Windows builds, so no CPython or OpenSSL fixes, since 3.12.10. The auto-updater moves the agent's own Python to newer builds (see [Managed Python updates](versioning-and-updates.md#managed-python-updates)).
 3. Stages the signed release into `<prefix>\releases\<version>\venv\` (default prefix `C:\Program Files\MobaideAgent`).
 4. Writes `<prefix>\current_version`.
 5. Registers a **per-user Scheduled Task** named `MobaideAgent`.
@@ -792,7 +880,7 @@ After the task starts, the script waits for the agent to report healthy and for 
 
 - `mobaide-agent show-qr`, `mobaide-agent re-pair` and the other maintenance verbs then work from any **new** terminal window. The elevated install window can use them right away.
 - The shim reads `<prefix>\current_version` on every call, so auto-updates and rollbacks never break it.
-- Verbs that change files under `%ProgramFiles%` (such as `re-pair`) need an elevated terminal, and the command says so when it hits that.
+- Verbs that change files under `%ProgramFiles%` (such as `re-pair` and `devices add`) need an elevated terminal, and the command says so when it hits that.
 
 > [!WARNING]
 > **Requires an interactive logon.** The task only runs while the installing user has an interactive session (the lock screen is fine; a full logoff stops the task). Headless / unattended Windows hosts (build agents, CI runners, Windows servers without a logged-in user) are out of scope for this installer — there is no service-account mode. Multi-user machines: each user re-runs the installer in their own session and gets their own task pinned to themselves (no shared agent state across local accounts).
@@ -809,16 +897,21 @@ The agent runs under a per-user Scheduled Task. The Scheduled Task action points
 │   ├── .installed               # completion sentinel — release is runnable
 │   └── venv\                    # per-release venv (mobaide + deps)
 ├── trust\central_server.pub     # pinned manifest-signing public key
+├── python\cpython-<v>+<build>\  # the agent's own Python, when the installer got it
 └── svc\
-    └── mobaide_launcher.py      # stdlib-only Scheduled-Task supervisor
+    ├── mobaide_launcher.py      # stdlib-only Scheduled-Task supervisor
+    └── runtime\                 # venv the task runs the supervisor with, on the agent's own Python
 ```
 
 The registered task action is:
 
 ```
-Execute  : <pythonw.exe resolved by Resolve-Pythonw at install time>
+Execute  : <prefix>\svc\runtime\Scripts\pythonw.exe on the agent's own Python,
+           else the pythonw.exe resolved by Resolve-Pythonw at install time
 Argument : -u "<prefix>\svc\mobaide_launcher.py" --prefix "<prefix>"
 ```
+
+The `svc\runtime` venv keeps the task's `Execute` path stable while the auto-updater moves the agent to a newer Python build: at each start, `mobaide.launcher` points the venv at the Python of the release it starts, and the supervisor runs there from the next task start.
 
 `mobaide_launcher.py` is fetched from `https://get.mobaide.com/windows_launcher.py` during install and is co-versioned with `install.ps1`. For self-hosted distributions, override the URL via `MOBAIDE_AGENT_WINDOWS_LAUNCHER_URL`.
 
@@ -834,7 +927,7 @@ The launcher does crash-loop detection + rollback exactly as on Linux/macOS: it 
 
 The agent's stderr is captured to `<prefix>\logs\agent.err.log` and its stdout (structlog records, uvicorn access logs, every `pairing_monitor.*` and `relay_client.*` event) to `<prefix>\logs\agent.out.log`. Each is rotated at 5 MB, one backup kept.
 
-> **CPython 3.13.0 caveat:** on CPython 3.13.0, `pythonw.exe` inside a venv still allocates a transient console due to [CPython issue #126084](https://github.com/python/cpython/issues/126084). This was fixed in 3.13.1; the installer's `winget` fast path targets Python 3.12, which is unaffected. On a self-managed 3.13.0 environment, upgrade to 3.13.1+.
+> **CPython 3.13.0 caveat:** on CPython 3.13.0, `pythonw.exe` inside a venv still allocates a transient console due to [CPython issue #126084](https://github.com/python/cpython/issues/126084). This was fixed in 3.13.1, and the agent's own Python is a later 3.13 build. On a self-managed 3.13.0 environment, upgrade to 3.13.1+.
 
 ##### Restart behaviour
 
@@ -1212,8 +1305,8 @@ The option appears only when the agent's build reported that it can uninstall it
      - `/usr/local/mobaide` itself stays behind (empty) when `/usr/local` is root-owned, and so does the command when `/usr/local/bin` is.
      - Run, it says the agent is gone and to `sudo rm` it.
    - **Windows:** the agent removes `<prefix>\bin` from the user's PATH and deletes the `MobaideAgent` Scheduled Task.
-     - It starts a one-shot `MobaideAgentCleanup` task, run by the base Python interpreter outside the install, that retries deleting `%ProgramFiles%\MobaideAgent` until the agent's files unlock, then removes itself.
-     - Python, which the installer may have installed, is left alone.
+     - It starts a one-shot `MobaideAgentCleanup` task, run by the agent's base Python interpreter, that retries deleting `%ProgramFiles%\MobaideAgent` until the agent's files unlock, then removes itself. When that interpreter is the agent's own Python under the install folder, a hidden `cmd.exe` deletes that folder a few seconds after the task has exited.
+     - A Python the user installed, also an older winget or python.org Python 3.12 that an earlier installer added, is left alone.
 4. The agent exits 0.
 
 #### Offline agents and reinstalls
@@ -1272,7 +1365,7 @@ Common causes:
 
 - Missing `JWT_SECRET_KEY` in `.env`
 - Port 8000 already in use (change `PORT`, or stop the other process)
-- Python version < 3.12 (only for a source or conda run; `install.sh` downloads its own Python when none is suitable)
+- Python version < 3.12 (only for a source or conda run; `install.sh` and `install.ps1` download their own Python when none is suitable)
 - Claude CLI not on the service's `PATH`.
   - The agent returns HTTP 503 with `claude_cli_missing: true` and a `searched_paths` list (each entry tagged with its source: `override:`, `env:`, `PATH:`, `fallback:`).
   - The Windows installer auto-detects `claude.cmd` in the installing user's `%APPDATA%\npm` and writes it as `MOBAIDE_CLAUDE_BIN` into the agent's `.env`, so a clean install on a host where the user already ran `npm install -g @anthropic-ai/claude-code` needs no manual edits.
@@ -1287,6 +1380,10 @@ Common causes:
         Stop-ScheduledTask -TaskName MobaideAgent
         Start-ScheduledTask -TaskName MobaideAgent
         ```
+- Windows: a Claude chat does not start, and the error says that `claude.cmd` (or another `.cmd` / `.bat` file) is a batch file with no working `claude.exe`. The Claude chat adapter cannot run a batch file. The agent replaces npm's `claude.cmd` with `node_modules\@anthropic-ai\claude-code\bin\claude.exe` of the same install, and that file is missing or is only a placeholder. If npm skipped the install script, terminal sessions fail too. With an older Claude Code or another working shim, only the chat is affected.
+  - npm skipped the install script (the default from npm 12), or Claude Code is older than 2.1.113: run `npm install -g @anthropic-ai/claude-code --allow-scripts=@anthropic-ai/claude-code`. No agent restart is needed.
+  - A pnpm shim, a custom wrapper, or another layout: set `MOBAIDE_CLAUDE_BIN` to the full path of a real `claude.exe` (for the native installer, `C:\Users\<you>\.local\bin\claude.exe`) with the `set-env` verb above, then restart the task.
+- macOS and Linux: a coding agent says `command not found` for a tool that works in your terminal. The agent log has `The login shell is slow` when your shell profile took over 5 s: a session started after it finished has the tool. It has `The login shell gave no PATH` when the profile took over 60 s, or ended or replaced the shell before it finished. Check it with `$SHELL -l -i -c 'echo "$PATH"' </dev/null`, then start a new session.
 - Codex CLI not on the service's `PATH` (only relevant if you use the optional Codex agent). The Windows installer auto-detects `codex` in `%APPDATA%\npm` and writes `MOBAIDE_CODEX_BIN`, mirroring the Claude detection above. If `codex` was installed after the agent, or lives outside the npm-global / PATH locations, re-run `irm https://get.mobaide.com/install.ps1 | iex` (it backfills `MOBAIDE_CODEX_BIN` without touching pairing credentials), or run the `set-env` verb exactly as above with `--key MOBAIDE_CODEX_BIN --value "C:\Users\<you>\AppData\Roaming\npm\codex.cmd"`.
 - Antigravity CLI not on the service's `PATH` (only relevant if you use the optional Antigravity agent).
   - The agent returns HTTP 503 with an `antigravity_cli_missing` marker and a `searched_paths` list.

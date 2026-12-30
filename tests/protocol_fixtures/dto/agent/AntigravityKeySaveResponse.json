@@ -13,6 +13,8 @@
           "key_saved": true,
           "use_for": []
         },
+        "previews": null,
+        "continue_interrupted_chats": null,
         "note": null
       },
       "decoded_canonical": {
@@ -40,6 +42,8 @@
             "terminal"
           ]
         },
+        "previews": null,
+        "continue_interrupted_chats": null,
         "note": "Google could not be reached, so the key was saved without a check. Your first message checks it."
       },
       "decoded_canonical": {

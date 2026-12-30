@@ -78,6 +78,7 @@ DEFAULT_AVD = "Mobaide-E2E"
 # quick-boot snapshots bring later boots down to seconds.
 EMULATOR_BOOT_TIMEOUT = 420.0
 DEFAULT_STOP_TIMEOUT = 90.0
+PROJECTS_EXAMPLE = '{"MyApp": {"path": "/path/to/my-app"}}'
 # Dropped into the state dir by `stop`; `up` polls for it. Windows has no
 # SIGTERM a second shell could send, so this is the cross-platform stop path.
 STOP_REQUEST_NAME = "stop.request"
@@ -215,6 +216,17 @@ SANITIZED_ENV_VARS = (
     *CLOUD_VOICE_ENV_VARS,
     *CLOUD_VOICE_OPTIONAL_ENV_VARS,
     "CLOUD_VOICE_ENABLED",
+    "PREVIEW_ENABLED",
+    "PREVIEW_DOMAIN",
+    "PREVIEW_INSECURE_HTTP",
+    "PREVIEW_USER_DAILY_BYTES",
+    "PREVIEW_GLOBAL_DAILY_BYTES",
+    "PREVIEW_NEW_ACCOUNT_DAILY_BYTES",
+    "PREVIEW_NEW_ACCOUNT_DAYS",
+    "PREVIEW_HELD_BYTES_PER_ACCOUNT",
+    "PREVIEW_HELD_BYTES_TOTAL",
+    "PREVIEW_UPGRADES_PER_ACCOUNT",
+    "PREVIEW_BLOCKED_EMAILS",
 )
 
 _DEPS: SimpleNamespace | None = None
@@ -958,6 +970,34 @@ def cloud_voice_env(args: argparse.Namespace, fake: FakeSpeechService | None) ->
         die(f"--cloud-voice needs {', '.join(missing)} in the environment or in "
             f"{secrets_file} (or use --fake-cloud-voice)")
     return {name: value for name, value in values.items() if value}
+
+
+def preview_domain_for(ip: str, port: int) -> str:
+    """The stack's preview domain: sslip.io answers ``<label>.<ip-dashes>.sslip.io``
+    with that IP, so every preview label reaches this relay with no DNS setup."""
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        die(f"--preview needs an IPv4 address to advertise, not {ip!r} (use --advertise-ip)")
+    if address.version != 4:
+        die(f"--preview needs an IPv4 address to advertise, not {ip!r} (use --advertise-ip)")
+    return f"{ip.replace('.', '-')}.sslip.io:{port}"
+
+
+def preview_env(args: argparse.Namespace, lan_ip: str) -> dict:
+    """The central_server settings for dev-server previews; empty leaves them off.
+
+    Plain HTTP (PREVIEW_INSECURE_HTTP) because the stack has no certificate:
+    the preview cookie then drops its ``__Host-`` prefix and Secure flag.
+    """
+    if not getattr(args, "preview", False):
+        return {}
+    ip = "127.0.0.1" if args.host in ("127.0.0.1", "localhost") else lan_ip
+    return {
+        "PREVIEW_ENABLED": "true",
+        "PREVIEW_DOMAIN": preview_domain_for(ip, args.port),
+        "PREVIEW_INSECURE_HTTP": "true",
+    }
 
 
 def cloud_voice_secrets_file() -> Path:
@@ -3200,6 +3240,10 @@ def print_ready_banner(
         lines.append(f"  Web client:         http://localhost:{args.web_port}  "
                      f"(vite dev, proxied to this stack; {opens})")
         lines.append("      /login signs in with the App login above by itself")
+    if getattr(args, "preview", False):
+        domain = preview_env(args, lan_ip)["PREVIEW_DOMAIN"]
+        lines.append(f"  Previews:           http://<label>.{domain}/  (--preview; plain "
+                     "HTTP, open a preview from an app to get its link)")
     if args.fake_pty:
         lines.append("  Sessions:           FAKE echo PTY (--fake-pty): terminals only "
                      "echo bytes back")
@@ -3494,6 +3538,10 @@ def cmd_up(args: argparse.Namespace) -> int:
                 f"(create {state_dir / FAKE_SPEECH_DOWN_NAME} to make it unavailable)")
         elif args.cloud_voice:
             log("cloud voice input: the speech service from CLOUD_VOICE_URL")
+        previews = preview_env(args, lan_ip)
+        if previews:
+            log(f"dev-server previews: http://<label>.{previews['PREVIEW_DOMAIN']}/ "
+                "(plain HTTP; sslip.io must resolve from the browser's network)")
         release_token = secrets.token_urlsafe(24)
         if args.unpaired:
             # The relay refuses a manifest that is not newer than the one it
@@ -3505,6 +3553,7 @@ def cmd_up(args: argparse.Namespace) -> int:
             [sys.executable, "-u", "-m", "central_server"],
             build_server_env(state, args, server_dir, {
                 **cloud_voice_env(args, fake_speech),
+                **previews,
                 **(unpaired_relay_env(state_dir, server_dir, release_token)
                    if args.unpaired else {}),
             }),
@@ -4023,6 +4072,27 @@ def _add_ios_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def projects_seed(value: str) -> str:
+    """Check a ``--projects`` value here: the agent stops at boot on text that
+    is not JSON, and drops an entry with no path without a word."""
+    try:
+        seed = json.loads(value)
+    except ValueError:
+        seed = None
+    if not isinstance(seed, dict) or not all(
+        isinstance(entry, dict) and isinstance(entry.get("path"), str)
+        for entry in seed.values()
+    ):
+        hint = (
+            '. In cmd and Windows PowerShell 5.1, write \\" for each double quote inside'
+            if os.name == "nt" else ""
+        )
+        raise argparse.ArgumentTypeError(
+            f"expected JSON such as {PROJECTS_EXAMPLE}, got {value!r}{hint}"
+        )
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="manual_stack.py",
@@ -4092,6 +4162,10 @@ def build_parser() -> argparse.ArgumentParser:
                             "CLOUD_VOICE_MODEL (+ optional CLOUD_VOICE_PROMPT) from "
                             "your environment, else from voice/cloud-voice.env in "
                             "the release dir (~/.config/mobaide-release)")
+    up.add_argument("--preview", action="store_true",
+                    help="turn on dev-server previews: preview hosts are "
+                         "<label>.<ip-dashes>.sslip.io on the relay port, over "
+                         "plain HTTP (PREVIEW_INSECURE_HTTP=true)")
     up.add_argument("--fresh", action="store_true",
                     help="wipe the state dir first: new secret, account, agent, DB")
     up.add_argument("--email", default=None, help=f"account email (default {DEFAULT_EMAIL})")
@@ -4100,8 +4174,9 @@ def build_parser() -> argparse.ArgumentParser:
                          "the READY banner)")
     up.add_argument("--agent-name", default=None,
                     help=f"agent display name (default {DEFAULT_AGENT_NAME})")
-    up.add_argument("--projects", default=None,
-                    help="optional PROJECTS seed for the agent (real workspace dirs)")
+    up.add_argument("--projects", default=None, type=projects_seed, metavar="JSON",
+                    help="optional workspaces for the agent, as JSON with real "
+                         f"folders: {PROJECTS_EXAMPLE}")
     up.add_argument("--reinstall", action="store_true",
                     help="re-run the editable pip installs before booting "
                          "(also in the WSL agent's venv with --wsl)")

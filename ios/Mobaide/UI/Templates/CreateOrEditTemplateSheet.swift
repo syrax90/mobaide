@@ -10,15 +10,19 @@ import SwiftUI
 struct CreateOrEditTemplateSheet: View {
     let model: TemplatesModel
     let target: TemplateDto?
+    /// The owning screen's toast. The sheet is its own presentation layer and
+    /// covers that screen's toast overlay, so a failed save shows here.
+    let message: Binding<ToastMessage?>
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.mobaideColors) private var colors
     @State private var name: String
     @State private var bodyText: String
 
-    init(model: TemplatesModel, target: TemplateDto?) {
+    init(model: TemplatesModel, target: TemplateDto?, message: Binding<ToastMessage?>) {
         self.model = model
         self.target = target
+        self.message = message
         _name = State(initialValue: target?.name ?? "")
         _bodyText = State(initialValue: target?.body ?? "")
     }
@@ -81,5 +85,6 @@ struct CreateOrEditTemplateSheet: View {
             }
         }
         .pixelSheet()
+        .toast(message)
     }
 }

@@ -74,7 +74,9 @@ enum TerminalTestSupport {
         shortcutsRepository: ShortcutsRepository? = nil,
         foregroundSessionTracker: ForegroundSessionTracker = ForegroundSessionTracker(),
         reviewPrompt: ReviewPromptCoordinator? = nil,
-        kindResolver: ((String) async -> SessionKind?)? = nil
+        kindResolver: ((String) async -> SessionKind?)? = nil,
+        centralAPI: CentralAPI? = nil,
+        userTokenProvider: (any UserTokenProviding)? = nil
     ) -> TerminalSessionModel {
         let preferencesStore = preferencesStore ?? isolatedPreferencesStore()
         return TerminalSessionModel(
@@ -88,8 +90,8 @@ enum TerminalTestSupport {
             ),
             sessionManager: harness.sessionManager,
             tokenStore: harness.tokenStore,
-            centralAPI: CentralAPI(centralServerURL: "https://central.test", sessionInvalidator: StubSessionInvalidator()),
-            userTokenProvider: StubUserTokenProvider(),
+            centralAPI: centralAPI ?? CentralAPI(centralServerURL: "https://central.test", sessionInvalidator: StubSessionInvalidator()),
+            userTokenProvider: userTokenProvider ?? StubUserTokenProvider(),
             foregroundSessionTracker: foregroundSessionTracker,
             preferencesStore: preferencesStore,
             shortcutsRepository: shortcutsRepository ?? Self.shortcutsRepository(harness: harness),

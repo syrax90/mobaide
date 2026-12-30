@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import errno
 import logging
 import ntpath
@@ -179,14 +180,16 @@ class WindowsPtyBackend:
     def wait_exit(self, timeout: float) -> int | None:
         import time
 
-        if self._process is None:
+        # Another thread can call close() meanwhile, which clears the attribute.
+        process = self._process
+        if process is None:
             return None
         deadline = time.monotonic() + timeout
-        while self._process.isalive():  # type: ignore[union-attr]
+        while process.isalive():  # type: ignore[attr-defined]
             if time.monotonic() >= deadline:
                 return None
             time.sleep(0.05)
-        return self._process.exitstatus  # type: ignore[union-attr]
+        return process.exitstatus  # type: ignore[attr-defined]
 
     def line_clear_keys(self) -> bytes | None:
         # cmd.exe edits its prompt with the console's line input, which has no
@@ -245,11 +248,7 @@ class LinuxPtyBackend:
         import struct
         import termios
 
-        master_fd, slave_fd = pty.openpty()
-
         winsize = struct.pack("HHHH", rows, cols, 0, 0)
-        fcntl.ioctl(master_fd, termios.TIOCSWINSZ, winsize)
-
         spawn_env = _terminal_env(env)
 
         # Runs in the forked child after the slave fd is dup'd onto stdin and
@@ -261,17 +260,27 @@ class LinuxPtyBackend:
         def _acquire_controlling_tty() -> None:
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
-        self._process = subprocess.Popen(
-            cmd,
-            stdin=slave_fd,
-            stdout=slave_fd,
-            stderr=slave_fd,
-            cwd=cwd,
-            env=spawn_env,
-            start_new_session=True,
-            preexec_fn=_acquire_controlling_tty,
-            close_fds=True,
-        )
+        master_fd, slave_fd = pty.openpty()
+        try:
+            fcntl.ioctl(master_fd, termios.TIOCSWINSZ, winsize)
+            self._process = subprocess.Popen(
+                cmd,
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                cwd=cwd,
+                env=spawn_env,
+                start_new_session=True,
+                preexec_fn=_acquire_controlling_tty,
+                close_fds=True,
+            )
+        except BaseException:
+            # A process that never started (a missing cwd or binary) must not
+            # leave both PTY ends open for the life of the agent.
+            for fd in (master_fd, slave_fd):
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+            raise
 
         # Close slave fd in parent — child owns it now
         os.close(slave_fd)

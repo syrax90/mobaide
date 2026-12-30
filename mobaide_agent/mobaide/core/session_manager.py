@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import os
 import uuid
-from collections.abc import Mapping
+from collections.abc import Coroutine, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
@@ -30,6 +31,7 @@ from .cli_launcher import CliLauncher, append_path_dir
 from .codex_launcher import CodexLauncher, CodexOptions
 from .copilot_launcher import CopilotLauncher, CopilotOptions
 from .cursor_launcher import CursorLauncher, CursorOptions
+from .host_path import login_path_pending, login_path_settled, refresh_login_path
 from .junie_launcher import JunieLauncher, JunieOptions
 from .models import (
     SessionConfig,
@@ -48,11 +50,20 @@ from .session import TerminalSession
 from .terminal_size import TerminalSizeMemory
 
 if TYPE_CHECKING:
-    from mobaide.acp.agents import ChatAgentSpec
+    from mobaide.acp.agents import ChatAgentSpec, ChatLaunchPlan
+    from mobaide.acp.restore import ChatRecord, ChatRecordStore
     from mobaide.acp.session import ChatSession
     from mobaide.linear.worktree import WorktreeManager
 
 logger = get_logger(__name__)
+
+# How long the agent's start waits for the saved chats to enter the session
+# list. A client that connects first closes the screen of a chat that is not listed.
+RESTORE_WAIT_SECONDS = 10.0
+# Restored chats whose agents start at the same time.
+RESTORE_STARTS = 2
+# After this long, a chat that still starts lets the next one begin.
+RESTORE_SLOT_SECONDS = 60.0
 
 
 class MaxSessionsError(RuntimeError):
@@ -84,8 +95,14 @@ class SessionManager:
         chat_agents: Mapping[str, ChatAgentSpec] | None = None,
         terminal_sizes: TerminalSizeMemory | None = None,
         pty_io_mode: PtyIoMode | None = None,
+        chat_records: ChatRecordStore | None = None,
+        continue_interrupted: Callable[[], bool] | None = None,
     ) -> None:
         self._sessions: dict[str, TerminalSession | ChatSession] = {}
+        # Stops in progress: their sessions left ``_sessions`` already, but the
+        # agent must not end before their processes do, and a Force stop can
+        # still cut one short.
+        self._stops: dict[str, tuple[TerminalSession | ChatSession, asyncio.Task[None]]] = {}
         self._lock = asyncio.Lock()
         self._max_sessions = max_sessions
         self._liveness_task: asyncio.Task[None] | None = None
@@ -132,6 +149,13 @@ class SessionManager:
         # ``capabilities.chat`` reports ``rich_answers: false``. An agent that
         # never hears from a relay keeps it on.
         self.rich_answers_allowed = True
+        # Keeps the open chats for the next start of the agent.
+        self._chat_records = chat_records
+        # Whether a chat may send a continue after a restart cut its turn.
+        self._continue_interrupted = continue_interrupted
+        self._restore_gate = asyncio.Event()
+        self._restore_slots = asyncio.Semaphore(RESTORE_STARTS)
+        self._restore_tasks: set[asyncio.Task[None]] = set()
 
     @property
     def chat_agents(self) -> Mapping[str, ChatAgentSpec]:
@@ -142,6 +166,7 @@ class SessionManager:
         return self._terminal_sizes
 
     async def _publish_sessions_changed(self) -> None:
+        self._chats_changed()
         if self._event_bus is None:
             return
         sessions_now = self.list_sessions()
@@ -198,37 +223,45 @@ class SessionManager:
             or config.junie_options is not None
             or config.pi_options is not None
         )
-        if config.project_name is not None:
-            if managed:
-                await self._apply_workspace_launch(config)
-            else:
-                await self._resolve_workspace_cwd(config)
-        elif managed:
-            await self._apply_adhoc_launch(config)
-        async with self._lock:
-            if len(self._sessions) >= self._max_sessions:
-                raise MaxSessionsError(
-                    f"Maximum session limit ({self._max_sessions}) reached",
+        # Checked before the launch step too: that step can create a worktree,
+        # a branch and a hook settings file that a refusal would strand.
+        self._check_session_limit()
+        if managed:
+            await refresh_login_path()
+        try:
+            if config.project_name is not None:
+                if managed:
+                    await self._apply_workspace_launch(config)
+                else:
+                    await self._resolve_workspace_cwd(config)
+            elif managed:
+                await self._apply_adhoc_launch(config)
+            async with self._lock:
+                self._check_session_limit()
+                if config.session_id in self._sessions:
+                    raise ValueError(
+                        f"Session with id '{config.session_id}' already exists",
+                    )
+                session = TerminalSession(
+                    config,
+                    backend=self._backend_factory(),
+                    attention_dedupe=self._attention_dedupe,
+                    size_memory=self._terminal_sizes,
+                    pty_io_mode=self._pty_io_mode,
                 )
-            if config.session_id in self._sessions:
-                raise ValueError(
-                    f"Session with id '{config.session_id}' already exists",
+                await session.start()
+                self._sessions[config.session_id] = session
+                logger.info(
+                    "session.created",
+                    session_id=config.session_id,
+                    active=len(self._sessions),
+                    max_sessions=self._max_sessions,
                 )
-            session = TerminalSession(
-                config,
-                backend=self._backend_factory(),
-                attention_dedupe=self._attention_dedupe,
-                size_memory=self._terminal_sizes,
-                pty_io_mode=self._pty_io_mode,
-            )
-            await session.start()
-            self._sessions[config.session_id] = session
-            logger.info(
-                "session.created",
-                session_id=config.session_id,
-                active=len(self._sessions),
-                max_sessions=self._max_sessions,
-            )
+        except BaseException:
+            # A live session with this id still owns the hook file.
+            if config.session_id not in self._sessions:
+                self._discard_unspawned_hooks(config)
+            raise
         await self._after_create(session)
         return session
 
@@ -246,8 +279,6 @@ class SessionManager:
 
     async def _create_chat_session(self, config: SessionConfig) -> TerminalSession | ChatSession:
         """Create a chat (ACP) session; reuses the open one for a resume."""
-        from mobaide.acp.session import ChatSession
-
         kind = config.kind.value if isinstance(config.kind, SessionKind) else config.kind
         spec = self._chat_agents.get(kind)
         if spec is None:
@@ -256,16 +287,7 @@ class SessionManager:
             existing = self.find_chat_session(kind, config.chat_resume_id)
             if existing is not None:
                 return existing
-        options = (
-            config.claude_options
-            or config.codex_options
-            or config.antigravity_options
-            or config.opencode_options
-            or config.copilot_options
-            or config.cursor_options
-            or config.junie_options
-            or config.pi_options
-        )
+        options = getattr(config, f"{kind}_options", None)
         if config.chat_resume_id and options is not None and getattr(options, "worktree", False):
             options = replace(options, worktree=False)
         if config.chat_launch_target is not None:
@@ -281,6 +303,7 @@ class SessionManager:
             if config.cwd is None:
                 raise ValueError("cwd is required for a session without a workspace")
             target = AdHocLaunch(cwd=config.cwd)
+        await refresh_login_path()
         plan = await spec.prepare(target, options)
         plan.rich_answers = config.rich_answers and spec.rich_answers
         if config.chat_initial_config is not None:
@@ -311,15 +334,7 @@ class SessionManager:
                 raise ValueError(
                     f"Session with id '{config.session_id}' already exists",
                 )
-            session = ChatSession(
-                config,
-                plan,
-                agent_title=spec.display_name,
-                load_session_id=config.chat_resume_id,
-                attention_dedupe=self._attention_dedupe,
-                fork_opener=functools.partial(self._open_chat_fork, config, target),
-                cards_allowed=self._cards_allowed,
-            )
+            session = self._new_chat(config, plan, spec, target)
             await session.start()
             self._sessions[config.session_id] = session
             logger.info(
@@ -331,6 +346,222 @@ class SessionManager:
             )
         await self._after_create(session)
         return session
+
+    def _new_chat(
+        self,
+        config: SessionConfig,
+        plan: ChatLaunchPlan,
+        spec: ChatAgentSpec,
+        target: object,
+        restored: ChatRecord | None = None,
+    ) -> ChatSession:
+        from mobaide.acp.session import ChatSession
+
+        return ChatSession(
+            config,
+            plan,
+            agent_title=spec.display_name,
+            load_session_id=config.chat_resume_id,
+            attention_dedupe=self._attention_dedupe,
+            fork_opener=functools.partial(self._open_chat_fork, config, target),
+            records=self._chat_records if config.restorable else None,
+            restored=restored,
+            continue_allowed=self._continue_interrupted,
+            cards_allowed=self._cards_allowed,
+        )
+
+    def _chats_changed(self) -> None:
+        if self._chat_records is not None:
+            self._chat_records.changed()
+
+    def _saved_chats(self) -> list[ChatSession]:
+        return [
+            session  # type: ignore[misc]
+            for session in self._sessions.values()
+            if getattr(session, "is_chat", False) is True
+            and session._config.restorable
+            and session.state in (SessionState.STARTING, SessionState.RUNNING)
+        ]
+
+    def _open_chat_records(self) -> list[ChatRecord]:
+        return [chat.to_record() for chat in self._saved_chats()]
+
+    async def restore_chats(self) -> None:
+        """Bring back the chats that were open when the agent last stopped.
+
+        They enter the session list here, before any client can connect. Their
+        agents start later (:meth:`start_restored_chats`), so an install or a
+        slow agent never holds up the start of this one.
+        """
+        if self._chat_records is None:
+            return
+        records = await self._chat_records.open(self._open_chat_records)
+        if not records:
+            return
+        # The chats that were at work come first.
+        records.sort(key=lambda record: (record.cut is None, -record.created_at))
+        opening = [
+            self._run_restore(self._restore_chat(record), record.session_id) for record in records
+        ]
+        _, late = await asyncio.wait(opening, timeout=RESTORE_WAIT_SECONDS)
+        if late:
+            logger.warning("chat.restore_slow", chats=len(late))
+
+    def start_restored_chats(self) -> None:
+        self._restore_gate.set()
+
+    def hold_chats(self) -> None:
+        """The agent got a stop signal. Call it at once: a service stop signals
+        the coding agents too, and they end their turns within milliseconds."""
+        if self._chat_records is None:
+            return
+        for chat in self._saved_chats():
+            chat.hold()
+
+    async def save_chats(self) -> None:
+        """The agent stops: open no more chats, start no more turns, and save
+        what is open. Call it before anything else of the shutdown, which can
+        take long enough for the PC to kill the agent before :meth:`shutdown`."""
+        restores = list(self._restore_tasks)
+        for restore in restores:
+            restore.cancel()
+        await asyncio.gather(*restores, return_exceptions=True)
+        if self._chat_records is None:
+            return
+        self.hold_chats()
+        await self._chat_records.flush()
+
+    def _run_restore(self, work: Coroutine[Any, Any, None], session_id: str) -> asyncio.Task[None]:
+        task = asyncio.create_task(work, name=f"chat-restore-{session_id}")
+        self._restore_tasks.add(task)
+        task.add_done_callback(self._restore_tasks.discard)
+        return task
+
+    async def _restore_chat(self, record: ChatRecord) -> None:
+        assert self._chat_records is not None
+        reason: str | None = "error"
+        try:
+            reason = await self._reopen_chat(record)
+        except Exception:
+            logger.exception("chat.restore_failed", session_id=record.session_id)
+        self._chat_records.settle(record.session_id)
+        if reason is not None:
+            logger.warning(
+                "chat.restore_skipped",
+                reason=reason,
+                session_id=record.session_id,
+                kind=record.kind,
+            )
+
+    async def _reopen_chat(self, record: ChatRecord) -> str | None:
+        """Register the saved chat, in the folder it ran in (its worktree,
+        never a new one). Returns why it was skipped, or None."""
+        from mobaide.acp.agents import ChatAgentUnavailableError, ConfigIntent
+        from mobaide.acp.install import PROBE_POOL
+        from mobaide.acp.restore import load_options
+
+        spec = self._chat_agents.get(record.kind)
+        if spec is None:
+            return "agent_not_available"
+        await refresh_login_path()
+        loop = asyncio.get_running_loop()
+        if not await loop.run_in_executor(PROBE_POOL, spec.available):
+            return "agent_not_available"
+        if not await loop.run_in_executor(PROBE_POOL, os.path.isdir, record.cwd):
+            return "folder_gone"
+        # A first turn that never ended well may be stored or not: opening it tells.
+        maybe_stored = record.stored or record.running or bool(record.first_prompt)
+        resume_id = record.acp_session_id if maybe_stored else None
+        if resume_id is not None and not spec.supports_resume:
+            return "agent_cannot_reopen"
+        workspace = (
+            self._workspaces_store.get(record.project_name)
+            if self._workspaces_store is not None and record.project_name is not None
+            else None
+        )
+        target = (
+            replace(workspace, path=record.cwd)
+            if workspace is not None
+            else AdHocLaunch(cwd=record.cwd)
+        )
+        options = load_options(record.kind, record.options)
+
+        async def prepare() -> ChatLaunchPlan:
+            plan = await spec.prepare(target, options)
+            plan.rich_answers = record.rich_answers and spec.rich_answers
+            if record.chat_path_append:
+                append_path_dir(plan.env, record.chat_path_append)
+            return plan
+
+        path_pending = login_path_pending()
+        try:
+            plan = await prepare()
+        except ChatAgentUnavailableError:
+            return "agent_not_available"
+        plan.initial_config = [
+            ConfigIntent(
+                saved["value"],
+                option_id=saved.get("option_id"),
+                category=saved.get("category"),
+                required=saved.get("required") is True,
+            )
+            for saved in record.config
+        ]
+        config = SessionConfig(
+            session_id=record.session_id,
+            command=plan.argv,
+            cwd=plan.cwd,
+            env=plan.env,
+            project_name=record.project_name,
+            kind=SessionKind(record.kind),
+            kind_label=record.kind_label,
+            worktree_branch=record.worktree_branch,
+            worktree_workspace=record.worktree_workspace,
+            attention_quiet_seconds=record.attention_quiet_seconds,
+            ui="chat",
+            chat_resume_id=resume_id,
+            chat_path_append=record.chat_path_append,
+            chat_title_prefix=record.title_prefix,
+            rich_answers=record.rich_answers,
+            restorable=True,
+        )
+        setattr(config, f"{record.kind}_options", options)
+        async with self._lock:
+            if record.session_id in self._sessions or (
+                resume_id is not None
+                and self.find_chat_session(record.kind, resume_id) is not None
+            ):
+                return "already_open"
+            if len(self._sessions) >= self._max_sessions:
+                return "session_limit"
+            session = self._new_chat(config, plan, spec, target, restored=record)
+            session.open_restored()
+            self._sessions[record.session_id] = session
+        await self._after_create(session)
+        self._run_restore(
+            self._start_restored(session, prepare if path_pending else None), record.session_id
+        )
+        return None
+
+    async def _start_restored(
+        self,
+        session: ChatSession,
+        prepare_again: Callable[[], Awaitable[ChatLaunchPlan]] | None,
+    ) -> None:
+        await self._restore_gate.wait()
+        if prepare_again is not None:
+            # Right after the PC started, the login shell can take longer than
+            # the list may wait: the user's own tools were not on PATH yet.
+            await login_path_settled()
+            try:
+                session.renew_plan(await prepare_again())
+            except Exception:
+                logger.warning(
+                    "chat.restore_not_prepared_again", session_id=session.session_id, exc_info=True
+                )
+        async with self._restore_slots:
+            await session.start_restored()
+            await session.wait_settled(RESTORE_SLOT_SECONDS)
 
     async def _open_chat_fork(
         self,
@@ -378,6 +609,7 @@ class SessionManager:
             chat_fork_answer=answer,
             chat_title_prefix="Fork: ",
             rich_answers=source.rich_answers,
+            restorable=True,
         )
         session = await self.create_session(fork)
         return self._session_dto_factory(session.to_info())
@@ -603,6 +835,20 @@ class SessionManager:
         """Return lightweight DTOs for all sessions."""
         return [s.to_info() for s in self._sessions.values()]
 
+    def _check_session_limit(self) -> None:
+        if len(self._sessions) >= self._max_sessions:
+            raise MaxSessionsError(
+                f"Maximum session limit ({self._max_sessions}) reached",
+            )
+
+    def _discard_unspawned_hooks(self, config: SessionConfig) -> None:
+        """Remove the hook settings file of a launch that never spawned: its
+        ``SessionEnd`` hook, which normally deletes the file, never fires."""
+        if config.claude_options is not None and self._launcher is not None:
+            self._launcher.discard_session_hooks(config.session_id)
+        if config.junie_options is not None and self._junie_launcher is not None:
+            self._junie_launcher.discard_session_hooks(config.session_id)
+
     def _discard_launch_files(self, session: TerminalSession | ChatSession) -> None:
         """Remove a gone Junie session's hook config.
 
@@ -618,12 +864,22 @@ class SessionManager:
 
     @log_call(name="session_manager.stop_session", log_args=("session_id", "force"))
     async def stop_session(self, session_id: str, force: bool = False) -> None:
-        """Stop and remove a session."""
+        """Stop and remove a session. With ``force``, also hurry a stop of it
+        that is already running."""
         async with self._lock:
             session = self._sessions.pop(session_id, None)
+        self._chats_changed()
         if session is None:
-            raise KeyError(f"Session '{session_id}' not found")
-        await session.stop(force=force)
+            running = self._stops.get(session_id)
+            if running is None or not force:
+                raise KeyError(f"Session '{session_id}' not found")
+            await running[0].stop(force=True)
+            await asyncio.wait({running[1]})
+            return
+        stop = asyncio.create_task(session.stop(force=force), name=f"session-stop-{session_id}")
+        self._stops[session_id] = (session, stop)
+        stop.add_done_callback(lambda _stop: self._stops.pop(session_id, None))
+        await stop
         self._discard_launch_files(session)
         logger.info("session.removed", session_id=session_id)
         audit_event(
@@ -650,16 +906,19 @@ class SessionManager:
             logger.exception("session_manager.hook_failed", session_id=session_id)
 
     async def stop_all(self) -> None:
-        """Stop all sessions concurrently."""
+        """Stop all sessions concurrently, for the end of the agent. Also
+        waits for the stops that are already running."""
         async with self._lock:
             sessions = list(self._sessions.values())
             self._sessions.clear()
-        if sessions:
+        stops = [stop for _session, stop in self._stops.values()]
+        if sessions or stops:
             await asyncio.gather(
-                *(s.stop(force=True) for s in sessions),
+                *(s.shutdown() for s in sessions),
+                *stops,
                 return_exceptions=True,
             )
-            logger.info("All %d sessions stopped", len(sessions))
+            logger.info("All %d sessions stopped", len(sessions) + len(stops))
 
     async def start_liveness_monitor(self, interval: float = 5.0) -> None:
         """Start a background task that checks session liveness periodically."""
@@ -762,5 +1021,10 @@ class SessionManager:
             except asyncio.CancelledError:
                 pass
             self._liveness_task = None
+        await self.save_chats()
+        if self._chat_records is not None:
+            await self._chat_records.freeze()
         await self.stop_all()
+        if self._chat_records is not None:
+            await self._chat_records.close()
         logger.info("SessionManager shut down")

@@ -188,14 +188,14 @@ def test_chat_session_over_the_relay(e2e_stack, spawn_agent, tmp_path):
     version = client.proxy_request(agent_id, token, "GET", "api/version")
     assert version.status_code == 200
     assert version.json()["capabilities"]["chat"] == {
-        "claude": {"resume": True, "live": False, "rich_answers": True},
-        "codex": {"resume": True, "live": False, "rich_answers": True},
-        "antigravity": {"resume": True, "live": False, "rich_answers": False},
-        "opencode": {"resume": True, "live": False, "rich_answers": False},
-        "copilot": {"resume": True, "live": False, "rich_answers": False},
-        "cursor": {"resume": True, "live": False, "rich_answers": False},
-        "junie": {"resume": True, "live": False, "rich_answers": False},
-        "pi": {"resume": True, "live": False, "rich_answers": False},
+        "claude": {"resume": True, "live": False, "code_mode": True, "rich_answers": True},
+        "codex": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
+        "antigravity": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+        "opencode": {"resume": True, "live": False, "code_mode": True, "rich_answers": False},
+        "copilot": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+        "cursor": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+        "junie": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+        "pi": {"resume": True, "live": False, "code_mode": True, "rich_answers": False},
     }
 
     stored_path = f"api/chat/claude/sessions?cwd={quote(cwd)}"

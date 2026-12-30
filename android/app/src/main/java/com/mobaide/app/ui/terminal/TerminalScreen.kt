@@ -84,7 +84,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import com.mobaide.app.ui.chat.openExternalLink
+import com.mobaide.app.ui.preview.PreviewHost
+import com.mobaide.app.ui.preview.PreviewMenuItem
+import com.mobaide.app.ui.preview.PreviewViewModel
 import com.mobaide.app.ui.theme.ChromeFontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -135,8 +140,12 @@ fun TerminalScreen(
     onOpenGitRebase: () -> Unit = {},
     /** Shown under the connection pill while the stream is not live: the steps of a computer that refuses this device. */
     connectionNotice: @Composable () -> Unit = {},
+    onOpenAgentSettings: () -> Unit = {},
+    onGetApproval: () -> Unit = {},
+    previewViewModel: PreviewViewModel = hiltViewModel(),
 ) {
     val sessionState by viewModel.sessionState.collectAsStateWithLifecycle()
+    val previewState by previewViewModel.uiState.collectAsStateWithLifecycle()
     val sessionCwd by viewModel.sessionCwd.collectAsStateWithLifecycle()
     val sessionWorkspaceName by viewModel.sessionWorkspaceName.collectAsStateWithLifecycle()
     val gitCommitAvailable by viewModel.gitCommitAvailable.collectAsStateWithLifecycle()
@@ -269,6 +278,7 @@ fun TerminalScreen(
     // minute. The ViewModel skips when already Live.
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         viewModel.onScreenVisible()
+        previewViewModel.refresh()
     }
 
     // Tell the notification service which session is on screen so it suppresses
@@ -385,7 +395,8 @@ fun TerminalScreen(
                         }
                     },
                     actions = {
-                        if (sessionCwd != null) {
+                        // A session without a folder has no Git entries, but can still offer Preview.
+                        if (sessionCwd != null || previewState.menuVisible) {
                             val branchesWorkspace = sessionWorkspaceName
                             TerminalOverflowMenu(
                                 onOpenGitChanges = onOpenGitChanges,
@@ -399,6 +410,17 @@ fun TerminalScreen(
                                 branchesAvailable = gitBranchesAvailable && branchesWorkspace != null,
                                 onOpenGitRebase = onOpenGitRebase,
                                 rebaseAvailable = gitRebaseAvailable,
+                                showGit = sessionCwd != null,
+                                sessionItems = if (previewState.menuVisible) {
+                                    { closeMenu ->
+                                        PreviewMenuItem(onClick = {
+                                            closeMenu()
+                                            previewViewModel.openSheet()
+                                        })
+                                    }
+                                } else {
+                                    null
+                                },
                             )
                         }
                     },
@@ -601,6 +623,15 @@ fun TerminalScreen(
             onDismiss = { stopTarget = null },
         )
     }
+
+    val context = LocalContext.current
+    PreviewHost(
+        state = previewState,
+        viewModel = previewViewModel,
+        onOpenAgentSettings = onOpenAgentSettings,
+        onGetApproval = onGetApproval,
+        onOpenExternalLink = { url -> openExternalLink(context, url) },
+    )
 
     if (showSaveTemplateDialog) {
         SaveTemplateDialog(

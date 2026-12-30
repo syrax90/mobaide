@@ -32,6 +32,7 @@ from .cli_launcher import (
     resolve_standard_worktree_cwd,
 )
 from .hook_settings import HOOK_TOKEN_ENV, remove_session_hooks, write_junie_session_hooks
+from .host_path import session_env
 from .workspaces_config import WorkspaceConfig
 
 if TYPE_CHECKING:
@@ -287,7 +288,7 @@ class JunieLauncher:
     def build_env(self, target: LaunchTarget) -> dict[str, str]:
         """The environment of a Junie process for ``target``. Does not need
         the binary, so a chat session can use it before Junie is looked up."""
-        env = os.environ.copy()
+        env = session_env()
         env.setdefault("TERM", "xterm-256color")
         env["PYTHONIOENCODING"] = "utf-8"
 

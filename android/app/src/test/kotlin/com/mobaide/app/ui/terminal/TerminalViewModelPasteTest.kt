@@ -16,6 +16,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
+import java.util.Collections
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -150,14 +151,18 @@ class TerminalViewModelPasteTest {
         goLive()
         markSessionRunning()
         enableBracketedPaste(vm)
-        val frames = mutableListOf<ByteString>()
+        // Captured by the stub, once per real call: a capture inside a
+        // `verify(timeout)` repeats on every retry while the IO sender is
+        // still behind, and collects the same frames twice.
+        val frames = Collections.synchronizedList(mutableListOf<ByteString>())
+        every { connection.sendBinary(capture(frames)) } returns true
 
         paste(vm, "a\nb")
 
         // Three separate emulator writes → three ordered 'i' frames over the FIFO
         // send channel (the PTY reassembles them); they must never be merged and
         // must never double-wrap (paste bytes bypass sendInput's 'm'-frame encoder).
-        verify(timeout = 2000, exactly = 3) { connection.sendBinary(capture(frames)) }
+        verify(timeout = 2000, exactly = 3) { connection.sendBinary(any()) }
         frames.forEach { frame ->
             assertEquals('i'.code.toByte(), frameTypeOf(frame))
         }

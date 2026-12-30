@@ -14,6 +14,7 @@ const {
   acquireTerminal,
   clearMountedTerminal,
   evictTerminalSessions,
+  releaseTerminal,
   setMountedTerminal,
   useTerminalStore,
 } = await import('./terminalStore');
@@ -98,5 +99,48 @@ describe('evictTerminalSessions', () => {
 
     expect(models()[key('s1')]).toBeUndefined();
     expect(models()[key('s2')]).toBe(arrived);
+  });
+});
+
+describe('releaseTerminal', () => {
+  afterEach(() => {
+    clearMountedTerminal(key('s1'));
+  });
+
+  it('disposes the terminal whose session was reported gone while on screen', () => {
+    acquireTerminal('a1', 's1');
+    setMountedTerminal(key('s1'));
+    evictTerminalSessions('a1', ['s1']);
+    clearMountedTerminal(key('s1'));
+
+    releaseTerminal(key('s1'));
+
+    expect(models()[key('s1')]).toBeUndefined();
+  });
+
+  it('keeps a terminal no report named', () => {
+    const live = acquireTerminal('a1', 's1');
+    setMountedTerminal(key('s1'));
+    clearMountedTerminal(key('s1'));
+
+    releaseTerminal(key('s1'));
+
+    expect(models()[key('s1')]).toBe(live);
+  });
+
+  it('keeps a model built after the report under the same key', () => {
+    // The report names the model the user was reading. A model disposed from
+    // under the screen (`stopAllRealtime()`) and acquired again is a new
+    // attach, and nothing has said its session is gone.
+    const reported = acquireTerminal('a1', 's1');
+    setMountedTerminal(key('s1'));
+    evictTerminalSessions('a1', ['s1']);
+    reported.dispose();
+    const fresh = acquireTerminal('a1', 's1');
+    clearMountedTerminal(key('s1'));
+
+    releaseTerminal(key('s1'));
+
+    expect(models()[key('s1')]).toBe(fresh);
   });
 });

@@ -179,6 +179,36 @@ extension VersionInfoResponse {
         return cliAvailable("antigravity") == true
     }
 
+    /// `capabilities.agent_settings.previews`: the agent has the "Allow
+    /// previews" switch. Explicit JSON `true` only.
+    var previewsSettingCapability: Bool {
+        if case .bool(true)? = capabilities["agent_settings"]?["previews"] { return true }
+        return false
+    }
+
+    /// `capabilities.agent_settings.continue_interrupted_chats`: the agent has
+    /// the "Continue interrupted chats after a restart" switch. Explicit JSON
+    /// `true` only.
+    var continueInterruptedChatsCapability: Bool {
+        if case .bool(true)? = capabilities["agent_settings"]?["continue_interrupted_chats"] { return true }
+        return false
+    }
+
+    /// `capabilities.agent_settings.previews_strict`: the user can allow
+    /// previews in strict mode. Explicit JSON `true` only.
+    var previewsStrictCapability: Bool {
+        if case .bool(true)? = capabilities["agent_settings"]?["previews_strict"] { return true }
+        return false
+    }
+
+    /// `capabilities.preview`: on an agent, `/api/previews` exists; on the
+    /// relay, the launch route and the preview hosts are on. Explicit JSON
+    /// `true` only.
+    var previewCapability: Bool {
+        if case .bool(true)? = capabilities["preview"] { return true }
+        return false
+    }
+
     /// `capabilities.custom_agent_types.local`: the agent keeps its own custom
     /// agent types and finds their launch command itself. Explicit JSON `true`
     /// only; any other agent uses the account list of the relay.
@@ -264,8 +294,9 @@ enum ChatCapability: Equatable, Sendable {
     /// `capabilities.chat` without this kind: the PC cannot run it (no Node.js).
     case unavailable
     /// `resume`: it can list and continue stored sessions; `live`: those
-    /// sessions stay in sync with the agent's own apps on the PC.
-    case available(resume: Bool, live: Bool)
+    /// sessions stay in sync with the agent's own apps on the PC; `codeMode`:
+    /// its chat honours the `code_mode` launch option.
+    case available(resume: Bool, live: Bool, codeMode: Bool = false)
 
     var isAvailable: Bool {
         if case .available = self { return true }
@@ -273,12 +304,17 @@ enum ChatCapability: Equatable, Sendable {
     }
 
     var canResume: Bool {
-        if case .available(true, _) = self { return true }
+        if case .available(true, _, _) = self { return true }
         return false
     }
 
     var isLive: Bool {
-        if case .available(_, true) = self { return true }
+        if case .available(_, true, _) = self { return true }
+        return false
+    }
+
+    var codeMode: Bool {
+        if case .available(_, _, true) = self { return true }
         return false
     }
 }
@@ -301,7 +337,8 @@ extension VersionInfoResponse {
         guard let entry = chat[kind] else { return .unavailable }
         return .available(
             resume: entry["resume"]?.boolValue == true,
-            live: entry["live"]?.boolValue == true
+            live: entry["live"]?.boolValue == true,
+            codeMode: entry["code_mode"]?.boolValue == true
         )
     }
 }

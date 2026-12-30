@@ -8,6 +8,9 @@ from typing import Any
 from fastapi import APIRouter, WebSocket
 from starlette.websockets import WebSocketDisconnect
 
+from mobaide.preview.models import PREVIEWS_EVENT
+from mobaide.preview.service import PreviewService
+
 from ..auth.dependencies import WebSocketAuthError, ws_authenticate
 from ..custom_types.models import CUSTOM_AGENT_TYPES_EVENT
 from ..custom_types.service import list_payload as custom_agent_types_payload
@@ -59,6 +62,7 @@ async def events_ws(websocket: WebSocket) -> None:
     voice = getattr(websocket.app.state, "voice", None)
     agent_settings = getattr(websocket.app.state, "agent_settings", None)
     custom_types = getattr(websocket.app.state, "custom_agent_types", None)
+    previews = getattr(websocket.app.state, "previews", None)
 
     # Subscribed, then every snapshot built with no await in between, as on
     # the relay path: each queued event is newer than every snapshot, so a
@@ -84,6 +88,10 @@ async def events_ws(websocket: WebSocket) -> None:
                 snapshots, "agent_settings.changed",
                 lambda: agent_settings.status().model_dump(mode="json"),
                 "events_ws.agent_settings_snapshot_failed",
+            )
+        if isinstance(previews, PreviewService):
+            _add_optional(
+                snapshots, PREVIEWS_EVENT, previews.snapshot, "events_ws.previews_snapshot_failed",
             )
         if isinstance(custom_types, CustomAgentTypesStore):
             _add_optional(

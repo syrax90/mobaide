@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from mobaide.acp.agents import ChatAgentUnavailableError
 from mobaide.agent.autoscan.models import StartScanRequest
 from mobaide.agent.sessions.models import ClaudeScanOptionsModel, CopilotScanOptionsModel
 from mobaide.agent.workspaces.models import WorkspaceReadModel
@@ -331,26 +332,28 @@ class _OldCodeModeAgent(_Agent):
 
     def __init__(self) -> None:
         super().__init__(installed=True)
-        self.checked = 0
+        self.checks: list[dict[str, object]] = []
 
-    async def check_code_mode(self, target) -> None:  # noqa: ANN001
-        self.checked += 1
+    async def check_code_mode(self, target, **kwargs) -> None:  # noqa: ANN001
+        self.checks.append(kwargs)
         raise ValueError("Code Mode needs Pi 1.1.0 or later.")
 
 
 @pytest.mark.parametrize(
-    ("cli", "wire", "refused"),
+    ("cli", "wire", "checked"),
     [
-        pytest.param("pi", {"pi_options": {"code_mode": True}}, True, id="pi-code-mode"),
-        pytest.param("pi", {"pi_options": {"code_mode": False}}, False, id="pi-off"),
-        pytest.param("claude", {"claude_options": {"code_mode": True}, "ui": "terminal"}, True,
-                     id="claude-terminal"),
-        # A Claude chat ignores Code Mode, so its version does not matter.
-        pytest.param("claude", {"claude_options": {"code_mode": True}, "ui": "chat"}, False,
-                     id="claude-chat"),
+        pytest.param("pi", {"pi_options": {"code_mode": True}}, {}, id="pi-code-mode"),
+        pytest.param("pi", {"pi_options": {"code_mode": False}}, None, id="pi-off"),
+        pytest.param("claude", {"claude_options": {"code_mode": True}, "ui": "terminal"},
+                     {"chat": False}, id="claude-terminal"),
+        # A Claude chat runs Code Mode too, from a later Claude Code.
+        pytest.param("claude", {"claude_options": {"code_mode": True}, "ui": "chat"},
+                     {"chat": True}, id="claude-chat"),
+        pytest.param("claude", {"claude_options": {"code_mode": False}, "ui": "chat"}, None,
+                     id="claude-chat-off"),
     ],
 )
-async def test_code_mode_on_a_too_old_agent_refuses_the_start(tmp_path, cli, wire, refused):
+async def test_code_mode_on_a_too_old_agent_refuses_the_start(tmp_path, cli, wire, checked):
     store = _make_store(tmp_path)
     agent = _OldCodeModeAgent()
     chat = _ChatSessions({cli: _ChatAgent(True)})
@@ -366,13 +369,14 @@ async def test_code_mode_on_a_too_old_agent_refuses_the_start(tmp_path, cli, wir
     # As the router does: Claude's launch options travel on their own.
     claude = request.claude_options.to_options() if request.claude_options else None
 
-    if refused:
+    if checked is not None:
         with pytest.raises(AutoScanSourceError, match="Code Mode needs"):
             await mgr.start("alpha", client_options=claude, request=request.to_start())
         assert mgr.get("alpha") is None
+        assert agent.checks == [checked]
     else:
         await mgr.start("alpha", client_options=claude, request=request.to_start())
-        assert agent.checked == 0
+        assert agent.checks == []
     # The choice is remembered either way, so the wizard shows it again.
     assert _saved(store)[f"{cli}_options"]["code_mode"] is wire[f"{cli}_options"]["code_mode"]
 
@@ -411,13 +415,19 @@ async def test_auto_review_on_a_too_old_codex_refuses_the_start(tmp_path, monkey
 
 
 class _ChatAgent:
-    """``SessionManager.chat_agents[kind]``: its chat adapter is on the PC or not."""
+    """``SessionManager.chat_agents[kind]``: its chat adapter is on the PC or not,
+    and ``problem`` is what else keeps a chat from starting."""
 
-    def __init__(self, available: bool) -> None:
+    def __init__(self, available: bool, problem: str | None = None) -> None:
         self._available = available
+        self._problem = problem
 
     def available(self) -> bool:
         return self._available
+
+    def check_ready(self) -> None:
+        if self._problem is not None:
+            raise ChatAgentUnavailableError("claude", self._problem)
 
 
 class _ChatSessions:
@@ -451,6 +461,21 @@ async def test_a_chat_scan_starts_only_where_the_agent_has_a_chat_view(tmp_path,
     reloaded = WorkspacesStore(str(tmp_path / "projects.json"))
     reloaded.load()
     assert (_saved(reloaded)["ui"], _saved(reloaded)["interval_minutes"]) == ("chat", 15)
+
+
+async def test_a_chat_scan_whose_chat_cannot_start_is_refused_with_the_reason(tmp_path):
+    reason = "The chat view cannot start Claude Code from claude.cmd."
+    mgr = _make_manager(
+        _make_store(tmp_path), _RecordingEventBus(),
+        session_manager=_ChatSessions({"claude": _ChatAgent(True, reason)}),
+    )
+    request = AutoScanStart(source="github", cli="claude", github_filter=_GITHUB, ui="chat")
+
+    with pytest.raises(AutoScanSourceError) as excinfo:
+        await mgr.start("alpha", request=request)
+
+    assert str(excinfo.value) == reason
+    assert mgr.get("alpha") is None
 
 
 async def test_a_start_without_a_view_or_interval_keeps_the_terminal_and_the_config_wait(tmp_path):

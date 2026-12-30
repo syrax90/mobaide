@@ -24,6 +24,7 @@ import org.junit.Test
  *  - matching versions or null/blank latest -> clears the flow
  *  - missing agent base URL -> probe is skipped, no API call
  *  - transient API failure -> previous state is preserved (no flap)
+ *  - switch to another computer -> the previous computer's state is cleared
  *  - explicit [AgentVersionMonitor.reset] clears the flow
  */
 class AgentVersionMonitorTest {
@@ -46,6 +47,7 @@ class AgentVersionMonitorTest {
         val restApi = mockk<RestApi>()
         val tokenStore = mockk<TokenStore>()
         every { tokenStore.getEffectiveBaseUrl() } returns baseUrl
+        every { tokenStore.getAgentId() } returns AGENT_A
         return Triple(AgentVersionMonitor(restApi, tokenStore), restApi, tokenStore)
     }
 
@@ -134,5 +136,32 @@ class AgentVersionMonitorTest {
             firstSnapshot,
             monitor.outdated.value,
         )
+    }
+
+    @Test
+    fun probe_agentSwitched_apiThrows_clearsPreviousAgentsOutdated() = runTest {
+        val (monitor, restApi, tokenStore) = newMonitor()
+        coEvery { restApi.getAgentVersion() } returns
+            versionInfo(serverVersion = "0.1.0", latestAgent = "0.2.0")
+        assertTrue(monitor.probe())
+        assertEquals(
+            AgentVersionMonitor.Outdated(currentVersion = "0.1.0", latestVersion = "0.2.0"),
+            monitor.outdated.value,
+        )
+
+        every { tokenStore.getAgentId() } returns AGENT_B
+        coEvery { restApi.getAgentVersion() } throws RuntimeException("offline")
+        val applied = monitor.probe()
+
+        assertFalse(applied)
+        assertNull(
+            "computer A's banner must not stay on computer B's session list",
+            monitor.outdated.value,
+        )
+    }
+
+    private companion object {
+        const val AGENT_A = "agent-a"
+        const val AGENT_B = "agent-b"
     }
 }

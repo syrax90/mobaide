@@ -15,10 +15,6 @@ struct SecureDevicesSection: View {
         _model = State(initialValue: SecureDevicesModel(container: container))
     }
 
-    private var isOnline: Bool {
-        model.agentId.flatMap { container.agentRepository.agent(id: $0)?.online } ?? false
-    }
-
     var body: some View {
         if model.isSecured {
             Section {
@@ -27,7 +23,7 @@ struct SecureDevicesSection: View {
                 PixelSectionHeader(SecureDevicesCopy.header)
             }
             .pixelFormSection()
-            .task(id: isOnline) { await model.load() }
+            .task { await model.observeOnline(container.agentRepository.agents()) }
             .task { await model.observeChanges(container.agentEventBus.events()) }
             .alert(
                 SecureDevicesCopy.removeTitle,
@@ -175,6 +171,14 @@ struct SecureDevicesSection: View {
         .accessibilityIdentifier("secure_devices_allow_browsers")
     }
 
+    private var strictHint: String {
+        let settings = container.agentSettingsRepository
+        let previewsAllowed = settings.previewsStrictOffered && settings.settings?.previews?.allowed == true
+        return model.strictMode == true && previewsAllowed
+            ? SecureDevicesCopy.strictModeHintWithPreviews
+            : SecureDevicesCopy.strictModeHint
+    }
+
     private var strictRow: some View {
         Toggle(isOn: Binding(
             get: { model.savingStrictMode ?? model.strictMode ?? false },
@@ -182,7 +186,7 @@ struct SecureDevicesSection: View {
         )) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(SecureDevicesCopy.strictMode)
-                Text(model.checkingAccountDevices ? SecureDevicesCopy.checkingDevices : SecureDevicesCopy.strictModeHint)
+                Text(model.checkingAccountDevices ? SecureDevicesCopy.checkingDevices : strictHint)
                     .font(.caption)
                     .foregroundStyle(colors.textMuted)
             }

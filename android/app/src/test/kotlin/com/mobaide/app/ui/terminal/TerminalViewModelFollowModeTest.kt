@@ -210,6 +210,33 @@ class TerminalViewModelFollowModeTest {
     }
 
     @Test
+    fun unreadRows_offScreen_countsEachRowOnceAndClearsScrollCounter() {
+        val vm = createViewModel()
+        val emulator = requireNotNull(vm.session.emulator)
+        emulator.append(NEWLINES_30, NEWLINES_30.size)
+        emulator.clearScrollCounter()
+        vm.setFollowMode(false)
+        // The terminal composable left composition (a git screen is open) while the stream stays live.
+        vm.sessionCallback.onInvalidate = null
+
+        repeat(3) {
+            emulator.append(ONE_NEWLINE, ONE_NEWLINE.size)
+            vm.sessionCallback.onTextChanged(vm.session)
+        }
+
+        assertEquals(
+            "with no view to clear the counter, each one-row update must still count one row, not 1+2+3",
+            3,
+            vm.unreadRows.value,
+        )
+        assertEquals(
+            "a leftover counter would shift the next view's viewport by the whole total",
+            0,
+            emulator.scrollCounter,
+        )
+    }
+
+    @Test
     fun unreadRows_doesNotAccumulateWhileFollowing() {
         val vm = createViewModel()
         val emulator = requireNotNull(vm.session.emulator)
@@ -290,6 +317,9 @@ class TerminalViewModelFollowModeTest {
         const val MAX_UNREAD_DISPLAY = 9999
         const val REPLAY_MARKER_FRAME_TYPE: Byte = 'b'.code.toByte()
         val NEWLINES_30 = ByteArray(30) { '\n'.code.toByte() }
+
+        /** With the cursor parked on the bottom row, one line feed scrolls exactly one row. */
+        val ONE_NEWLINE = byteArrayOf('\n'.code.toByte())
         val NEWLINES_LARGE = ByteArray(MAX_UNREAD_DISPLAY + 200) { '\n'.code.toByte() }
 
         /** DECSTBM rows 2..5, cursor parked on the region's bottom row, then three line feeds. */

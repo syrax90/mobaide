@@ -81,6 +81,20 @@ class DaResponder:
         data = bytes(self._carry) + chunk
         self._carry.clear()
 
+        if _DA_RE.search(data) is None:
+            # Fast path for the common chunk with no DA query. Only the last
+            # ESC[ can be an unfinished CSI: any earlier one has the next
+            # ESC['s "[" (a final byte) in its tail. So the result equals the
+            # loop below without slicing the rest of the chunk per ESC[.
+            esc = data.rfind(b"\x1b[")
+            if esc >= 0 and len(data) - esc < _MAX_CARRY and not _csi_has_final(data[esc:]):
+                self._carry.extend(data[esc:])
+                return data[:esc]
+            if data.endswith(b"\x1b"):
+                self._carry.append(0x1B)
+                return data[:-1]
+            return data
+
         out = bytearray()
         i = 0
         n = len(data)
@@ -100,11 +114,11 @@ class DaResponder:
             # Pass through everything before the ESC[ we found.
             out += data[i:esc]
 
-            tail = data[esc:]
             # If the CSI hasn't finished yet and the tail is short, carry
             # it into the next chunk so we don't split a DA query in two.
-            if not _csi_has_final(tail) and len(tail) < _MAX_CARRY:
-                self._carry.extend(tail)
+            # Length first: slicing the tail at every ESC[ copies the chunk.
+            if n - esc < _MAX_CARRY and not _csi_has_final(data[esc:]):
+                self._carry.extend(data[esc:])
                 return bytes(out)
 
             m = _DA_RE.match(data, esc)

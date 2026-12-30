@@ -69,34 +69,62 @@ from mobaide.core.claude_launcher import (
 from mobaide.core import cli_launcher, codex_auth
 from mobaide.core.cli_launcher import AdHocLaunch, LaunchSpec
 from mobaide.core.codex_launcher import CodexBinaryNotFoundError, CodexOptions
-from mobaide.core.copilot_launcher import CopilotBinaryNotFoundError, CopilotOptions
+from mobaide.core.copilot_launcher import (
+    CopilotBinaryNotFoundError,
+    CopilotLauncher,
+    CopilotOptions,
+)
 from mobaide.core.cursor_launcher import CursorBinaryNotFoundError, CursorOptions
 from mobaide.core.junie_launcher import JunieBinaryNotFoundError, JunieOptions
 from mobaide.core.opencode_launcher import OpenCodeBinaryNotFoundError, OpenCodeOptions
 from mobaide.core.pi_launcher import PiBinaryNotFoundError, PiOptions
 from mobaide.core.workspaces_config import WorkspaceConfig
 from tests.conftest import skip_if_not_linux
+from tests.git_repo_support import init_repo, requires_git, run_git_sync
 from tests.test_acp_install import fake_npm
+
+PI_BRIDGE_ARGV = [
+    sys.executable,
+    "-I",
+    pi_bridge.__file__,
+    pi_bridge.STOP_GRACE_OPTION,
+    str(pi_bridge.STOP_GRACE),
+]
 
 
 class FakeLauncher:
-    """What a chat spec uses of a ``ClaudeLauncher``: two calls and its hook endpoint."""
+    """What a chat spec uses of a ``ClaudeLauncher``: four calls and its hook endpoint."""
 
     def __init__(
         self,
         binary: str | None = "/opt/claude/bin/claude",
         env: dict[str, str] | None = None,
         hook_endpoint: tuple[int, str] | None = None,
+        code_mode_error: Exception | None = None,
+        chat_code_mode: bool = False,
     ) -> None:
         self.binary = binary
         self.env = env or {}
         self.hook_endpoint = hook_endpoint
+        self.code_mode_error = code_mode_error
+        self.chat_code_mode = chat_code_mode
         self.built: list[tuple[object, ClaudeOptions, str | None]] = []
+        self.code_mode_checks: list[tuple[object, bool]] = []
+        self.chat_code_mode_asked: list[object] = []
 
     def resolve_binary(self) -> str:
         if self.binary is None:
             raise ClaudeBinaryNotFoundError(["/nowhere/claude"])
         return self.binary
+
+    async def check_code_mode(self, target, *, chat: bool = False) -> None:
+        self.code_mode_checks.append((target, chat))
+        if self.code_mode_error is not None:
+            raise self.code_mode_error
+
+    async def chat_code_mode_known(self, target) -> bool:
+        self.chat_code_mode_asked.append(target)
+        return self.chat_code_mode
 
     async def build(self, target, options, session_id=None) -> LaunchSpec:
         self.built.append((target, options, session_id))
@@ -488,6 +516,56 @@ class TestPrepare:
 
         assert "CLAUDE_CODE_EXECUTABLE" not in plan.env
 
+    async def test_windows_npm_shim_gives_the_adapter_its_claude_exe(
+        self, bin_dir, tmp_path, monkeypatch
+    ):
+        # Node.js cannot spawn a batch file: every chat failed with EINVAL.
+        monkeypatch.setattr(sys, "platform", "win32")
+        shim = tmp_path / "npm" / "claude.cmd"
+        exe = shim.parent / "node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"MZ\x90\x00")
+        spec = ClaudeChatSpec(FakeLauncher(binary=str(shim)), command_override="adapter")
+
+        plan = await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
+
+        assert plan.env["CLAUDE_CODE_EXECUTABLE"] == str(exe)
+        assert plan.env["PATH"].split(os.pathsep)[0] == str(shim.parent)
+        assert all(str(shim) in method.argv for method in plan.sign_in)
+
+    async def test_windows_batch_file_without_claude_exe_fails_before_the_launcher_builds(
+        self, bin_dir, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(sys, "platform", "win32")
+        shim = str(tmp_path / "claude.cmd")
+        launcher = FakeLauncher(binary=shim)
+        spec = ClaudeChatSpec(launcher, command_override="adapter")
+
+        with pytest.raises(ChatAgentUnavailableError) as excinfo:
+            await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
+
+        assert shim in str(excinfo.value)
+        assert "MOBAIDE_CLAUDE_BIN" in str(excinfo.value)
+        assert launcher.built == []
+
+    @pytest.mark.parametrize(
+        ("spec_fields", "operator_value"),
+        [({"command_override": "adapter"}, r"C:\custom\claude.exe"), ({"test_mode": True}, None)],
+        ids=["operator-executable", "fake-agent"],
+    )
+    async def test_windows_batch_file_is_no_error_when_the_adapter_does_not_run_it(
+        self, bin_dir, tmp_path, monkeypatch, spec_fields, operator_value
+    ):
+        monkeypatch.setattr(sys, "platform", "win32")
+        if operator_value is not None:
+            monkeypatch.setenv("CLAUDE_CODE_EXECUTABLE", operator_value)
+        launcher = FakeLauncher(binary=str(tmp_path / "claude.cmd"))
+        spec = ClaudeChatSpec(launcher, **spec_fields)
+
+        await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
+
+        assert len(launcher.built) == 1
+
     async def test_plan_turns_on_claude_artifacts(self, bin_dir):
         spec = ClaudeChatSpec(FakeLauncher(), command_override="adapter")
 
@@ -666,10 +744,10 @@ class TestCapabilitiesAndRegistry:
             }
         )
         assert caps == {
-            "claude": {"resume": True, "live": False, "rich_answers": False},
-            "other": {"resume": False, "live": False, "rich_answers": False},
-            "live": {"resume": True, "live": True, "rich_answers": False},
-            "cards": {"resume": True, "live": False, "rich_answers": True},
+            "claude": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "other": {"resume": False, "live": False, "code_mode": False, "rich_answers": False},
+            "live": {"resume": True, "live": True, "code_mode": False, "rich_answers": False},
+            "cards": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
         }
 
     def test_the_relay_switch_turns_rich_answers_off_for_every_kind(self):
@@ -678,8 +756,28 @@ class TestCapabilitiesAndRegistry:
         caps = build_chat_capabilities(specs, rich_answers=False)
 
         assert caps == {
-            "claude": {"resume": True, "live": False, "rich_answers": False},
-            "other": {"resume": True, "live": False, "rich_answers": False},
+            "claude": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "other": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+        }
+
+    def test_capabilities_say_which_chats_honour_code_mode(self, bin_dir):
+        """A client offers Code Mode in a kind's chat only on this flag."""
+        specs = {
+            "claude": ClaudeChatSpec(FakeLauncher(), command_override="claude-adapter"),
+            "codex": CodexChatSpec(FakeCodexLauncher(), command_override="codex-adapter"),
+            "opencode": OpenCodeChatSpec(
+                FakeOpenCodeLauncher(), command_override="opencode-dev acp"
+            ),
+            "pi": PiChatSpec(FakePiLauncher(), command_override="pi-server"),
+        }
+
+        caps = build_chat_capabilities(specs)
+
+        assert {kind: entry["code_mode"] for kind, entry in caps.items()} == {
+            "claude": True,
+            "codex": False,
+            "opencode": True,
+            "pi": True,
         }
 
     def test_registry_has_a_spec_per_chat_capable_launcher(self, tmp_path):
@@ -819,12 +917,14 @@ class TestCodexPrepare:
         assert plan.env["LAUNCHER"] == "1"
         assert plan.env["CODEX_PATH"] == "/opt/codex/bin/codex"
         assert plan.env["PATH"].split(os.pathsep)[0] == "/opt/codex/bin"
+        assert plan.env["INITIAL_AGENT_MODE"] == "read-only"
         assert plan.initial_config == [
             ConfigIntent("read-only", category="mode", required=True),
             ConfigIntent("gpt-5.6-terra", category="model"),
             ConfigIntent("low", category="thought_level"),
         ]
         assert plan.initial_prompt == "Run the tests"
+        assert set(plan.error_hints) == {"Codex turn failed."}
         assert plan.shared_host is False
         assert isinstance(plan.trust, CodexFolderTrust)
         assert plan.trust.is_trusted() is True
@@ -1318,7 +1418,9 @@ class TestOpenCodePrepare:
         # Stored sessions can be continued; a session open in the terminal UI
         # too is not kept in sync live.
         assert build_chat_capabilities(found) == {
-            "opencode": {"resume": True, "live": False, "rich_answers": False}
+            "opencode": {
+                "resume": True, "live": False, "code_mode": True, "rich_answers": False,
+            }
         }
         assert build_chat_capabilities(missing) == {}
 
@@ -1438,6 +1540,60 @@ class TestCopilotPrepare:
         # The stored-session list runs without the flag.
         assert (await spec.catalog_plan()).argv == ["/opt/copilot/bin/copilot", "--acp"]
 
+    async def test_a_fusion_tier_adds_its_flags_only_to_the_chat_it_was_picked_for(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "copilot-home"))
+        monkeypatch.setattr(cli_launcher, "cli_version", lambda _bin, _env=None: (1, 0, 124))
+        spec = CopilotChatSpec(CopilotLauncher())
+        target = AdHocLaunch(cwd=str(tmp_path))
+
+        fusion = await spec.prepare(target, CopilotOptions(sandbox=True, fusion_tier="high"))
+        plain = await spec.prepare(target, CopilotOptions())
+
+        assert fusion.argv == [
+            "copilot", "--acp", "--sandbox", "--model", "fusion", "--fusion-tier", "high",
+        ]
+        assert plain.argv == ["copilot", "--acp"]
+        assert (await spec.catalog_plan()).argv == ["copilot", "--acp"]
+
+    async def test_a_fusion_tier_on_an_old_copilot_fails_before_the_worktree(
+        self, tmp_path, monkeypatch
+    ):
+        """The refused chat never starts, so nothing would clean up a worktree
+        made for it."""
+
+        class NoWorktrees:
+            async def create_worktree(self, *_args, **_kwargs):
+                raise AssertionError("made a worktree for a chat that never starts")
+
+        monkeypatch.setattr(cli_launcher, "cli_version", lambda _bin, _env=None: (1, 0, 123))
+        (tmp_path / ".git").mkdir()
+        spec = CopilotChatSpec(CopilotLauncher(worktree_mgr=NoWorktrees()))
+
+        with pytest.raises(ValueError, match="1.0.124 or later. This PC has 1.0.123"):
+            await spec.prepare(
+                WorkspaceConfig(name="app", path=str(tmp_path)),
+                CopilotOptions(worktree=True, fusion_tier="standard"),
+            )
+
+    async def test_only_a_chat_a_user_starts_auto_approves_read_only_commands(self, tmp_path):
+        """An Auto Scan chat runs unattended on untrusted issue text, so
+        Copilot must keep asking there before ``cat`` or ``env``."""
+        spec = CopilotChatSpec(FakeCopilotLauncher())
+        target = AdHocLaunch(cwd=str(tmp_path))
+
+        user = await spec.prepare(target, CopilotOptions())
+        scan = await spec.prepare(target, CopilotOptions(auto_scan=True))
+        user_again = await spec.prepare(target, CopilotOptions())
+
+        user_meta = dict(user.client_meta["github.com/copilot"])
+        assert user_meta.pop("approveReadOnlyShellCommands") is True
+        # Both keep the events that background work depends on.
+        assert user_meta["events"]
+        assert scan.client_meta == {"github.com/copilot": user_meta}
+        assert user_again.client_meta == user.client_meta
+
     @pytest.mark.parametrize(
         "make_spec",
         [
@@ -1451,13 +1607,18 @@ class TestCopilotPrepare:
             ),
         ],
     )
-    async def test_sandbox_never_reaches_a_fixed_command(self, tmp_path, make_spec):
+    async def test_launch_flags_never_reach_a_fixed_command(
+        self, tmp_path, monkeypatch, make_spec
+    ):
+        # The version of the installed Copilot says nothing about this command.
+        monkeypatch.setattr(cli_launcher, "cli_version", lambda _bin, _env=None: (1, 0, 0))
         spec = make_spec()
         fixed = spec.command()
 
-        plan = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), CopilotOptions(sandbox=True))
+        plan = await spec.prepare(
+            AdHocLaunch(cwd=str(tmp_path)), CopilotOptions(sandbox=True, fusion_tier="high")
+        )
 
-        assert "--sandbox" not in plan.argv
         assert plan.argv == fixed
 
     async def test_catalog_plan_finds_the_node_next_to_an_npm_copilot(self, bin_dir):
@@ -2273,25 +2434,28 @@ class TestSignInMethods:
         assert method.argv == [*fake_login_argv("cursor"), "--device"]
         assert method.env["NO_OPEN_BROWSER"] == "1"
 
-    def test_pi_signs_in_to_chatgpt_with_a_code_and_to_claude_with_a_pasted_one(self):
-        """The two account logins that need only a browser on any device."""
-        chatgpt, claude, *_keys = pi_sign_in_methods(
-            "/opt/pi/bin/pi", {"PI_CODING_AGENT_DIR": "/p"}
-        )
+    def test_pi_signs_in_to_claude_with_a_pasted_code_and_to_the_others_with_a_one_time_code(self):
+        """The account logins that need only a browser on any device."""
+        accounts = {
+            m.id: m
+            for m in pi_sign_in_methods("/opt/pi/bin/pi", {"PI_CODING_AGENT_DIR": "/p"})
+            if m.submit_secret is None
+        }
 
-        assert chatgpt.id == "openai-codex"
-        assert chatgpt.argv == ["/opt/pi/bin/pi", "auth", "login", "openai-codex", "--no-browser"]
-        assert chatgpt.user_code_pattern == CODEX_USER_CODE_PATTERN
-        assert chatgpt.reads_code is False
-        assert claude.id == "anthropic"
-        assert claude.argv == ["/opt/pi/bin/pi", "auth", "login", "anthropic", "--no-browser"]
+        assert list(accounts) == ["openai-codex", "anthropic", "github-copilot", "radius"]
+        claude = accounts["anthropic"]
         assert claude.user_code_pattern is None
         assert claude.reads_code is True
-        for method in (chatgpt, claude):
+        for provider in ("openai-codex", "github-copilot", "radius"):
+            assert accounts[provider].user_code_pattern == CODEX_USER_CODE_PATTERN
+            assert accounts[provider].reads_code is False
+        # Only Copilot asks something the PC agent answers for the user.
+        assert [m.id for m in accounts.values() if m.skip_question] == ["github-copilot"]
+        for provider, method in accounts.items():
+            assert method.argv == ["/opt/pi/bin/pi", "auth", "login", provider, "--no-browser"]
             # The login writes to the Pi the session starts.
             assert method.env == {"PI_CODING_AGENT_DIR": "/p"}
             assert method.cwd == os.path.expanduser("~")
-            assert method.submit_secret is None
 
     async def test_pi_saves_an_api_key_typed_at_its_prompt_never_in_argv_or_env(
         self, monkeypatch
@@ -2326,10 +2490,15 @@ class TestSignInMethods:
             assert "sk-test" not in kw["env"].values()
 
     async def test_the_fake_pi_login_is_the_fake_agent(self, tmp_path, monkeypatch):
-        chatgpt, claude, *keys = pi_sign_in_methods(None, {}, fake=True)
+        methods = pi_sign_in_methods(None, {}, fake=True)
+        keys = [m for m in methods if m.submit_secret is not None]
 
-        assert chatgpt.argv == [*fake_login_argv("pi"), "--device"]
-        assert claude.argv == fake_login_argv("pi")
+        assert {m.id: m.argv for m in methods if m.argv is not None} == {
+            "openai-codex": [*fake_login_argv("pi"), "--device"],
+            "anthropic": fake_login_argv("pi"),
+            "github-copilot": [*fake_login_argv("pi"), "--device", "--host-question"],
+            "radius": [*fake_login_argv("pi"), "--device"],
+        }
         marker = tmp_path / "signed-out"
         marker.write_text("", encoding="utf-8")
         monkeypatch.setenv(agents.FAKE_SIGNED_OUT_ENV, str(marker))
@@ -2345,10 +2514,20 @@ class TestPiCommand:
         """Pi has no ACP server: the bridge runs isolated, by file path."""
         spec = PiChatSpec(FakePiLauncher())
 
-        assert spec.command() == [sys.executable, "-I", pi_bridge.__file__, "/opt/pi/bin/pi"]
+        assert spec.command() == [*PI_BRIDGE_ARGV, "/opt/pi/bin/pi"]
         assert os.path.isabs(spec.command()[2])
         assert spec.available() is True
         assert spec.uses_fake_agent() is False
+
+    async def test_the_bridge_ends_pi_before_the_agent_kills_them_both(self, tmp_path):
+        spec = PiChatSpec(FakePiLauncher())
+
+        chat = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), PiOptions())
+        catalog = await spec.catalog_plan()
+
+        for plan in (chat, catalog):
+            grace = float(plan.argv[plan.argv.index(pi_bridge.STOP_GRACE_OPTION) + 1])
+            assert plan.min_close_grace > grace + 2 * pi_bridge.SIGNAL_GRACE
 
     def test_no_pi_is_unavailable(self):
         spec = PiChatSpec(FakePiLauncher(binary=None))
@@ -2392,7 +2571,7 @@ class TestPiPrepare:
 
         plan = await PiChatSpec(launcher).prepare(AdHocLaunch(cwd=str(workspace)), options)
 
-        assert plan.argv == [sys.executable, "-I", pi_bridge.__file__, "/opt/pi/bin/pi"]
+        assert plan.argv == [*PI_BRIDGE_ARGV, "/opt/pi/bin/pi"]
         # The folder goes to the bridge in ``session/new``; the bridge runs in home.
         assert plan.cwd == str(workspace)
         assert plan.process_cwd == str(home)
@@ -2408,6 +2587,8 @@ class TestPiPrepare:
         assert [(m.id, m.argv) for m in plan.sign_in] == [
             ("openai-codex", ["/opt/pi/bin/pi", "auth", "login", "openai-codex", "--no-browser"]),
             ("anthropic", ["/opt/pi/bin/pi", "auth", "login", "anthropic", "--no-browser"]),
+            ("github-copilot", ["/opt/pi/bin/pi", "auth", "login", "github-copilot", "--no-browser"]),
+            ("radius", ["/opt/pi/bin/pi", "auth", "login", "radius", "--no-browser"]),
             ("openrouter-key", None),
             ("google-key", None),
             ("openai-key", None),
@@ -2453,6 +2634,8 @@ class TestPiPrepare:
         assert [m.argv for m in plan.sign_in] == [
             [*fake_login_argv("pi"), "--device"],
             fake_login_argv("pi"),
+            [*fake_login_argv("pi"), "--device", "--host-question"],
+            [*fake_login_argv("pi"), "--device"],
             None,
             None,
             None,
@@ -2466,24 +2649,101 @@ class TestPiPrepare:
 
         plan = await spec.catalog_plan()
 
-        assert plan.argv == [sys.executable, "-I", pi_bridge.__file__, "/opt/pi/bin/pi"]
+        assert plan.argv == [*PI_BRIDGE_ARGV, "/opt/pi/bin/pi"]
         assert plan.env["PATH"].split(os.pathsep) == ["/opt/pi/bin", str(bin_dir)]
         assert plan.cwd == os.path.expanduser("~")
 
 
 class TestCodeModePrepare:
-    async def test_claude_chat_never_asks_claude_code_for_code_mode(self, bin_dir):
-        """Claude Code offers Code Mode in its terminal UI only; the chat
-        runs through the Agent SDK, so the launcher must not turn it on (nor
-        refuse an older CLI for it)."""
+    @pytest.mark.parametrize(
+        ("options", "sdk_options"),
+        [
+            (
+                ClaudeOptions(code_mode=True, model="smart"),
+                {"settings": {"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}},
+            ),
+            (
+                ClaudeOptions(code_mode=True, debug=True),
+                {
+                    "debug": True,
+                    "settings": {"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}},
+                },
+            ),
+            (ClaudeOptions(model="smart"), {}),
+        ],
+        ids=["code-mode", "code-mode-and-debug", "off"],
+    )
+    async def test_claude_chat_turns_code_mode_on_in_the_launch_settings(
+        self, bin_dir, options, sdk_options
+    ):
+        """Through the Agent SDK, Claude Code reads the switch only from the
+        launch's own settings: the env the launcher builds must not carry it,
+        and only a Code Mode chat checks the CLI's version (the chat floor)."""
         launcher = FakeLauncher()
         spec = ClaudeChatSpec(launcher, command_override="adapter")
+        target = AdHocLaunch(cwd="/work")
 
-        await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions(code_mode=True, model="smart"))
+        plan = await spec.prepare(target, options)
 
         [(_target, built, _session_id)] = launcher.built
         assert built.code_mode is False
-        assert built.model == "smart"
+        assert built.model == options.model
+        assert "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" not in plan.env
+        assert plan.claude_sdk_options == sdk_options
+        assert plan.hooks_fail_open is options.code_mode
+        assert launcher.code_mode_checks == ([(target, True)] if options.code_mode else [])
+
+    async def test_claude_chat_on_an_older_claude_fails_before_the_worktree(self, bin_dir):
+        launcher = FakeLauncher(code_mode_error=ValueError("Code Mode needs Claude Code 2.1.332"))
+        spec = ClaudeChatSpec(launcher, command_override="adapter")
+
+        with pytest.raises(ValueError, match="2.1.332"):
+            await spec.prepare(
+                AdHocLaunch(cwd="/work"), ClaudeOptions(code_mode=True, worktree=True)
+            )
+
+        assert launcher.built == []
+
+    async def test_fake_claude_chat_checks_no_claude_version_for_code_mode(self, bin_dir):
+        """The fake agent runs no Claude Code: no version may refuse it, and
+        no stored session of it has a mode to keep."""
+        launcher = FakeLauncher(
+            code_mode_error=AssertionError("must not be asked"), chat_code_mode=True
+        )
+        spec = ClaudeChatSpec(launcher, test_mode=True)
+
+        plan = await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions(code_mode=True))
+
+        assert plan.claude_sdk_options == {
+            "settings": {"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}
+        }
+        assert plan.load_settings == {}
+        assert launcher.code_mode_checks == []
+        assert launcher.chat_code_mode_asked == []
+
+    @pytest.mark.parametrize("code_mode", [False, True], ids=["toggle-off", "toggle-on"])
+    @pytest.mark.parametrize("known", [False, True], ids=["old-or-unreadable", "known-new"])
+    async def test_claude_chat_load_keeps_code_mode_only_on_a_known_new_claude(
+        self, bin_dir, code_mode, known
+    ):
+        """Claude Code drops Code Mode for good from a stored session loaded
+        without it, and never adds it to one that started without it: on a
+        Claude Code known to run it in a chat, every load sends it, whatever
+        the toggle. An older or unreadable one gets nothing it may not know."""
+        launcher = FakeLauncher(chat_code_mode=known)
+        spec = ClaudeChatSpec(launcher, command_override="adapter")
+        target = AdHocLaunch(cwd="/work")
+
+        plan = await spec.prepare(target, ClaudeOptions(code_mode=code_mode))
+
+        assert launcher.chat_code_mode_asked == [target]
+        assert plan.load_settings == (
+            {"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}} if known else {}
+        )
+        assert plan.hooks_fail_open is (code_mode or known)
+        assert (plan.after_fork is not None) is known
+        # A new conversation still follows the toggle alone.
+        assert ("settings" in plan.claude_sdk_options) is code_mode
 
     async def test_opencode_chat_turns_code_mode_off_like_the_terminal(
         self, tmp_path, monkeypatch
@@ -2512,7 +2772,7 @@ class TestCodeModePrepare:
         on = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), PiOptions(code_mode=True))
         off = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), PiOptions())
 
-        bridge = [sys.executable, "-I", pi_bridge.__file__, "/opt/pi/bin/pi"]
+        bridge = [*PI_BRIDGE_ARGV, "/opt/pi/bin/pi"]
         assert on.argv == [*bridge, "--", "--tools", "+codemode"]
         assert off.argv == bridge
 
@@ -2617,3 +2877,64 @@ class TestChatFirstMessage:
         )
 
         assert plan.initial_prompt == "Fix issue #7"
+
+
+@requires_git
+class TestChatInANewWorktree:
+    @pytest.mark.parametrize("kind", ["claude", "antigravity", "copilot", "cursor", "junie", "pi"])
+    async def test_trust_in_the_workspace_covers_its_new_worktree(self, bin_dir, tmp_path, kind):
+        """Every agent whose chat asks for folder trust asks once per
+        repository, not again for each worktree."""
+        state = tmp_path / "state"
+        state.mkdir()
+        spec, options = {
+            "claude": lambda: (
+                ClaudeChatSpec(
+                    FakeLauncher(env={"CLAUDE_CONFIG_DIR": str(state)}), command_override="adapter"
+                ),
+                ClaudeOptions(),
+            ),
+            "antigravity": lambda: (
+                AntigravityChatSpec(
+                    FakeAgyLauncher(), command_override="agy acp", app_data_dir=state
+                ),
+                AntigravityOptions(),
+            ),
+            "copilot": lambda: (
+                CopilotChatSpec(FakeCopilotLauncher(env={"COPILOT_HOME": str(state)})),
+                CopilotOptions(),
+            ),
+            "cursor": lambda: (
+                CursorChatSpec(FakeCursorLauncher(env={"CURSOR_DATA_DIR": str(state)})),
+                CursorOptions(),
+            ),
+            "junie": lambda: (
+                JunieChatSpec(
+                    FakeJunieLauncher(env={"JUNIE_HOME": str(state)}),
+                    trust_record=state / "junie-trusted-folders.json",
+                ),
+                JunieOptions(),
+            ),
+            "pi": lambda: (
+                PiChatSpec(FakePiLauncher(env={"PI_CODING_AGENT_DIR": str(state)})),
+                PiOptions(),
+            ),
+        }[kind]()
+        workspace = tmp_path / "work" / "app"
+        init_repo(str(workspace))
+        # Pi asks only about a folder with files it would load.
+        (workspace / ".pi").mkdir()
+        (workspace / ".pi" / "settings.json").write_text("{}", encoding="utf-8")
+        run_git_sync(str(workspace), "add", "-A")
+        run_git_sync(str(workspace), "commit", "-q", "-m", "pi")
+        worktree = tmp_path / "worktrees" / "app" / "fix"
+        run_git_sync(str(workspace), "worktree", "add", "-q", "-b", "fix", str(worktree))
+
+        async def trust_of(folder: Path):
+            plan = await spec.prepare(AdHocLaunch(cwd=str(folder)), options)
+            assert plan.trust is not None
+            return plan.trust
+
+        assert (await trust_of(worktree)).is_trusted() is False
+        assert (await trust_of(workspace)).grant() is True
+        assert (await trust_of(worktree)).is_trusted() is True

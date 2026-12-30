@@ -1,4 +1,5 @@
-"""The per-agent pages at ``/agents/<slug>``, and the clips of ``/auto-scan``.
+"""The per-agent pages at ``/agents/<slug>``, and the clips of ``/auto-scan``
+and ``/localhost-preview``.
 
 One shared layout (``marketing_agent.html``) renders every page; each agent's
 own copy lives in ``agents/<slug>.html``, which extends it. The router, the
@@ -8,8 +9,8 @@ adding an agent here is what puts its page on all four.
 The demo clips are ``static/site/video/<slug>-<platform>.mp4`` with a poster
 frame beside each (``.webp``). Their sizes and lengths are restated here for the
 ``<video>`` boxes and the VideoObject JSON-LD; re-encoding a clip means updating
-its entry (``ffprobe`` gives both). The Auto Scan page shows the same demo
-switch, so its clips are listed here too.
+its entry (``ffprobe`` gives both). The Auto Scan and the localhost preview page
+show the same demo switch, so their clips are listed here too.
 """
 from __future__ import annotations
 
@@ -72,7 +73,7 @@ AGENT_PAGES: tuple[AgentPage, ...] = (
     AgentPage("antigravity", "Antigravity CLI", "Antigravity CLI", "Google", _clips(29, 28, 29)),
     AgentPage("opencode", "OpenCode", "OpenCode", "the makers of OpenCode", _clips(29, 29, 29)),
     AgentPage("github-copilot", "GitHub Copilot CLI", "GitHub Copilot CLI", "GitHub", _clips(29, 28, 29)),
-    AgentPage("cursor", "Cursor CLI", "Cursor CLI", "Anysphere, the maker of Cursor", _clips(29, 29, 28, ios_height=1562)),
+    AgentPage("cursor", "Cursor CLI", "Cursor CLI", "the makers of Cursor", _clips(29, 29, 28, ios_height=1562)),
     AgentPage("junie", "Junie CLI", "Junie CLI", "JetBrains", _clips(29, 29, 29)),
     AgentPage("pi", "Pi", "Pi coding agent", "the makers of Pi", _clips(29, 29, 29)),
 )
@@ -85,3 +86,8 @@ AGENT_PAGE_PATHS = frozenset(page.path for page in AGENT_PAGES)
 AUTO_SCAN_SLUG = "auto-scan"
 AUTO_SCAN_CLIPS = _clips(44, 44, 41)
 AUTO_SCAN_UPLOAD_DATE = "2026-11-29T00:00:00+00:00"
+
+# /localhost-preview: from the chat link to the page of the dev server.
+LOCALHOST_PREVIEW_SLUG = "localhost-preview"
+LOCALHOST_PREVIEW_CLIPS = _clips(28, 26, 26)
+LOCALHOST_PREVIEW_UPLOAD_DATE = "2026-12-24T00:00:00+00:00"

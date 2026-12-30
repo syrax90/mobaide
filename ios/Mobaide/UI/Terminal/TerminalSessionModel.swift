@@ -741,17 +741,37 @@ final class TerminalSessionModel {
     }
 
     func loadTemplates() async -> [TemplateDto] {
-        guard let token = await userTokenProvider.userToken() else { return [] }
-        return (try? await centralAPI.listTemplates(userToken: token)) ?? []
+        guard let token = await userTokenProvider.userToken() else {
+            terminalMessage = ToastMessage(text: "Failed to load templates: not signed in", tone: .danger)
+            return []
+        }
+        do {
+            return try await centralAPI.listTemplates(userToken: token)
+        } catch {
+            // Closing the picker mid-load cancels its task: not a failure.
+            if !Task.isCancelled, !(error is CancellationError) {
+                terminalMessage = ToastMessage(text: "Failed to load templates: \(ErrorText.message(for: error))", tone: .danger)
+            }
+            return []
+        }
     }
 
     func saveInputAsTemplate(name: String) {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = inputText
         guard !trimmedName.isEmpty, !body.isEmpty else { return }
-        Task { [centralAPI, userTokenProvider] in
-            guard let token = await userTokenProvider.userToken() else { return }
-            _ = try? await centralAPI.createTemplate(userToken: token, name: trimmedName, body: body)
+        Task { [weak self, centralAPI, userTokenProvider] in
+            guard let token = await userTokenProvider.userToken() else {
+                self?.terminalMessage = ToastMessage(text: "Failed to save template: not signed in", tone: .danger)
+                return
+            }
+            do {
+                _ = try await centralAPI.createTemplate(userToken: token, name: trimmedName, body: body)
+                self?.terminalMessage = ToastMessage(text: "Saved template \"\(trimmedName)\"", tone: .ok)
+            } catch is CancellationError {
+            } catch {
+                self?.terminalMessage = ToastMessage(text: "Failed to save template: \(ErrorText.message(for: error))", tone: .danger)
+            }
         }
     }
 

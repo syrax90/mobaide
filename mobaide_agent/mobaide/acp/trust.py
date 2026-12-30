@@ -8,22 +8,24 @@ the same question in the chat UI instead, before the agent opens the folder.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sys
 import threading
 import time
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from mobaide.agent._env_writer import atomic_write
+from mobaide.agent._env_writer import atomic_write, retry_while_in_use
 from mobaide.core.codex_auth import codex_home
 
 from .presence import default_app_data_dir
 
+logger = logging.getLogger(__name__)
 
 _config_locks: dict[str, threading.Lock] = {}
 _config_locks_guard = threading.Lock()
@@ -36,6 +38,12 @@ def _config_lock(path: Path) -> threading.Lock:
     key = os.path.realpath(path)
     with _config_locks_guard:
         return _config_locks.setdefault(key, threading.Lock())
+
+
+def _read_record(path: Path, encoding: str = "utf-8") -> str:
+    """The text of a trust record. A record the agent's CLI replaces right now
+    must not count as missing: the chat would ask about a trusted folder."""
+    return retry_while_in_use(lambda: path.read_text(encoding=encoding))
 
 
 class WorkspaceTrust(Protocol):
@@ -121,7 +129,7 @@ class ClaudeFolderTrust:
 
     def _load(self) -> dict[str, Any]:
         try:
-            data = json.loads(self._config_path.read_text(encoding="utf-8"))
+            data = json.loads(_read_record(self._config_path))
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
@@ -151,7 +159,7 @@ class ClaudeFolderTrust:
         data: dict[str, Any] = {}
         if path.exists():
             # Never rewrite a file this code cannot read back whole.
-            loaded = json.loads(path.read_text(encoding="utf-8"))
+            loaded = json.loads(_read_record(path))
             if not isinstance(loaded, dict):
                 raise ValueError(f"{path} is not a JSON object")
             data = loaded
@@ -182,23 +190,30 @@ def _append_codex_trust(text: str, folder: str) -> str:
     return text + ("\n" if text.endswith("\n") else "\n\n") + block
 
 
+def _linked_gitdir(root: Path) -> Path | None:
+    """The git folder that the ``.git`` file of ``root`` names, or None."""
+    dotgit = root / ".git"
+    try:
+        text = dotgit.read_text(encoding="utf-8").strip() if dotgit.is_file() else ""
+        if not text.startswith("gitdir:"):
+            return None
+        return Path(os.path.realpath(root / text[len("gitdir:"):].strip()))
+    except (OSError, ValueError):
+        return None
+
+
 def _main_worktree_root(root: Path) -> Path | None:
     """The main checkout of the linked git worktree at ``root``, or None.
 
     A linked worktree's ``.git`` is a file naming ``<main>/.git/worktrees/<n>``;
     Codex trusts such a worktree through its main checkout.
     """
-    dotgit = root / ".git"
-    try:
-        text = dotgit.read_text(encoding="utf-8").strip() if dotgit.is_file() else ""
-    except OSError:
+    gitdir = _linked_gitdir(root)
+    if gitdir is None:
         return None
-    if not text.startswith("gitdir:"):
-        return None
-    gitdir = Path(os.path.realpath(root / text[len("gitdir:"):].strip()))
     try:
         common = Path(os.path.realpath(gitdir / (gitdir / "commondir").read_text(encoding="utf-8").strip()))
-    except OSError:
+    except (OSError, ValueError):
         if gitdir.parent.name != "worktrees":
             return None
         common = gitdir.parent.parent
@@ -208,19 +223,35 @@ def _main_worktree_root(root: Path) -> Path | None:
 
 
 def _codex_trust_candidates(cwd: str) -> list[str]:
-    """The keys Codex looks up, in its order: the folder (real path, then as
-    given), then its git repository root, then the main checkout of a linked
+    """The folders Codex looks up, in its order: the folder (real path, then
+    as given), then its git repository root, then the main checkout of a linked
     worktree. No other parent folder counts."""
     folder = Path(os.path.realpath(cwd))
-    keys = [*_spellings(str(folder)), *_spellings(os.path.abspath(cwd))]
+    folders = [str(folder), os.path.abspath(cwd)]
     root = _repo_root(folder)
     if root is not None:
-        if root != folder:
-            keys.extend(_spellings(str(root)))
+        folders.append(str(root))
         main = _main_worktree_root(root)
         if main is not None:
-            keys.extend(_spellings(str(main)))
-    return list(dict.fromkeys(keys))
+            folders.append(str(main))
+    return list(dict.fromkeys(folders))
+
+
+def _codex_folder_key(folder: str) -> str:
+    """``folder`` as Codex compares it. On Windows it ignores the case of ASCII
+    letters, and its own records are in lower case."""
+    if sys.platform != "win32":
+        return folder
+    # ``bytes.lower`` changes only ASCII letters.
+    return folder.encode("utf-8", "surrogatepass").lower().decode("utf-8", "surrogatepass")
+
+
+def _codex_recorded_key(projects: Mapping[str, Any], folder: str) -> str | None:
+    """The key of the record that Codex reads for ``folder``, or None."""
+    wanted = _codex_folder_key(folder)
+    if wanted in projects:
+        return wanted
+    return min((key for key in projects if _codex_folder_key(key) == wanted), default=None)
 
 
 class CodexFolderTrust:
@@ -251,6 +282,13 @@ class CodexFolderTrust:
 
     @property
     def prompt_text(self) -> str:
+        if self._recorded_level() == "untrusted":
+            return (
+                "Codex's config.toml on your PC marks this folder as untrusted. Codex then "
+                "skips the folder's settings, hooks and MCP servers, also after you trust it "
+                "here. To use them, change trust_level for this folder in that file. "
+                "Only trust a folder whose files you know."
+            )
         text = (
             "Codex will use this folder's settings, hooks and MCP servers. "
             "They can run commands on your PC. Only trust a folder whose files you know."
@@ -261,46 +299,53 @@ class CodexFolderTrust:
 
     def _load(self) -> dict[str, Any]:
         try:
-            return tomllib.loads(self._config_path.read_text(encoding="utf-8"))
+            return tomllib.loads(_read_record(self._config_path))
         except (OSError, ValueError):
             return {}
 
-    def is_trusted(self) -> bool:
+    def _recorded_level(self) -> Any:
         projects = self._load().get("projects")
         if not isinstance(projects, dict):
-            return False
+            return None
         for folder in _codex_trust_candidates(self._cwd):
-            if folder in projects:
-                entry = projects[folder]
-                return isinstance(entry, dict) and entry.get("trust_level") == "trusted"
-        return False
+            key = _codex_recorded_key(projects, folder)
+            if key is not None:
+                entry = projects[key]
+                return entry.get("trust_level") if isinstance(entry, dict) else None
+        return None
+
+    def is_trusted(self) -> bool:
+        return self._recorded_level() == "trusted"
 
     def grant(self) -> bool:
         """Append the trust record (atomic rewrite).
 
         Returns False, and writes nothing, for a folder too broad to record
         or one the file already lists: an edit of an existing table could
-        break the user's own formatting, so that trust lasts for the session.
+        break the user's own formatting. Codex keeps an "untrusted" record.
         """
         folder = self._record_folder()
-        if too_broad_to_record(folder):
+        if too_broad_to_record(folder) or self._recorded_level() == "untrusted":
             return False
         with _config_lock(self._config_path):
             return self._grant_locked(folder)
 
     def _grant_locked(self, folder: str) -> bool:
         path = self._config_path
-        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        text = _read_record(path) if path.exists() else ""
         # Never rewrite a file this code cannot read back whole.
         before = tomllib.loads(text)
         projects = before.get("projects", {})
         if not isinstance(projects, dict):
             raise ValueError(f"{path}: projects is not a table")
-        if folder in projects:
+        if _codex_recorded_key(projects, folder) is not None:
             return False
         # A record Codex would read first for this folder (an explicit
         # "untrusted" on the main checkout) is the user's choice: keep it.
-        if self._exact and any(key in projects for key in _codex_trust_candidates(self._cwd)):
+        if self._exact and any(
+            _codex_recorded_key(projects, candidate) is not None
+            for candidate in _codex_trust_candidates(self._cwd)
+        ):
             return False
         updated = _append_codex_trust(text, folder)
         expected = {**before, "projects": {**projects, folder: {"trust_level": "trusted"}}}
@@ -345,7 +390,7 @@ class AntigravityFolderTrust:
 
     def _load(self) -> dict[str, Any]:
         try:
-            data = json.loads(self._settings_path.read_text(encoding="utf-8"))
+            data = json.loads(_read_record(self._settings_path))
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
@@ -376,7 +421,7 @@ class AntigravityFolderTrust:
         data: dict[str, Any] = {}
         if path.exists():
             # Never rewrite a file this code cannot read back whole.
-            loaded = json.loads(path.read_text(encoding="utf-8"))
+            loaded = json.loads(_read_record(path))
             if not isinstance(loaded, dict):
                 raise ValueError(f"{path} is not a JSON object")
             data = loaded
@@ -454,7 +499,7 @@ class CopilotFolderTrust:
 
     def _load(self) -> dict[str, Any]:
         try:
-            body = _split_copilot_config(self._config_path.read_text(encoding="utf-8"))[1]
+            body = _split_copilot_config(_read_record(self._config_path))[1]
             data = json.loads(body)
         except (OSError, ValueError):
             return {}
@@ -486,7 +531,7 @@ class CopilotFolderTrust:
         header = _COPILOT_CONFIG_HEADER
         data: dict[str, Any] = {}
         if path.exists():
-            header, body = _split_copilot_config(path.read_text(encoding="utf-8"))
+            header, body = _split_copilot_config(_read_record(path))
             # Never rewrite a file this code cannot read back whole.
             loaded = json.loads(body) if body.strip() else {}
             if not isinstance(loaded, dict):
@@ -565,7 +610,7 @@ class CursorFolderTrust:
         state directory, so a record that names another folder does not
         count; one that names none does, as for the CLI."""
         try:
-            data = json.loads(self._marker(folder).read_text(encoding="utf-8"))
+            data = json.loads(_read_record(self._marker(folder)))
         except OSError:
             return False
         except ValueError:
@@ -669,7 +714,7 @@ class JunieFolderTrust:
         if self._record_path is None:
             return []
         try:
-            data = json.loads(self._record_path.read_text(encoding="utf-8"))
+            data = json.loads(_read_record(self._record_path))
         except FileNotFoundError:
             return []
         except (OSError, ValueError):
@@ -773,7 +818,7 @@ class PiFolderTrust:
 
     def _load(self) -> dict[str, Any]:
         try:
-            data = json.loads(self._trust_path.read_text(encoding="utf-8-sig"))
+            data = json.loads(_read_record(self._trust_path, "utf-8-sig"))
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
@@ -845,7 +890,7 @@ class PiFolderTrust:
         data: dict[str, Any] = {}
         if path.exists():
             # Never rewrite a file this code cannot read back whole.
-            loaded = json.loads(path.read_text(encoding="utf-8-sig"))
+            loaded = json.loads(_read_record(path, "utf-8-sig"))
             if not isinstance(loaded, dict):
                 raise ValueError(f"{path} is not a JSON object")
             data = loaded
@@ -857,7 +902,98 @@ class PiFolderTrust:
             path,
             json.dumps(dict(sorted(data.items())), indent=2, ensure_ascii=False) + "\n",
             mode=mode,
+            # Pi reads its trust under the same lock, waits about 200 ms for
+            # it and then exits; an fsync can take longer than that.
+            sync=False,
         )
+
+
+def _confirmed_main_checkout(cwd: str) -> str | None:
+    """The main checkout of the linked worktree around ``cwd``, or None unless
+    the main repository lists that worktree itself.
+
+    Any folder can hold a ``.git`` file that names a trusted repository, so the
+    link counts only when the entry inside that repository's own ``.git`` names
+    this folder back.
+    """
+    root = _repo_root(Path(os.path.realpath(cwd)))
+    gitdir = _linked_gitdir(root) if root is not None else None
+    if root is None or gitdir is None:
+        return None
+    main = _main_worktree_root(root)
+    # A repository inside this folder comes from the folder's own author.
+    if main is None or main.is_relative_to(root) or gitdir.parent != main / ".git" / "worktrees":
+        return None
+    try:
+        back = (gitdir / "gitdir").read_text(encoding="utf-8").strip()
+        # ``root / ".git"`` stays unresolved: a symlink to a real worktree's
+        # ``.git`` file must not match.
+        if not back or not _same_folder(os.path.realpath(gitdir / back), str(root / ".git")):
+            return None
+    except (OSError, ValueError):
+        return None
+    return str(main)
+
+
+class WorktreeTrust:
+    """Trust of a linked git worktree: the answer for its main checkout counts
+    for it too, so a new worktree of a trusted repository needs no question."""
+
+    def __init__(self, worktree: WorkspaceTrust, main: WorkspaceTrust, main_folder: str) -> None:
+        self._worktree = worktree
+        self._main = main
+        self._main_folder = main_folder
+
+    @property
+    def prompt_title(self) -> str:
+        return self._worktree.prompt_title
+
+    @property
+    def prompt_text(self) -> str:
+        text = self._worktree.prompt_text
+        if not too_broad_to_record(self._main_folder):
+            text += (
+                " This folder is a git worktree. The trust also covers its main "
+                f"folder {self._main_folder} and the other worktrees of it."
+            )
+        return text
+
+    def _main_decision(self) -> bool | None:
+        # Pi's ``is_trusted`` is also True for a folder with nothing to trust
+        # and for a saved "do not trust": neither is trust to pass on.
+        if isinstance(self._main, PiFolderTrust):
+            return self._main._saved_decision()
+        return True if self._main.is_trusted() else None
+
+    def is_trusted(self) -> bool:
+        """Whether no question is needed. Trust taken over from the main
+        checkout is recorded for the worktree: Pi reads only its own record,
+        and skips the folder's files without one."""
+        if self._worktree.is_trusted():
+            return True
+        decision = self._main_decision()
+        if decision:
+            try:
+                self._worktree.grant()
+            except (OSError, ValueError) as exc:
+                logger.warning("chat.worktree_trust_record_failed: %s", exc)
+        return decision is not None
+
+    def grant(self) -> bool:
+        # Pi would record a home folder too, and trust everything in it.
+        if not too_broad_to_record(self._main_folder):
+            self._main.grant()
+        return self._worktree.grant()
+
+
+def chat_folder_trust(cwd: str, record: Callable[[str], WorkspaceTrust]) -> WorkspaceTrust:
+    """The trust gate of a chat in ``cwd``; ``record`` gives the agent's trust
+    record of a folder. Codex needs no such step: it looks up the main
+    checkout itself."""
+    main = _confirmed_main_checkout(cwd)
+    if main is None:
+        return record(cwd)
+    return WorktreeTrust(record(cwd), record(main), main)
 
 
 def terminal_folder_trust(kind: str, cwd: str, env: Mapping[str, str]) -> WorkspaceTrust | None:

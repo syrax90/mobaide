@@ -16,6 +16,9 @@ from mobaide.core.antigravity_auth import AntigravityKeyUse
 AGENT_SETTINGS_CAPABILITIES: dict[str, object] = {
     "keep_awake": True,
     "antigravity_key": True,
+    "previews": True,
+    "previews_strict": True,
+    "continue_interrupted_chats": True,
 }
 
 
@@ -44,13 +47,33 @@ class AntigravityKeyStatus(BaseModel):
     use_for: list[AntigravityKeyUse]
 
 
+class PreviewsSettingsStatus(BaseModel):
+    """The "Allow previews" switch, with the value of the current mode. In
+    compatible mode it is on by default: each grant still needs an explicit
+    user action for its port. In strict mode it is off until the user accepts
+    that preview pages are not end-to-end encrypted."""
+
+    allowed: bool
+
+
+class ContinueInterruptedChatsStatus(BaseModel):
+    """The "Continue interrupted chats after a restart" switch. Off by default:
+    a continue uses tokens, and a command that was cut can run again."""
+
+    enabled: bool
+
+
 class AgentSettingsResponse(BaseModel):
     """``GET /api/agent/settings``, every settings write, and the
     ``agent_settings.changed`` event payload. ``antigravity`` is null on
-    an agent without the key store."""
+    an agent without the key store, ``previews`` on an agent without
+    dev-server previews, ``continue_interrupted_chats`` on an agent that does
+    not reopen chats (``RESTORE_CHAT_SESSIONS=false``)."""
 
     keep_awake: KeepAwakeStatus
     antigravity: AntigravityKeyStatus | None = None
+    previews: PreviewsSettingsStatus | None = None
+    continue_interrupted_chats: ContinueInterruptedChatsStatus | None = None
 
 
 class AntigravityKeyRequest(BaseModel):
@@ -72,6 +95,24 @@ class AntigravityKeySaveResponse(AgentSettingsResponse):
     could not check the key) or null."""
 
     note: str | None = None
+
+
+class PreviewsSettingsRequest(BaseModel):
+    """``PUT /api/agent/settings/previews``: allow dev-server previews on this
+    computer, or turn them off and close every open preview. In strict mode,
+    ``allowed: true`` needs ``accept_unencrypted: true``: the user accepts that
+    preview pages pass the relay without end-to-end encryption."""
+
+    allowed: bool = Field(strict=True)
+    accept_unencrypted: bool = Field(default=False, strict=True)
+
+
+class ContinueInterruptedChatsRequest(BaseModel):
+    """``PUT /api/agent/settings/continue_interrupted_chats``: after a short
+    restart of the agent, a chat whose turn was cut sends one message to
+    continue it, or waits for the user."""
+
+    enabled: bool = Field(strict=True)
 
 
 class KeepAwakeSettingsRequest(BaseModel):

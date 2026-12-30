@@ -1,53 +1,57 @@
 {#
   /agents/antigravity. Facts: docs/features.md (Chat Sessions: Antigravity
-  probe, folder trust, Antigravity sessions and conversation lock; the
-  control-key bar) and the Antigravity options panels. See
+  probe, folder trust, Antigravity sessions and conversation lock; Antigravity
+  Gemini API key; the control-key bar) and the Antigravity options panels.
+  agy's own names: antigravity.google/docs, pages cli/reference (flags, keys),
+  ide/extensions/acp (chat modes) and install (API key). See
   marketing_agent.html for the rules.
 #}{% extends "marketing_agent.html" %}
 
 {% block title %}Antigravity CLI on your phone: iPhone, Android, web | Mobaide{% endblock %}
 
-{% block description %}Use Google Antigravity CLI (agy) from your iPhone, Android phone or browser. It runs on your own computer, and Mobaide gives it a native chat, a real terminal and voice input. Free.{% endblock %}
+{% block description %}Run Google Antigravity CLI (agy) on your own computer from your iPhone, Android phone or browser: native chat, real terminal, voice input. Google account or Gemini API key. Free.{% endblock %}
 
 {% block lede %}
-  Start <strong>Antigravity CLI</strong> on your own computer from your
-  iPhone, Android phone or browser. Its plans, tool calls and diffs arrive in
-  a chat built for the phone, and you approve, answer and steer it from
-  wherever you are.
+  Start <strong>Antigravity CLI</strong> (<code>agy</code>) on your own
+  computer from your iPhone, Android phone or browser. Its plans, tool calls
+  and diffs arrive in a chat built for the phone, and you approve, answer and
+  steer it from wherever you are.
 {% endblock %}
 
 {% block chat %}
-  Chips switch the model and the effort. The chat talks to
-  <code>agy acp</code>, the server built into the CLI, so there is no adapter
-  and no Node.js to install. When finished background work wakes Antigravity
-  after its answer, the chat shows that turn as running, and you can stop it.
+  Chips switch the mode, the model and the effort, and
+  <strong>Send now</strong> steers a running turn. The chat talks to
+  <code>agy acp</code>, the server built into the CLI: no adapter, no
+  Node.js. When background work wakes Antigravity after its answer, you see
+  that turn and can stop it.
 {% endblock %}
 
-{% block voice_cleanup %}a Gemini model on low thinking{% endblock %}
+{% block voice_cleanup %}a Gemini model on low thinking (see <a href="/voice-input#cleanup">the note on Google's terms</a>){% endblock %}
 
 {% block terminal %}
-  On Android and iPhone, a control-key bar sends Ctrl+K (approve the pending
-  action), Ctrl+G (the tool-confirmation view) and Ctrl+D, then Esc, Ctrl+C,
-  Enter, Tab, the arrow keys, Ctrl+O, Ctrl+R and Ctrl+L. In the browser, your
-  keyboard types every chord straight in.
+  On Android and iPhone, a control-key bar sends Ctrl+K (approve a subagent's
+  action), Ctrl+R (Artifact Review), Ctrl+O, Ctrl+G, Esc, Tab, the arrow keys
+  and more. The session list shows <strong>Working</strong> during a turn, and
+  the apps alert you when <code>agy</code> needs you, finishes, fails or exits.
 {% endblock %}
 
 {% block made_for %}
   <article class="card notch">
-    <h3>Launch it your way</h3>
+    <h3>Plan, Accept edits or Auto</h3>
     <p>
-      Pick the model, a sandbox or skip permissions, and additional
-      directories before you start. The sandbox and skip permissions exclude
-      each other, so you cannot pick both by mistake.
+      The chat's mode chip has the same modes as <code>agy --mode</code>. Start
+      in <strong>Plan</strong>, then switch to <strong>Accept edits</strong>.
+      <strong>Auto</strong> appears where your account and computer support
+      it.
     </p>
   </article>
   <article class="card notch">
-    <h3>Google sign-in from the phone</h3>
+    <h3>Google account or API key</h3>
     <p>
       If <code>agy</code> is signed out, the chat's
       <strong>Sign-in needed</strong> card starts Google sign-in on your
-      computer. Paste the code, or the address of the page you land on, and
-      the chat carries on.
+      computer: paste the code, or the address of the page you land on. Or
+      paste a <strong>Gemini API key</strong> and pay per token.
     </p>
   </article>
   <article class="card notch">
@@ -63,45 +67,49 @@
 {% block options %}
   <div class="spec-row">
     <dt>Before you start</dt>
-    <dd>Model, Sandbox, Skip permissions (dangerous) and Additional directories.</dd>
+    <dd><strong>Model</strong> (<code>--model</code>), <strong>Additional directories</strong> (<code>--add-dir</code>), and <strong>Sandbox</strong> (<code>--sandbox</code>) or <strong>Skip permissions</strong> (<code>--dangerously-skip-permissions</code>).</dd>
   </div>
   <div class="spec-row">
     <dt>In the chat</dt>
-    <dd>Model and effort chips, approval cards with Antigravity's own options, slash-command suggestions and prompt templates. Messages you send during a turn wait for it to end: <code>agy</code> cannot be steered mid-turn.</dd>
-  </div>
-  <div class="spec-row">
-    <dt>Sign-in</dt>
-    <dd>Google sign-in from the <strong>Sign-in needed</strong> card, then paste the code or the address of the page you land on.</dd>
+    <dd>Approval cards, slash commands, <code>@</code> file mentions, images and prompt templates.</dd>
   </div>
   <div class="spec-row">
     <dt>Earlier sessions</dt>
-    <dd>Antigravity conversations stored on the computer, opened with their history.</dd>
-  </div>
-  <div class="spec-row">
-    <dt>Voice cleanup</dt>
-    <dd>Optional, with on-computer voice: Antigravity tidies each transcript with a Gemini model on low thinking under your account.</dd>
+    <dd>Open a stored conversation with its history. <strong>Fork chat</strong> copies it into a new chat and keeps the original (<code>agy</code> 1.5.23 or later).</dd>
   </div>
 {% endblock %}
 
 {% block setup_note %}
   The chat view needs an <code>agy</code> that supports
-  <code>agy acp</code>; Mobaide checks it for you and offers a terminal
-  session if it does not. Before the chat opens a folder for the first time,
-  it asks <strong>Trust this folder?</strong> and records the answer in
-  Antigravity's own settings.
+  <code>agy acp</code>. If yours does not, run <code>agy update</code>. Before
+  the chat opens a folder for the first time, it asks
+  <strong>Trust this folder?</strong> and records the answer in Antigravity's
+  own <code>trustedWorkspaces</code>.
 {% endblock %}
 
 {% block faq_signin %}
   You normally stay signed in on the computer. If <code>agy</code> is signed
-  out, the chat shows a <strong>Sign-in needed</strong> card that starts
-  Google sign-in; paste the code, or the address of the page you land on.
-  For terminal sessions, sign in to <code>agy</code> on the computer first.
+  out, the chat asks for a Google account or a Gemini API key; send
+  <code>/login</code> to switch later. For terminal sessions, sign in on the
+  computer first, or use a key.
 {% endblock %}
 
 {% block faq_continue %}
   Yes. In <strong>New session</strong>, pick Antigravity and choose
   <strong>Continue a session</strong>; it opens a stored conversation with its
   history. The chat and a terminal do not sync live, so close the
-  conversation in the other app first — Mobaide tells you when it is still
-  open there.
+  conversation in the other app first.
+{% endblock %}
+
+{% block faq_extra %}
+      <details>
+        <summary>Can I use a Gemini API key with Antigravity CLI?</summary>
+        <p>
+          Yes. Save it in that computer's <strong>Settings</strong> in Mobaide
+          and turn it on for chats, terminal sessions,
+          <a href="/auto-scan">Auto Scan</a> or voice cleanup. You do not set
+          <code>GEMINI_API_KEY</code> or <code>modelProvider</code> yourself.
+          The key offers Gemini models only, and Google bills you per token.
+        </p>
+      </details>
 {% endblock %}

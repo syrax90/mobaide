@@ -1,0 +1,43 @@
+{
+  "type": "PreviewsChangedPayload",
+  "cases": [
+    {
+      "name": "grants_open",
+      "wire": {
+        "enabled": true,
+        "reason": null,
+        "grants": [
+          {
+            "id": "q3Jx0mZp8Vb1T7dYwK2sAg",
+            "port": 5173,
+            "session_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+            "created_at": "2026-12-15T10:00:00Z",
+            "last_used_at": "2026-12-15T10:05:12Z",
+            "expires_at": "2026-12-15T12:05:12Z"
+          }
+        ]
+      },
+      "decoded_canonical": {
+        "enabled": true,
+        "grants": [
+          {
+            "id": "q3Jx0mZp8Vb1T7dYwK2sAg",
+            "port": 5173,
+            "session_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+            "created_at": "2026-12-15T10:00:00Z",
+            "last_used_at": "2026-12-15T10:05:12Z",
+            "expires_at": "2026-12-15T12:05:12Z"
+          }
+        ]
+      }
+    },
+    {
+      "name": "turned_off",
+      "wire": {
+        "enabled": false,
+        "reason": "previews_off",
+        "grants": []
+      }
+    }
+  ]
+}

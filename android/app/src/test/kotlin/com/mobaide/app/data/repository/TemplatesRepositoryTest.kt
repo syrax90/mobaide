@@ -10,10 +10,16 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -27,6 +33,7 @@ import org.junit.Test
  * Turbine for StateFlow assertions. The repository delegates dispatchers to
  * the caller, so plain `runTest { }` is sufficient.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class TemplatesRepositoryTest {
 
     // ---- Helpers ---------------------------------------------------------------
@@ -59,6 +66,7 @@ class TemplatesRepositoryTest {
         val centralApi = mockk<CentralApi>(relaxed = true)
         val userIdentityStore = mockk<UserIdentityStore>()
         every { userIdentityStore.getUserAccessToken() } returns userToken
+        every { userIdentityStore.getUserId() } returns "user-1"
         return Fixture(
             repo = TemplatesRepository(centralApi, userIdentityStore),
             centralApi = centralApi,
@@ -250,5 +258,100 @@ class TemplatesRepositoryTest {
             listOf("t-1", "t-3"),
             repo.observeTemplates().value.map { it.template_id },
         )
+    }
+
+    // ---- Account owner guard -----------------------------------------------------
+
+    /**
+     * Runs [call] with its REST answer held until another account (or none,
+     * for a sign-out) owns the identity store, then lets the answer land.
+     */
+    private fun <T> TestScope.answerAfterAccountChange(
+        fx: Fixture,
+        newUserId: String?,
+        stub: (CompletableDeferred<Unit>) -> Unit,
+        call: suspend () -> T,
+    ): Result<T> {
+        val gate = CompletableDeferred<Unit>()
+        stub(gate)
+        val pending = async { runCatching { call() } }
+        runCurrent()
+        every { fx.userIdentityStore.getUserId() } returns newUserId
+        gate.complete(Unit)
+        runCurrent()
+        return pending.getCompleted()
+    }
+
+    @Test
+    fun refreshTemplates_answerLandingAfterSignOut_isNotCached() = runTest {
+        val fx = newFixture()
+        val result = answerAfterAccountChange(fx, newUserId = null, stub = { gate ->
+            coEvery { fx.centralApi.listTemplates(any()) } coAnswers {
+                gate.await()
+                listOf(template("t-old"))
+            }
+        }) { fx.repo.refreshTemplates() }
+
+        assertTrue(result.isSuccess)
+        assertTrue(fx.repo.observeTemplates().value.isEmpty())
+    }
+
+    @Test
+    fun createTemplate_answerAfterAnAccountSwitch_isReturned_butNotCached() = runTest {
+        val fx = newFixture()
+        val created = template("t-new")
+        val result = answerAfterAccountChange(fx, newUserId = "user-2", stub = { gate ->
+            coEvery { fx.centralApi.createTemplate(any(), any(), any()) } coAnswers {
+                gate.await()
+                created
+            }
+        }) { fx.repo.createTemplate("new", "body") }
+
+        assertSame(created, result.getOrThrow())
+        assertTrue(fx.repo.observeTemplates().value.isEmpty())
+    }
+
+    @Test
+    fun updateTemplate_answerAfterSignOut_isReturned_butNotCached() = runTest {
+        val fx = newFixture()
+        val updated = template("t-1", name = "renamed", version = 2)
+        val result = answerAfterAccountChange(fx, newUserId = null, stub = { gate ->
+            coEvery { fx.centralApi.updateTemplate(any(), any(), any()) } coAnswers {
+                gate.await()
+                updated
+            }
+        }) { fx.repo.updateTemplate("t-1", name = "renamed") }
+
+        assertSame(updated, result.getOrThrow())
+        assertTrue(fx.repo.observeTemplates().value.isEmpty())
+    }
+
+    @Test
+    fun touchTemplate_answerAfterSignOut_isReturned_butNotCached() = runTest {
+        val fx = newFixture()
+        val touched = template("t-1", lastUsedAt = "2026-04-30T13:00:00Z", version = 2)
+        val result = answerAfterAccountChange(fx, newUserId = null, stub = { gate ->
+            coEvery { fx.centralApi.touchTemplate(any(), any()) } coAnswers {
+                gate.await()
+                touched
+            }
+        }) { fx.repo.touchTemplate("t-1") }
+
+        assertSame(touched, result.getOrThrow())
+        assertTrue(fx.repo.observeTemplates().value.isEmpty())
+    }
+
+    @Test
+    fun deleteTemplate_answerAfterAnAccountSwitch_leavesTheCacheAlone() = runTest {
+        val fx = newFixture()
+        coEvery { fx.centralApi.listTemplates(any()) } returns listOf(template("t-1"), template("t-2"))
+        fx.repo.refreshTemplates()
+
+        val result = answerAfterAccountChange(fx, newUserId = "user-2", stub = { gate ->
+            coEvery { fx.centralApi.deleteTemplate(any(), any()) } coAnswers { gate.await() }
+        }) { fx.repo.deleteTemplate("t-1") }
+
+        assertTrue(result.isSuccess)
+        assertEquals(listOf("t-1", "t-2"), fx.repo.observeTemplates().value.map { it.template_id })
     }
 }

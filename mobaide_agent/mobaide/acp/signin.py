@@ -33,6 +33,10 @@ SIGN_IN_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="acp-sign-in
 
 # A device code expires after 15 minutes; a login still running later is stuck.
 LOGIN_TIMEOUT = 20 * 60.0
+# A login with a ``skip_question``: how long it may take to ask, and again to
+# show its page once answered. A later version can word the question another
+# way, and then it waits for an answer nobody can give.
+PAGE_WAIT = 45.0
 OUTPUT_MAX = 32_000
 # Wide, so the sign-in address is never wrapped onto two lines.
 PTY_ROWS = 50
@@ -83,6 +87,11 @@ def find_url(text: str) -> str | None:
     return None
 
 
+def current_line(text: str) -> str:
+    """The line the cursor is on, where a command prints its prompt."""
+    return text.rstrip("\n").rsplit("\n", 1)[-1]
+
+
 def last_lines(
     text: str,
     *,
@@ -126,6 +135,9 @@ class SignInMethod:
     input_label: str = "Code from the sign-in page"
     # The one-time code the command prints for the user to enter on the page.
     user_code_pattern: str | None = None
+    # A question the command asks before it shows the page, which an empty line
+    # answers. The user never sees it.
+    skip_question: str | None = None
     submit_secret: Callable[[str], Awaitable[tuple[bool, str]]] | None = field(
         default=None, compare=False
     )
@@ -263,8 +275,7 @@ async def run_secret_login(
         nonlocal output
         output = (output + chunk)[-OUTPUT_MAX:]
         if not asked.is_set():
-            last = terminal_text(output).rstrip("\n").rsplit("\n", 1)[-1]
-            if prompt.search(last):
+            if prompt.search(current_line(terminal_text(output))):
                 asked.set()
 
     def on_exit(code: int | None) -> None:
@@ -359,7 +370,9 @@ class SignInFlow:
         # The last line before the code went in (the prompt), and the code.
         self._prompt = ""
         self._typed = ""
+        self._question_skipped = False
         self._timeout: asyncio.TimerHandle | None = None
+        self._page_wait: asyncio.TimerHandle | None = None
         self._settle: asyncio.TimerHandle | None = None
         self._secret_task: asyncio.Task[None] | None = None
 
@@ -443,6 +456,8 @@ class SignInFlow:
             proc.stop()
             return
         self._timeout = loop.call_later(LOGIN_TIMEOUT, self._on_timeout, proc)
+        if method.skip_question is not None:
+            self._wait_for_page(proc)
 
     async def submit(self, value: Any) -> None:
         method, public = self._method, self.public
@@ -482,10 +497,10 @@ class SignInFlow:
         self.public = None
 
     def _stop(self) -> None:
-        for handle in (self._timeout, self._settle):
+        for handle in (self._timeout, self._page_wait, self._settle):
             if handle is not None:
                 handle.cancel()
-        self._timeout = self._settle = None
+        self._timeout = self._page_wait = self._settle = None
         if self._secret_task is not None and not self._secret_task.done():
             self._secret_task.cancel()
         self._secret_task = None
@@ -497,6 +512,7 @@ class SignInFlow:
         self._submitted_at = None
         self._answer_from = 0
         self._prompt = self._typed = ""
+        self._question_skipped = False
 
     def _show(
         self,
@@ -560,6 +576,7 @@ class SignInFlow:
             text = terminal_text(self._output)
             url = find_url(text)
             if url is None:
+                self._skip_question(proc, current_line(text))
                 return
             method = self._method
             user_code = None
@@ -584,6 +601,51 @@ class SignInFlow:
             self._settle = asyncio.get_running_loop().call_later(
                 SUBMIT_SETTLE, self._on_settled, proc
             )
+
+    def _skip_question(self, proc: LoginProcess, line: str) -> None:
+        """Answer the method's known question, once, with an empty line."""
+        method = self._method
+        if method is None or method.skip_question is None or self._question_skipped:
+            return
+        if not re.search(method.skip_question, line):
+            return
+        self._question_skipped = True
+        # The reason of a later failure starts after the question.
+        self._prompt = line.strip()
+        self._answer_from = len(self._output)
+        self._wait_for_page(proc)
+
+        def answer() -> None:
+            try:
+                proc.write_line("")
+            except Exception:
+                # The login already ended; its exit gives the reason.
+                logger.info("sign_in.skip_question_failed method=%s", method.id)
+
+        asyncio.get_running_loop().run_in_executor(SIGN_IN_POOL, answer)
+
+    def _wait_for_page(self, proc: LoginProcess) -> None:
+        if self._page_wait is not None:
+            self._page_wait.cancel()
+        self._page_wait = asyncio.get_running_loop().call_later(
+            PAGE_WAIT, self._on_page_late, proc
+        )
+
+    def _on_page_late(self, proc: LoginProcess) -> None:
+        self._page_wait = None
+        method, public = self._method, self.public
+        if proc is not self._proc or method is None or public is None or public["url"] is not None:
+            return
+        logger.info(
+            "sign_in.no_page method=%s question_skipped=%s", method.id, self._question_skipped
+        )
+        detail = self._reply(self._output[self._answer_from:])
+        self._stop()
+        error = (
+            "The sign-in page did not appear, so the sign-in was stopped. "
+            "Try again, or sign in on the PC."
+        )
+        self._show("choose", error=f"{error}\n{detail}" if detail else error)
 
     def _on_settled(self, proc: LoginProcess) -> None:
         """The login answered a pasted code and still runs: it wants another."""

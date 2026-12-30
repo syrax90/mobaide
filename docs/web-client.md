@@ -178,8 +178,11 @@ the relay would reject it.
 `WebSocketCore`: backoff sleeps the current ladder value then doubles it
 (1 s → 30 s), reset on open and on `forceReconnect()`. A generation counter,
 incremented only by `forceReconnect()`, drops events from a superseded socket.
-`buildUrl` is re-evaluated on every attempt so a rotated token is picked up,
-and resolving to `null` stops without burning the ladder. A socket that has
+`buildUrl` is re-evaluated on every attempt so a rotated token is picked up.
+On the user axis, resolving to `null` stops without burning the ladder. On the
+agent axis `null` means the token mint failed (a network error included), so
+the channel retries it up to five times and then stops until a resume or
+`connect()` re-arms it. A socket that has
 not opened 30 s after it was created is closed and handled as a 1006 close
 (failed attempt, backoff reconnect); Chrome would otherwise wait up to 240 s
 for a stalled TLS handshake or HTTP upgrade. For a secure channel the clock
@@ -187,6 +190,14 @@ stops when the raw socket opens, because the handshake has its own timers.
 The secure request channel and the enrolment socket use the same deadline:
 a request connection that does not open fails its calls as unreachable, and
 an enrolment fails with `unreachable`.
+
+`pagehide` ends the deadline early, with the same result
+(`armConnectDeadline`, `pageLifecycle.ts`). Since Chrome 148 a page with
+WebSockets can enter the back/forward cache. A cached page runs no timers, so
+an upgrade that was still pending stayed pending for 240 s. Chrome lets one
+handshake per host wait at a time, so the next page in the tab could not
+connect for those 240 s. Open sockets are left alone: they do not hold that
+lock, and in Chrome 159 they stay open while the page is cached.
 
 **Deliberate divergence from mobile:** web adds 50–100 % jitter on top of
 the ladder, because a browser user commonly has several tabs and a relay
@@ -570,7 +581,8 @@ So the route is public. It does the following in order:
 2. Stashes the payload under `sessionStorage` key `mobaide-pairing`.
 3. Scrubs the URL.
 4. Only then sends a signed-out visitor to `/login?next=/pair` — `useAfterAuth`
-   brings them back.
+   brings them back. Every link and redirect between the auth screens keeps the
+   query, so a sign-up, an email check or a password reset returns there too.
 
 The scrub is `navigate({… hash: ''},
 {replace: true})`, never `location.hash = ''`: assigning to `location.hash`
@@ -726,7 +738,11 @@ instead.
 bounce through sign-in to drop. It mints a code from
 `POST /api/pairing/device-code`, polls `GET .../device-code/{id}` for the
 agent's redeem, and confirms through `POST .../confirm` — the same completion
-path `/pair`'s claim uses. See [qr-pairing.md](qr-pairing.md) for the protocol
+path `/pair`'s claim uses. Leaving the page with an open request cancels it,
+as the Cancel button does, so the code can no longer be redeemed or confirmed.
+An agent that already waits on its WebSocket still waits until the nonce's
+deadline (see [qr-pairing.md](qr-pairing.md#cancelling)).
+See [qr-pairing.md](qr-pairing.md) for the protocol
 and the account-level `trust_key_fp` pin.
 
 ### Secure channel (proto-v8)
@@ -742,11 +758,11 @@ Every agent connection and agent API call for a computer with a pinned key goes 
 | `requestChannel.ts`, `requestTransport.ts` | Agent API calls on the request channel, with the same status codes as the proxy route. |
 | `enrol.ts`, `routes/pair/enrolmentCheck.ts` | Enrolment from a `MOBA2` code; an enrolment code must name an agent of the signed-in account. |
 | `encryptionState.ts`, `encryptionCopy.ts`, `routes/agents/AgentEncryption.tsx` | The state of each computer ("Encrypted" with its fingerprint, "Not encrypted", removed, key changed). |
-| `routes/pair/pairPaths.ts` | "Secure this computer" opens `/pair?secure`. That mode shows only the `mobaide-agent devices add` steps. Plain `/pair` shows only the `show-qr` pairing steps. Both modes accept any code. |
+| `routes/pair/pairPaths.ts` | "Secure this computer" opens `/pair?secure`. That mode shows only the `mobaide-agent devices add` steps (on Windows, as administrator). Plain `/pair` shows only the `show-qr` pairing steps. Both modes accept any code. |
 | `securechannel/orders.ts`, `orderQueue.ts`, `orderQueueWatcher.ts`, `deviceManagement.ts` | Device list, remove and "Allow browsers" orders on the request channel, and the persistent queue for orders that got no answer from the agent. |
 | `routes/account/useSignOut.tsx` | The "Sign out" action of the Account and Settings screens. A sign-out deletes the keys of this browser, so it asks first while the account has a pinned computer here. The question names the count of waiting orders. |
 | `securechannel/strictMode.ts` | The strict-mode hint of `GET /api/agents` and `agent.status_changed`: a browser with no pin for such a computer shows "accepts only encrypted devices" and opens no plaintext connection. While a hint holds, it refetches the agent list every 60 s. |
-| `securechannel/enrolmentPrompt.ts`, `routes/agents/EnrolmentPrompt.tsx`, `routes/account/WaitingOrders.tsx` | The one-time "Encrypt this device" prompt (a browser offers the code from `mobaide-agent devices add`), and the "Waiting orders" list of the account Devices screen. |
+| `securechannel/enrolmentPrompt.ts`, `routes/agents/EnrolmentPrompt.tsx`, `routes/account/WaitingOrders.tsx` | The one-time "Encrypt this device" prompt (a browser offers the code from `mobaide-agent devices add`, on Windows as administrator), and the "Waiting orders" list of the account Devices screen. |
 | `securechannel/deviceLink.ts`, `linkDevice.ts`, `routes/pair/RequestApproval.tsx` | The new-device side of approval: a `MOBAE` code as QR and text (`src/lib/qrCode.ts`), a poll of the relay link, then open, verify and pin. For a computer that reads approval tickets, the browser stores the ticket next to the pin and brings it in the open request of its requests connection ("Approved by <name>. Connecting…", "Approval received."). `/pair?secure` offers "Approve this browser from your phone" first. The web client cannot approve another device. |
 | `src/protocol/ids.ts` | Checks agent, session and user IDs where they enter. |
 
@@ -795,8 +811,9 @@ and is released only when the server's own order matches it exactly.
 **Workspace delete is deferred-commit**, not mobile's immediate delete with a
 recreating Undo: the compensating `POST` cannot restore `linear_api_key` (the
 server never echoes it) or the workspace's `order`. Android and iOS follow in
-CLA-240 / CLA-241. Only one deletion is in flight at a time — there is no batch
-endpoint — so a second delete commits the first and opens a fresh window.
+CLA-240 / CLA-241. There is no batch endpoint, so a second delete commits the
+first and opens a fresh window. Each committed row stays hidden until its own
+DELETE settles, so more than one can be in flight.
 
 **The workspace form tracks the live snapshot.** React Hook Form's `values` +
 `resetOptions: { keepDirtyValues: true }` re-seed every untouched field while
@@ -1014,7 +1031,11 @@ never for a session it has already seen alive, so a session ending or being
 stopped under the user leaves the output on screen instead. Because the route
 is directly reachable with no session list ever mounted, it holds the agent's
 events channel for its own lifetime. The terminal on screen is also exempt from
-`evictTerminalSessions`'s death-driven eviction. Creating a session seeds the
+`evictTerminalSessions`'s death-driven eviction; a model reported gone while
+on screen (or ejected by `useSessionGone`) is disposed when the screen leaves,
+so its socket stops reconnecting to a session the agent no longer has. The
+check is reset when the route swaps to another session in place (a
+notification tap). Creating a session seeds the
 sessions cache synchronously from the create response before navigating, so the
 gap before the agent's own `sessions.changed` echo cannot read as the session
 already being gone.
@@ -1375,6 +1396,51 @@ rendered as a read-only preview. Web has no composer, so the body is the
 selection and stays editable, and — as with the management editor
 below — the dialog survives a failed save.
 
+## Dev-server preview (#1139)
+
+**Preview…** in the ⋯ menu of the chat and terminal screens opens a dialog for
+the session's computer. Behaviour and texts are in docs/features.md,
+"Dev-server Preview"; this section covers the web specifics.
+
+| Piece | File |
+|---|---|
+| DTOs (zod) | `src/protocol/dto/previews.ts`; capabilities in `src/protocol/dto/agentVersion.ts` and `src/api/bootstrap.ts` (`ServerInfo.preview`) |
+| Calls | `src/api/previewRepository.ts`: the grant routes and the switch through `createAgentClient` (so an enrolled browser uses the request channel), the launch route as a plain `fetch` to the relay with the agent token |
+| Cache | `queryKeys.previews(agentId, sessionId)`; `src/realtime/previewsCache.ts` writes each `previews.changed` into every cached list of the agent and keeps its candidates; its `readPreviews` (the GET of the cache) lets an event that came during the GET win over the answer |
+| Entry, dialogs | `src/routes/preview/`: `usePreviewEntry` (menu item, link handler, dialogs), `PreviewDialog`, `PreviewLinkDialog`, `PreviewSecureFirst` (the notice for a browser that is not encrypted), `usePreviewOpener` |
+| Link rule, texts | `src/previews/previewLink.ts`, `src/previews/previewText.ts` (Android and iOS hold the same rule and texts) |
+
+- **Opening a tab.** `usePreviewOpener` calls `window.open('about:blank')`
+  inside the click, sets `opener = null`, and writes "Opening preview…" into
+  the tab. After the grant and launch calls it runs `location.replace(url)`;
+  on an error it closes the tab. `noopener` is not usable, because it returns
+  no handle. The URL must be `http` or `https` and must not be the SPA's own
+  origin, so a bad answer never loads into a Mobaide origin.
+- **Popup blocked.** When `window.open` returns `null`, the dialog shows the
+  launch link as a plain `<a target="_blank" rel="noopener noreferrer">`.
+- **Links.** `Markdown.tsx` and `ChatItems.tsx` render links through
+  `PreviewAwareLink`. A plain left click on a matching link goes to
+  `PreviewLinkContext`; any other click (middle click, a modifier key) keeps
+  the browser's own behaviour.
+- **Agent settings.** `src/routes/agents/PreviewsSetting.tsx` is the
+  **Previews** section of `AgentSettingsDialog`: the "Allow previews" checkbox
+  and the open previews with **Stop**. It reads
+  `queryKeys.previews(agentId, null)` once and then follows
+  `previews.changed`; only a session's dialog polls, for its port hints. A
+  preview whose session is not in the synced session list shows "Session
+  closed". The "Agent settings" button of the switched-off state opens that
+  dialog in place.
+- **Strict mode.** The state comes from the agent's `reason`, not from
+  `strictMode` of the agent list. `usePreviewsReason` gives the reason of the
+  last `previews.changed` without a read of the list; the chat links and the
+  "Allow previews" checkbox use it. A browser never sends
+  `accept_unencrypted: true`. While the reason is `strict_mode` and the user has
+  not allowed previews, the checkbox is disabled, and the text names an enrolled
+  phone and `mobaide-agent previews allow`. A `browsers_cannot_weaken` refusal
+  shows the same text. An agent without
+  `capabilities.agent_settings.previews_strict` keeps an enabled checkbox and
+  the text that previews are off in this mode.
+
 ## Desktop keyboard & shortcuts (WEB-06)
 
 The input model on top of the terminal. Native keystrokes are the **only** input
@@ -1618,7 +1684,10 @@ close event. `resumeOnFocus.ts` covers the two observable causes — `online`,
 and returning to a tab that was hidden longer than a minute — by
 force-reconnecting the events channels the registry owns, plus anything
 registered through its `onResume` seam. Not every `visibilitychange`:
-alt-tabbing is constant.
+alt-tabbing is constant. A page restored from the back/forward cache
+(`pageshow` with `persisted`) resumes the same way: it closed its connecting
+sockets on `pagehide`, and an open one may have died while the page was
+frozen.
 
 The auto-scan monitor's socket uses that seam while it is open: at the default
 300 s scan interval it is silent for most of every cycle, so a black-holed
@@ -1937,6 +2006,10 @@ viewport; a phone has neither:
 - The clipboard copy on a template pick: a template on mobile lands in the app's
   own composer and is submitted immediately, so no collapsed placeholder is ever
   left for the user to expand.
+- Dev-server preview (#1139): the tab opened inside the click and the fallback
+  link for a blocked popup exist because of browser popup rules. Android and
+  iOS open the launch link in a Custom Tab or an `SFSafariViewController`
+  instead. Everything else of the feature is the same on all three clients.
 
 ### Tracked divergences
 

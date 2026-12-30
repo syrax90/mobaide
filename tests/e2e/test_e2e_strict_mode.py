@@ -18,8 +18,8 @@ import uuid
 import pytest
 import websockets
 
-from hostile_relay import INJECTED
-from mobaide.relay.envelope import CH_EVENTS, CH_SESSION_IO, CH_SESSIONS_LIST
+from hostile_relay import leaked_frames, plaintext_refusals, tap_proxy
+from mobaide.relay.envelope import CH_SESSION_IO
 from mobaide.secure_channel.device_link import encode_approval_code
 from mock_mobile_client import FRAME_INPUT, MockDevice, SecureOpenRefused
 
@@ -30,7 +30,6 @@ REFUSED_AS_NOT_SECURE = 4026
 DEVICE_NOT_ENROLLED = 4022
 DEVICES = "/api/secure/devices"
 SETTINGS = "/api/secure/settings"
-_PLAINTEXT_STREAMS = (CH_SESSION_IO, CH_SESSIONS_LIST, CH_EVENTS)
 _PLAINTEXT_ROUTES = (
     "session/{agent_id}/{session_id}",
     "sessions/{agent_id}",
@@ -39,34 +38,8 @@ _PLAINTEXT_ROUTES = (
 )
 
 
-def _injected(kind: str) -> str:
-    return f"{INJECTED}{kind}-{uuid.uuid4().hex[:12]}"
-
-
 def _unique(prefix: str) -> bytes:
     return f"{prefix}-{uuid.uuid4().hex[:8]}".encode()
-
-
-def _leaked(tap, since: int) -> list[tuple[int, str]]:
-    """The plaintext session output, session list and event frames that the
-    agent sent since ``since``."""
-    return [
-        (frame.channel, frame.session_id)
-        for frame in tap.from_agent(since)
-        if frame.channel in _PLAINTEXT_STREAMS
-    ]
-
-
-async def _tap_proxy(tap, method: str, path: str, body=None) -> dict:
-    """A plaintext proxy request that the tap sends by itself; the agent's
-    answer. Once it is back, the agent has read every earlier message of the
-    tap: one reader takes the tunnel's messages in order."""
-    request_id = _injected("proxy")
-    message = {"type": "proxy_request", "request_id": request_id, "method": method, "path": path}
-    if body is not None:
-        message["body"] = body
-    await tap.asend_control(message)
-    return await tap.await_control(type="proxy_response", request_id=request_id)
 
 
 def _plaintext_url(client, route: str, agent_id: str, session_id: str, token: str) -> str:
@@ -135,7 +108,11 @@ def test_a_strict_agent_refuses_what_a_relay_sends_by_itself(e2e_stack, tapped_a
     # An agent public key is no secret.
     stranger.pinned[agent_id] = device.pinned[agent_id]
     custom_cli = f"custom_{secrets.token_hex(6)}"
-    relay_launch = {"resolved_command": "echo from-the-relay", "resolved_name": "relay-type"}
+    relay_launch = {
+        "cli": custom_cli,
+        "resolved_command": "echo from-the-relay",
+        "resolved_name": "relay-type",
+    }
     relay_input, device_input = _unique("RELAY-INPUT"), _unique("DEVICE-INPUT")
 
     async def compatible_baseline(session_id: str) -> int:
@@ -148,41 +125,7 @@ def test_a_strict_agent_refuses_what_a_relay_sends_by_itself(e2e_stack, tapped_a
             lambda f: f.channel == CH_SESSION_IO and f.session_id == session_id,
             since=since,
         )
-        return (await _tap_proxy(tap, "GET", "/api/version"))["status"]
-
-    async def relay_messages(session_id: str) -> dict:
-        answers = {
-            "proxy": await _tap_proxy(tap, "POST", "/api/sessions", {}),
-            "proxy_custom": await _tap_proxy(
-                tap, "POST", "/api/sessions", {"cli": custom_cli, **relay_launch}
-            ),
-        }
-        create_id = _injected("create")
-        await tap.asend_control(
-            {"type": "create_session", "session_id": create_id, "cli": custom_cli, **relay_launch}
-        )
-        answers["create"] = await tap.await_control(
-            type="session_create_failed", session_id=create_id
-        )
-        since = tap.mark()
-        await tap.asend_control({"type": "stop_session", "session_id": session_id})
-        answers["stop"] = await tap.await_control(
-            since=since, type="session_stop_failed", session_id=session_id
-        )
-        subscription_id = _injected("autoscan")
-        await tap.asend_control({"type": "open_autoscan", "subscription_id": subscription_id})
-        answers["autoscan"] = await tap.await_control(
-            type="close_autoscan", subscription_id=subscription_id
-        )
-        # Ask for every plaintext stream, and feed the session.
-        await tap.asend_control(
-            {"type": "plaintext_streams", "events": 1, "sessions_list": 1, "sessions": {session_id: 1}}
-        )
-        await tap.asend_control({"type": "mobile_session_attach", "session_id": session_id})
-        await tap.asend_control({"type": "request_events_snapshot"})
-        await tap.asend(CH_SESSION_IO, session_id, FRAME_INPUT + relay_input)
-        answers["after"] = await _tap_proxy(tap, "GET", "/api/version")
-        return answers
+        return (await tap_proxy(tap, "GET", "/api/version"))["status"]
 
     async def enrolled_device(session_id: str):
         # Activity that a plaintext listener would get a copy of.
@@ -208,21 +151,18 @@ def test_a_strict_agent_refuses_what_a_relay_sends_by_itself(e2e_stack, tapped_a
         baseline = asyncio.run(compatible_baseline(session_id))
         with tapped_agent.strict():
             since = tap.mark()
-            answers = asyncio.run(relay_messages(session_id))
+            refusals = asyncio.run(
+                plaintext_refusals(
+                    tap, session_id, session_input=relay_input, launch=relay_launch
+                )
+            )
             made, written, listed, refused = asyncio.run(enrolled_device(session_id))
-            leaked = _leaked(tap, since)
+            leaked = leaked_frames(tap, since)
     finally:
         _delete_session(client, device, agent_id, token, session_id)
 
     assert baseline == 200
-    for name in ("proxy", "proxy_custom", "after"):
-        assert (answers[name]["status"], answers[name]["body"]) == (
-            403,
-            {"detail": SECURE_CHANNEL_REQUIRED},
-        ), name
-    for name in ("create", "stop"):
-        assert answers[name]["error"] == SECURE_CHANNEL_REQUIRED, name
-    assert answers["autoscan"]["reason"] == SECURE_CHANNEL_REQUIRED
+    assert refusals == dict.fromkeys(refusals, SECURE_CHANNEL_REQUIRED)
     # The secure path still runs, and nothing else ran.
     assert made.status == 201
     sessions = {s["session_id"]: s for s in listed.body}
@@ -332,7 +272,7 @@ def test_an_enrolled_device_keeps_the_features_of_a_strict_agent(
     with tapped_agent.strict():
         since = tap.mark()
         got = asyncio.run(scenario())
-        leaked = _leaked(tap, since)
+        leaked = leaked_frames(tap, since)
 
     type_id = got["type"].body["id"]
     custom = got["custom"].body

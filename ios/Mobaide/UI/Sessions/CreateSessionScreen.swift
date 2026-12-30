@@ -23,8 +23,8 @@ struct CreateSessionScreen: View {
 private struct CreateSessionContent: View {
     static let claudeCodeModeHint =
         "Experimental. Claude writes JavaScript that makes several tool calls in one step. "
-        + "Terminal only. Claude Code asks you to confirm until you accept; "
-        + "turn Code Mode off here to stop the question."
+        + "In the terminal, Claude Code asks you to confirm until you accept; "
+        + "turn Code Mode off here to stop the question. A continued chat keeps the mode it started in."
     static let opencodeCodeModeHint =
         "OpenCode 2 calls MCP tools from JavaScript, several in one step. "
         + "Turn it off to have the model call each tool directly."
@@ -163,7 +163,13 @@ private struct CreateSessionContent: View {
         }
         .sheet(isPresented: $baseBranchPickerShown) {
             if case .loaded(let bases) = model.worktreeBases {
-                WorktreeBasePickerSheet(bases: bases, selected: model.baseBranch) { model.pickBaseBranch($0) }
+                WorktreeBasePickerSheet(
+                    bases: bases,
+                    selected: model.baseBranch,
+                    refreshing: model.worktreeBasesRefreshing,
+                    notice: model.worktreeBasesNotice,
+                    onRefresh: { Task { await model.refreshWorktreeBases() } }
+                ) { model.pickBaseBranch($0) }
             }
         }
         .onChange(of: model.step) { _, step in
@@ -214,7 +220,8 @@ private struct CreateSessionContent: View {
         }
         .onChange(of: model.error) { _, newValue in
             if let newValue {
-                toast = ToastMessage(text: newValue)
+                // The text can hold a command to run on the PC.
+                toast = ToastMessage(text: newValue, staysUntilDismissed: true)
                 model.error = nil
             }
         }
@@ -804,8 +811,7 @@ private struct CreateSessionContent: View {
 
         claudeAdvancedOptions(
             isExpanded: $autoScanAdvancedExpanded,
-            // Like Focus view: Code Mode is a terminal option, so the chat view hides it.
-            codeMode: legacy || model.autoScanSetup.effectiveSessionView != .terminal ? nil : Binding(
+            codeMode: legacy || !model.autoScanSetup.claudeCodeModeOffered ? nil : Binding(
                 get: { model.autoScanSetup.claudeCodeMode },
                 set: { model.autoScanSetup.claudeCodeMode = $0 }
             ),
@@ -1003,7 +1009,7 @@ private struct CreateSessionContent: View {
         @Bindable var model = model
         claudeAdvancedOptions(
             isExpanded: $claudeAdvancedExpanded,
-            codeMode: model.claudeUsesChat ? nil : $model.claudeCodeMode,
+            codeMode: model.claudeUsesChat && !model.claudeChatCodeMode ? nil : $model.claudeCodeMode,
             chatView: model.claudeUsesChat,
             noMemory: $model.noMemory,
             fastMode: $model.claudeFastMode,
@@ -1044,7 +1050,7 @@ private struct CreateSessionContent: View {
 
     /// Collapsed-by-default "Advanced" section shared by the Claude Code and
     /// Auto Scan steps (Android: `ClaudeAdvancedOptions`). The older-agent
-    /// Auto Scan panel and the chat view pass nil for `codeMode`.
+    /// Auto Scan panel and a chat view without Code Mode pass nil for `codeMode`.
     @ViewBuilder
     private func claudeAdvancedOptions(
         isExpanded: Binding<Bool>,
@@ -1202,6 +1208,9 @@ private struct CreateSessionContent: View {
             CopilotOptionRows(allowAll: $model.copilotAllowAll)
             if model.copilotSandboxSupported {
                 CopilotSandboxRows(sandbox: $model.copilotSandbox)
+            }
+            if model.copilotFusionSupported {
+                CopilotFusionRows(tier: $model.copilotFusionTier)
             }
         }
         continueSessionSection(agentName: "GitHub Copilot")

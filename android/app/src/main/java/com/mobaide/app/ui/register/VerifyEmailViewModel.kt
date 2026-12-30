@@ -10,12 +10,15 @@ import com.mobaide.app.data.repository.ResendOutcome
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -42,8 +45,10 @@ class VerifyEmailViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(VerifyEmailUiState())
     val uiState: StateFlow<VerifyEmailUiState> = _uiState.asStateFlow()
 
-    private val _navEvents = MutableSharedFlow<VerifyEmailNavEvent>(extraBufferCapacity = 1)
-    val navEvents: SharedFlow<VerifyEmailNavEvent> = _navEvents.asSharedFlow()
+    // A Channel buffers the event while the screen is recreated (rotation, fold),
+    // where a SharedFlow with no collector would drop it.
+    private val _navEvents = Channel<VerifyEmailNavEvent>(Channel.BUFFERED)
+    val navEvents: Flow<VerifyEmailNavEvent> = _navEvents.receiveAsFlow()
 
     private val _errorEvents = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val errorEvents: SharedFlow<String> = _errorEvents.asSharedFlow()
@@ -62,6 +67,7 @@ class VerifyEmailViewModel @Inject constructor(
 
     fun submit() {
         val state = _uiState.value
+        if (state.isLoading) return
         if (state.code.length != CODE_LENGTH) {
             emitError("Enter the $CODE_LENGTH-digit code we emailed you")
             return
@@ -71,7 +77,7 @@ class VerifyEmailViewModel @Inject constructor(
             try {
                 authRepository.verifyEmail(state.email, state.code)
                 _uiState.update { it.copy(isLoading = false) }
-                _navEvents.tryEmit(VerifyEmailNavEvent.Success)
+                _navEvents.trySend(VerifyEmailNavEvent.Success)
             } catch (e: AdminLoginNotSupportedException) {
                 emitError(ADMIN_LOGIN_USER_MESSAGE)
             } catch (e: ApiException) {

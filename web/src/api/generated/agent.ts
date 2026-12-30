@@ -56,6 +56,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/settings/continue_interrupted_chats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Continue Interrupted Chats */
+        put: operations["put_continue_interrupted_chats_api_agent_settings_continue_interrupted_chats_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/settings/keep_awake": {
         parameters: {
             query?: never;
@@ -66,6 +83,23 @@ export interface paths {
         get?: never;
         /** Put Keep Awake */
         put: operations["put_keep_awake_api_agent_settings_keep_awake_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/settings/previews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Previews */
+        put: operations["put_previews_api_agent_settings_previews_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -485,6 +519,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/previews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Previews */
+        get: operations["get_previews_api_previews_get"];
+        put?: never;
+        /** Create Preview */
+        post: operations["create_preview_api_previews_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/previews/{grant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Preview */
+        delete: operations["delete_preview_api_previews__grant_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects": {
         parameters: {
             query?: never;
@@ -708,7 +777,8 @@ export interface paths {
         };
         /**
          * List Worktree Bases Endpoint
-         * @description Return the base branches a new session's worktree can start from.
+         * @description Return the base branches a new session's worktree can start from;
+         *     ``refresh`` fetches the remotes even when a recent fetch would be reused.
          */
         get: operations["list_worktree_bases_endpoint_api_projects__name__git_worktree_bases_get"];
         put?: never;
@@ -1436,11 +1506,15 @@ export interface components {
          * AgentSettingsResponse
          * @description ``GET /api/agent/settings``, every settings write, and the
          *     ``agent_settings.changed`` event payload. ``antigravity`` is null on
-         *     an agent without the key store.
+         *     an agent without the key store, ``previews`` on an agent without
+         *     dev-server previews, ``continue_interrupted_chats`` on an agent that does
+         *     not reopen chats (``RESTORE_CHAT_SESSIONS=false``).
          */
         AgentSettingsResponse: {
             antigravity?: components["schemas"]["AntigravityKeyStatus"] | null;
+            continue_interrupted_chats?: components["schemas"]["ContinueInterruptedChatsStatus"] | null;
             keep_awake: components["schemas"]["KeepAwakeStatus"];
+            previews?: components["schemas"]["PreviewsSettingsStatus"] | null;
         };
         /**
          * AntigravityKeyRequest
@@ -1461,9 +1535,11 @@ export interface components {
          */
         AntigravityKeySaveResponse: {
             antigravity?: components["schemas"]["AntigravityKeyStatus"] | null;
+            continue_interrupted_chats?: components["schemas"]["ContinueInterruptedChatsStatus"] | null;
             keep_awake: components["schemas"]["KeepAwakeStatus"];
             /** Note */
             note?: string | null;
+            previews?: components["schemas"]["PreviewsSettingsStatus"] | null;
         };
         /**
          * AntigravityKeyStatus
@@ -1940,8 +2016,7 @@ export interface components {
          * ClaudeScanOptionsModel
          * @description The Claude options an Auto Scan keeps (saved per workspace and in
          *     templates): every launch option but the per-launch prompt, worktree and
-         *     naming fields. ``code_mode`` works only in the terminal UI: a chat
-         *     session ignores it.
+         *     naming fields.
          *
          *     ``effort`` is ``Literal``-typed so an invalid level is rejected with a 422 at
          *     the wire boundary; ``model`` stays free-form (the client curates the alias
@@ -2113,6 +2188,25 @@ export interface components {
             sandbox: "read-only" | "workspace-write" | "danger-full-access";
         };
         /**
+         * ContinueInterruptedChatsRequest
+         * @description ``PUT /api/agent/settings/continue_interrupted_chats``: after a short
+         *     restart of the agent, a chat whose turn was cut sends one message to
+         *     continue it, or waits for the user.
+         */
+        ContinueInterruptedChatsRequest: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /**
+         * ContinueInterruptedChatsStatus
+         * @description The "Continue interrupted chats after a restart" switch. Off by default:
+         *     a continue uses tokens, and a command that was cut can run again.
+         */
+        ContinueInterruptedChatsStatus: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /**
          * CopilotOptionsModel
          * @description Wire DTO for GitHub Copilot CLI launch options (see :class:`CopilotOptions`).
          */
@@ -2126,6 +2220,8 @@ export interface components {
             base_branch?: string | null;
             /** Branch Name */
             branch_name?: string | null;
+            /** Fusion Tier */
+            fusion_tier?: ("standard" | "high" | "max") | null;
             /**
              * Sandbox
              * @default false
@@ -2157,6 +2253,17 @@ export interface components {
             command: string;
             /** Name */
             name: string;
+        };
+        /**
+         * CreatePreviewRequest
+         * @description ``POST /api/previews``: preview this port. ``session_id`` only labels the
+         *     grant (the session whose dev server it is).
+         */
+        CreatePreviewRequest: {
+            /** Port */
+            port: number;
+            /** Session Id */
+            session_id?: string | null;
         };
         /** CreateSessionRequest */
         CreateSessionRequest: {
@@ -3377,6 +3484,82 @@ export interface components {
              */
             code_mode: boolean;
         };
+        /**
+         * PreviewCandidate
+         * @description A port that a process of the session listens on: a hint only.
+         */
+        PreviewCandidate: {
+            /** Port */
+            port: number;
+            /** Process Name */
+            process_name: string;
+            /** Session Id */
+            session_id: string;
+        };
+        /**
+         * PreviewGrant
+         * @description The user's permission to preview one loopback port. Times are ISO 8601,
+         *     UTC. ``last_used_at`` is null until the first request. ``expires_at`` is
+         *     2 h after the last request (or the grant's start) and at most 24 h after
+         *     the start; both move with traffic, which sends no event.
+         */
+        PreviewGrant: {
+            /** Created At */
+            created_at: string;
+            /** Expires At */
+            expires_at: string;
+            /** Id */
+            id: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Port */
+            port: number;
+            /** Session Id */
+            session_id: string | null;
+        };
+        /**
+         * PreviewsResponse
+         * @description ``GET /api/previews``. ``reason`` is null while ``enabled``; ``grants``
+         *     lists every open grant of the agent, ``candidates`` only those of the
+         *     session that the query names.
+         */
+        PreviewsResponse: {
+            /** Candidates */
+            candidates: components["schemas"]["PreviewCandidate"][];
+            /** Enabled */
+            enabled: boolean;
+            /** Grants */
+            grants: components["schemas"]["PreviewGrant"][];
+            /** Reason */
+            reason: ("strict_mode" | "previews_off" | "relay_unsupported") | null;
+        };
+        /**
+         * PreviewsSettingsRequest
+         * @description ``PUT /api/agent/settings/previews``: allow dev-server previews on this
+         *     computer, or turn them off and close every open preview. In strict mode,
+         *     ``allowed: true`` needs ``accept_unencrypted: true``: the user accepts that
+         *     preview pages pass the relay without end-to-end encryption.
+         */
+        PreviewsSettingsRequest: {
+            /**
+             * Accept Unencrypted
+             * @default false
+             */
+            accept_unencrypted: boolean;
+            /** Allowed */
+            allowed: boolean;
+        };
+        /**
+         * PreviewsSettingsStatus
+         * @description The "Allow previews" switch, with the value of the current mode. In
+         *     compatible mode it is on by default: each grant still needs an explicit
+         *     user action for its port. In strict mode it is off until the user accepts
+         *     that preview pages are not end-to-end encrypted.
+         */
+        PreviewsSettingsStatus: {
+            /** Allowed */
+            allowed: boolean;
+        };
         /** RefreshRequest */
         RefreshRequest: {
             /** Refresh Token */
@@ -3855,11 +4038,18 @@ export interface components {
          *     screen. ``default`` is the repository's default branch (``origin/HEAD``
          *     first) and ``last_used`` the base of the last worktree created in this
          *     workspace; both are ``null`` or a ``ref`` present in ``refs``. Clients
-         *     preselect ``last_used``, then ``default``.
+         *     preselect ``last_used``, then ``default``. ``fetch_failed`` is true when the
+         *     remotes could not be fetched for this reply, so the remote branches are
+         *     the ones of the last successful fetch.
          */
         WorktreeBasesResponse: {
             /** Default */
             default: string | null;
+            /**
+             * Fetch Failed
+             * @default false
+             */
+            fetch_failed: boolean;
             /** Last Used */
             last_used: string | null;
             /** Refs */
@@ -3980,6 +4170,39 @@ export interface operations {
             };
         };
     };
+    put_continue_interrupted_chats_api_agent_settings_continue_interrupted_chats_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContinueInterruptedChatsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSettingsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     put_keep_awake_api_agent_settings_keep_awake_put: {
         parameters: {
             query?: never;
@@ -3990,6 +4213,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["KeepAwakeSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSettingsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_previews_api_agent_settings_previews_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewsSettingsRequest"];
             };
         };
         responses: {
@@ -4770,6 +5026,108 @@ export interface operations {
             };
         };
     };
+    get_previews_api_previews_get: {
+        parameters: {
+            query?: {
+                session_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_preview_api_previews_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description A grant for this port was open already. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewGrant"];
+                };
+            };
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewGrant"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_preview_api_previews__grant_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                grant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_workspaces_endpoint_api_projects_get: {
         parameters: {
             query?: never;
@@ -5127,7 +5485,9 @@ export interface operations {
     };
     list_worktree_bases_endpoint_api_projects__name__git_worktree_bases_get: {
         parameters: {
-            query?: never;
+            query?: {
+                refresh?: boolean;
+            };
             header?: never;
             path: {
                 name: string;

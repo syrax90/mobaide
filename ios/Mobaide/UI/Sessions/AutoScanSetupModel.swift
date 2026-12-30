@@ -120,8 +120,8 @@ final class AutoScanSetupModel {
     var cursorOptions = CursorScanOptionsDto()
     var junieOptions = JunieScanOptionsDto()
     var piOptions = PiScanOptionsDto()
-    /// Claude Code's Code Mode. It is sent only with the terminal view; the
-    /// chat view hides it, like Focus view.
+    /// Claude Code's Code Mode. The chat view offers and sends it only when
+    /// the agent's chat honours it (`claudeCodeModeOffered`).
     var claudeCodeMode = false
 
     /// Set by `CreateSessionModel`: applies a template's or a workspace's Claude
@@ -210,6 +210,12 @@ final class AutoScanSetupModel {
             return "Checking the chat view on the PC…"
         }
         return CreateSessionModel.chatUnavailableReason(capability, kind: kind)
+    }
+
+    /// Claude Code Mode can run in the chosen view: the terminal, or a chat
+    /// that honours it (an older agent ignores it there).
+    var claudeCodeModeOffered: Bool {
+        effectiveSessionView == .terminal || chatCapabilities["claude"]?.codeMode == true
     }
 
     /// The chosen view, or the terminal for an agent without the chat view.

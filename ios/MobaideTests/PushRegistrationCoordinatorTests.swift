@@ -12,6 +12,9 @@ final class PushRegistrationCoordinatorTests: XCTestCase {
         var registerResults: [Error?] = []
         var unregisterCalls = 0
         var unregisterAvailable = true
+        /// When set, each register call suspends until `releaseRegisters()`.
+        var holdRegisters = false
+        private(set) var heldRegisters: [CheckedContinuation<Void, Never>] = []
 
         let coordinator: PushRegistrationCoordinator
         private let continuation: AsyncStream<AuthState>.Continuation
@@ -32,6 +35,7 @@ final class PushRegistrationCoordinatorTests: XCTestCase {
                 requestRegistration: { box.harness?.registrationRequests += 1 },
                 register: { token in
                     guard let harness = box.harness else { return }
+                    await harness.suspendIfHeld()
                     let result = await MainActor.run {
                         harness.registerResults.isEmpty
                             ? nil : harness.registerResults.removeFirst()
@@ -48,6 +52,17 @@ final class PushRegistrationCoordinatorTests: XCTestCase {
         }
 
         func yield(_ state: AuthState) { continuation.yield(state) }
+
+        func suspendIfHeld() async {
+            guard holdRegisters else { return }
+            await withCheckedContinuation { heldRegisters.append($0) }
+        }
+
+        func releaseRegisters() {
+            let held = heldRegisters
+            heldRegisters = []
+            held.forEach { $0.resume() }
+        }
     }
 
     private struct TestError: Error {}
@@ -134,6 +149,51 @@ final class PushRegistrationCoordinatorTests: XCTestCase {
 
         harness.coordinator.handleSignOut()
         await waitUntil { harness.unregisterCalls == 1 }
+    }
+
+    func testPostReturningAfterHandleSignOutDoesNotBlockTheNextSignIn() async {
+        let harness = Harness()
+        harness.coordinator.start()
+        harness.yield(.userOnly)
+        await waitUntil { harness.registrationRequests == 1 }
+        harness.holdRegisters = true
+        harness.coordinator.tokenReceived("tok-1")
+        await waitUntil { harness.heldRegisters.count == 1 }
+
+        harness.coordinator.handleSignOut()
+        harness.holdRegisters = false
+        harness.releaseRegisters()
+        await waitUntil { harness.registered == ["tok-1"] }
+
+        harness.yield(.userOnly)
+        await waitUntil { harness.registered == ["tok-1", "tok-1"] }
+        XCTAssertEqual(
+            harness.registered, ["tok-1", "tok-1"],
+            "the POST of the account before must not count as posted for the next account"
+        )
+    }
+
+    func testPostReturningAfterUnauthenticatedDoesNotBlockTheNextSignIn() async {
+        let harness = Harness()
+        harness.coordinator.start()
+        harness.yield(.userOnly)
+        await waitUntil { harness.registrationRequests == 1 }
+        harness.holdRegisters = true
+        harness.coordinator.tokenReceived("tok-1")
+        await waitUntil { harness.heldRegisters.count == 1 }
+
+        harness.yield(.unauthenticated)
+        try? await Task.sleep(for: .milliseconds(50))
+        harness.holdRegisters = false
+        harness.releaseRegisters()
+        await waitUntil { harness.registered == ["tok-1"] }
+
+        harness.yield(.userOnly)
+        await waitUntil { harness.registered == ["tok-1", "tok-1"] }
+        XCTAssertEqual(
+            harness.registered, ["tok-1", "tok-1"],
+            "the POST of the account before must not count as posted for the next account"
+        )
     }
 
     func testIncompatibleServerSuspendsPosting() async {

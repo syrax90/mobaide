@@ -1,0 +1,37 @@
+# Dev-server previews: https://<label>.<PREVIEW_DOMAIN>/ (PROTOCOL.md,
+# "Dev-server preview"). Every host under the preview domain goes to the
+# relay, which checks the preview cookie and passes the request to the user's
+# own dev server through their agent.
+#
+# deploy_central.py installs this file as /opt/mobaide/preview.d/preview.caddy
+# only when /opt/mobaide/.env sets PREVIEW_DOMAIN and both
+# tls/preview-cert.pem and tls/preview-key.pem exist; otherwise it removes it.
+# Both Caddyfiles import preview.d/*.caddy, and an empty directory imports
+# nothing. PREVIEW_DOMAIN reaches this container through docker-compose.
+#
+# The preview domain is a registrable domain of its own, never mobaide.com or
+# a host under it: a page of a dev server runs any script it likes, and on a
+# subdomain of mobaide.com it could set cookies for the product's hosts. It
+# is proxied by Cloudflare (orange cloud) with a Cloudflare Origin CA
+# certificate for *.<PREVIEW_DOMAIN>. That wildcard cannot cover
+# app.mobaide.com, so it leaves that host's ACME certificate alone (see the
+# app block of Caddyfile.CloudflareOrigin).
+#
+# None of the app's headers (HSTS, CSP, frame rules) belong here: the page is
+# the user's, and the relay sets the preview headers itself (no-store, no
+# referrer, noindex). No `encode`: the relay passes bodies on as the dev server
+# sent them, and compression would hold back a streamed body such as
+# server-sent events. flush_interval -1 writes each chunk to the browser at
+# once.
+*.{$PREVIEW_DOMAIN} {
+    tls /etc/caddy/tls/preview-cert.pem /etc/caddy/tls/preview-key.pem
+    reverse_proxy central-server:9000 {
+        # One address, as in the other site blocks: the relay forwards no
+        # client address to the dev server, but its own request handling
+        # must not see one the client wrote.
+        header_up X-Forwarded-For {client_ip}
+        flush_interval -1
+        # A reload keeps open preview sockets (HMR) for up to this long.
+        stream_close_delay 5m
+    }
+}

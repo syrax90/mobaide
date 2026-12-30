@@ -295,16 +295,23 @@ export async function checkoutGitRef(
 
 /**
  * The New Session wizard's base-branch list: every local and remote-tracking
- * branch, `default` first, then newest tip first. Local refs only — the agent
- * never fetches for this read.
+ * branch, `default` first, then newest tip first. The agent fetches the
+ * remotes first and reuses a fetch younger than 30 s; `refresh` (the
+ * picker's Refresh) fetches anyway.
  */
 export async function listWorktreeBases(
   agentId: string,
   workspaceName: string,
+  refresh = false,
 ): Promise<WorktreeBases> {
   const { data, error, response } = await createAgentClient(agentId).GET(
     '/api/projects/{name}/git/worktree-bases',
-    { params: { path: { name: workspaceName } } },
+    {
+      params: {
+        path: { name: workspaceName },
+        ...(refresh ? { query: { refresh: true } } : {}),
+      },
+    },
   );
   if (error !== undefined || data === undefined) {
     throw toApiError(response, error);

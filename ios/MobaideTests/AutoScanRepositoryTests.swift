@@ -186,6 +186,129 @@ final class AutoScanRepositoryTests: XCTestCase {
         XCTAssertEqual(repo.currentScans.first?.next_scan_at, "T2")
     }
 
+    // MARK: - Mutation answers after a computer switch
+
+    private func scansBody(_ scans: [(name: String, next: String)]) -> String {
+        let items = scans
+            .map { #"{"project_name":"\#($0.name)","status":"scanning","started_at":1.5,"last_activity_at":1.5,"next_scan_at":"\#($0.next)"}"# }
+            .joined(separator: ",")
+        return #"{"scans":[\#(items)],"max_scans":5}"#
+    }
+
+    /// Seeds computer A's list, holds the mutation at `path` in flight,
+    /// switches to computer B (seeded with `listB`), then lets A's
+    /// `answer` land. Returns what the mutation returned or threw.
+    private func mutateAcrossComputerSwitch<T: Sendable>(
+        path: String,
+        listA: String,
+        answer: (status: Int, body: String),
+        listB: String,
+        _ mutation: @escaping @MainActor (AutoScanRepository) async throws -> T
+    ) async -> (repo: AutoScanRepository, result: Result<T, Error>, toasts: StreamCollector<AutoScanUiError>) {
+        let harness = SessionHarness(userLoggedIn: true, agentConnected: true)
+        let repo = makeRESTRepo(harness: harness)
+        repo.start()
+        StubURLProtocol.enqueue(status: 200, body: listA)
+        _ = await repo.refresh()
+        XCTAssertFalse(repo.currentScans.isEmpty)
+        let toasts = StreamCollector(repo.errors())
+
+        StubURLProtocol.enqueue(status: answer.status, body: answer.body)
+        StubURLProtocol.hold = { $0.url?.path == path }
+        let pending = Task { try await mutation(repo) }
+        await waitUntil { StubURLProtocol.requests.contains { $0.url?.path == path } }
+
+        await harness.sessionManager.agentDisconnect()
+        _ = await waitFor(repo) { $0.scans.isEmpty }
+        StubURLProtocol.enqueue(status: 200, body: listB)
+        _ = await repo.refresh()
+
+        StubURLProtocol.releaseHeld()
+        let result: Result<T, Error>
+        do {
+            result = .success(try await pending.value)
+        } catch {
+            result = .failure(error)
+        }
+        return (repo, result, toasts)
+    }
+
+    func testStartScan409AfterAComputerSwitchKeepsTheNextListAndStillThrows() async {
+        let (repo, result, toasts) = await mutateAcrossComputerSwitch(
+            path: "/api/autoscan/start",
+            listA: scansBody([(name: "a", next: "T1")]),
+            answer: (409, "{}"),
+            listB: scansBody([(name: "b", next: "TB")])
+        ) { try await $0.startScan(workspaceName: "p") }
+
+        guard case .failure(AutoScanStartError.alreadyRunning(let name)) = result else {
+            return XCTFail("expected alreadyRunning, got \(result)")
+        }
+        XCTAssertEqual(name, "p")
+        XCTAssertEqual(repo.currentScans.map(\.workspace_name), ["b"], "the rollback must not restore the list of the computer before")
+        let noToast = await toasts.expectNoElement(within: .milliseconds(200))
+        XCTAssertTrue(noToast, "no toast for a mutation of the computer before")
+    }
+
+    func testStartScan400AfterAComputerSwitchKeepsTheNextListAndStillThrows() async {
+        let (repo, result, toasts) = await mutateAcrossComputerSwitch(
+            path: "/api/autoscan/start",
+            listA: scansBody([(name: "a", next: "T1")]),
+            answer: (400, #"{"detail":"bad prompt"}"#),
+            listB: scansBody([(name: "b", next: "TB")])
+        ) { try await $0.startScan(workspaceName: "p") }
+
+        guard case .failure(AutoScanStartError.rejected) = result else {
+            return XCTFail("expected rejected, got \(result)")
+        }
+        XCTAssertEqual(repo.currentScans.map(\.workspace_name), ["b"], "the restore must not bring back the list of the computer before")
+        let noToast = await toasts.expectNoElement(within: .milliseconds(200))
+        XCTAssertTrue(noToast)
+    }
+
+    func testStopScanFailureAfterAComputerSwitchKeepsTheNextListAndStillThrows() async {
+        let (repo, result, toasts) = await mutateAcrossComputerSwitch(
+            path: "/api/autoscan/stop",
+            listA: scansBody([(name: "a", next: "T1"), (name: "a2", next: "T1")]),
+            answer: (500, "down"),
+            listB: scansBody([(name: "b", next: "TB")])
+        ) { try await $0.stopScan(workspaceName: "a") }
+
+        guard case .failure = result else { return XCTFail("expected stop to throw") }
+        XCTAssertEqual(repo.currentScans.map(\.workspace_name), ["b"], "the rollback must not restore the list of the computer before")
+        let noToast = await toasts.expectNoElement(within: .milliseconds(200))
+        XCTAssertTrue(noToast, "no toast for a mutation of the computer before")
+    }
+
+    func testRunNow404AfterAComputerSwitchKeepsTheSameNamedScanOfTheNextComputer() async {
+        let (repo, result, toasts) = await mutateAcrossComputerSwitch(
+            path: "/api/autoscan/run-now",
+            listA: scansBody([(name: "p", next: "T1")]),
+            answer: (404, "{}"),
+            listB: scansBody([(name: "p", next: "TB"), (name: "b", next: "TB")])
+        ) { try await $0.runNow(workspaceName: "p") }
+
+        guard case .failure(let error as APIError) = result, error.code == 404 else {
+            return XCTFail("expected the 404 to be rethrown, got \(result)")
+        }
+        XCTAssertEqual(repo.currentScans.map(\.workspace_name), ["p", "b"], "a 404 of the computer before must not drop a row of the next one")
+        let noToast = await toasts.expectNoElement(within: .milliseconds(200))
+        XCTAssertTrue(noToast, "no toast for a mutation of the computer before")
+    }
+
+    func testRunNowAnswerAfterAComputerSwitchIsReturnedButNotWritten() async {
+        let (repo, result, _) = await mutateAcrossComputerSwitch(
+            path: "/api/autoscan/run-now",
+            listA: scansBody([(name: "p", next: "T1")]),
+            answer: (200, #"{"ok":true,"project_name":"p","next_scan_at":"T2"}"#),
+            listB: scansBody([(name: "p", next: "TB")])
+        ) { try await $0.runNow(workspaceName: "p") }
+
+        guard case .success(let response) = result else { return XCTFail("expected success, got \(result)") }
+        XCTAssertEqual(response.next_scan_at, "T2", "the caller still gets the answer")
+        XCTAssertEqual(repo.currentScans.first?.next_scan_at, "TB", "next_scan_at of the computer before must not land on the next one")
+    }
+
     // MARK: - Detail-frame delegation
 
     func testObserveDetailFramesConnectsWithWorkspaceAndResume() async throws {

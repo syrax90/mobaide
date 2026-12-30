@@ -105,7 +105,8 @@
         "capabilities": {
           "chat": {
             "claude": {
-              "resume": true
+              "resume": true,
+              "code_mode": true
             },
             "codex": {
               "resume": true,
@@ -172,7 +173,10 @@
         "capabilities": {
           "agent_settings": {
             "keep_awake": true,
-            "antigravity_key": true
+            "antigravity_key": true,
+            "previews": true,
+            "previews_strict": true,
+            "continue_interrupted_chats": true
           }
         },
         "latest_agent_version": "0.3.40"
@@ -196,6 +200,11 @@
             "codex": {
               "available": true,
               "auto_review": true
+            },
+            "copilot": {
+              "available": true,
+              "sandbox": true,
+              "fusion_tier": true
             }
           }
         },
@@ -239,6 +248,68 @@
           }
         },
         "latest_agent_version": "0.3.50"
+      }
+    },
+    {
+      "name": "preview_capability",
+      "wire": {
+        "name": "mobaide_agent",
+        "server_version": "0.3.60",
+        "protocol_versions": [
+          6,
+          7,
+          8
+        ],
+        "min_client_version": 6,
+        "capabilities": {
+          "preview": true,
+          "agent_settings": {
+            "keep_awake": true,
+            "antigravity_key": true,
+            "previews": true,
+            "previews_strict": true,
+            "continue_interrupted_chats": true
+          }
+        },
+        "latest_agent_version": null
+      },
+      "decoded_canonical": {
+        "name": "mobaide_agent",
+        "server_version": "0.3.60",
+        "protocol_versions": [
+          6,
+          7,
+          8
+        ],
+        "min_client_version": 6,
+        "capabilities": {
+          "preview": true,
+          "agent_settings": {
+            "keep_awake": true,
+            "antigravity_key": true,
+            "previews": true,
+            "previews_strict": true,
+            "continue_interrupted_chats": true
+          }
+        }
+      }
+    },
+    {
+      "name": "relay_preview_capability",
+      "wire": {
+        "name": "central_server",
+        "server_version": "1.4.0",
+        "protocol_versions": [
+          6,
+          7,
+          8
+        ],
+        "min_client_version": 6,
+        "capabilities": {
+          "rich_answers": true,
+          "preview": true
+        },
+        "latest_agent_version": "0.3.60"
       }
     }
   ]

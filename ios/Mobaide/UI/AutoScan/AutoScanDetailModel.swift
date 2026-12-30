@@ -210,6 +210,13 @@ final class AutoScanDetailModel {
             connection = .connecting
         case .snapshot(let scans, let events):
             let match = scans.first { $0.workspace_name == workspaceName }
+            // A new run's `seq` restarts at 1, so this stream's cursor from the
+            // old run would drop its events: start the detail over with no cursor.
+            if let match, let previousRun = knownRun, match.started_at != previousRun, lastSeq > 0 {
+                knownRun = match.started_at
+                restartDetail()
+                return
+            }
             if let match { knownRun = match.started_at }
             instance = match
             nextScanAt = match?.next_scan_at

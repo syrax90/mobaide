@@ -17,6 +17,10 @@ import kotlinx.coroutines.flow.update
  * Cache mutations come from two paths: explicit REST calls made by the UI
  * (`createTemplate`, `updateTemplate`, ...) and inbound `template.*` events
  * delivered over `/ws/user-events` and forwarded by `UserEventBus`.
+ *
+ * Each REST path skips its cache write when the user id (not the token, which
+ * a refresh replaces) changed during the call, so an answer after sign-out
+ * cannot refill the cache. The caller still gets the server value.
  */
 class TemplatesRepository(
     private val centralApi: CentralApi,
@@ -27,14 +31,21 @@ class TemplatesRepository(
     fun observeTemplates(): StateFlow<List<TemplateDto>> = _templates.asStateFlow()
 
     suspend fun refreshTemplates() {
+        val owner = userIdentityStore.getUserId()
         val token = userIdentityStore.requireAccessToken()
-        _templates.value = centralApi.listTemplates(token)
+        val list = centralApi.listTemplates(token)
+        if (userIdentityStore.getUserId() == owner) {
+            _templates.value = list
+        }
     }
 
     suspend fun createTemplate(name: String, body: String): TemplateDto {
+        val owner = userIdentityStore.getUserId()
         val token = userIdentityStore.requireAccessToken()
         val created = centralApi.createTemplate(token, name, body)
-        applyUpserted(created)
+        if (userIdentityStore.getUserId() == owner) {
+            applyUpserted(created)
+        }
         return created
     }
 
@@ -44,26 +55,35 @@ class TemplatesRepository(
         body: String? = null,
         isFavorite: Boolean? = null,
     ): TemplateDto {
+        val owner = userIdentityStore.getUserId()
         val token = userIdentityStore.requireAccessToken()
         val updated = centralApi.updateTemplate(
             token,
             templateId,
             UpdateTemplateRequest(name = name, body = body, is_favorite = isFavorite),
         )
-        applyUpserted(updated)
+        if (userIdentityStore.getUserId() == owner) {
+            applyUpserted(updated)
+        }
         return updated
     }
 
     suspend fun deleteTemplate(templateId: String) {
+        val owner = userIdentityStore.getUserId()
         val token = userIdentityStore.requireAccessToken()
         centralApi.deleteTemplate(token, templateId)
-        applyDeleted(templateId)
+        if (userIdentityStore.getUserId() == owner) {
+            applyDeleted(templateId)
+        }
     }
 
     suspend fun touchTemplate(templateId: String): TemplateDto {
+        val owner = userIdentityStore.getUserId()
         val token = userIdentityStore.requireAccessToken()
         val touched = centralApi.touchTemplate(token, templateId)
-        applyUpserted(touched)
+        if (userIdentityStore.getUserId() == owner) {
+            applyUpserted(touched)
+        }
         return touched
     }
 

@@ -41,6 +41,7 @@ from .cli_launcher import (
     resolve_standard_worktree_cwd,
     shim_safe_argv,
 )
+from .host_path import session_env
 from .workspaces_config import WorkspaceConfig
 
 if TYPE_CHECKING:
@@ -396,7 +397,7 @@ class AntigravityLauncher:
         )
 
     def _build_env(self, target: LaunchTarget) -> dict[str, str]:
-        env = os.environ.copy()
+        env = session_env()
         env.setdefault("TERM", "xterm-256color")
         env["PYTHONIOENCODING"] = "utf-8"
         # Session attention comes from agy's OSC 7501 status reports

@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.1.47](https://github.com/syrax90/mobaide/compare/web-v0.1.46...web-v0.1.47) (2026-12-24)
+
+
+### Features
+
+* **agent,server,android,ios,web:** allow dev-server previews on a strict computer with the user's consent ([#1252](https://github.com/syrax90/mobaide/issues/1252)) ([#1256](https://github.com/syrax90/mobaide/issues/1256)) ([ac435be](https://github.com/syrax90/mobaide/commit/ac435beb759badfd07a038545e676f979de737ca))
+* **agent,server,android,ios,web:** preview the computer's dev server through the relay ([#1041](https://github.com/syrax90/mobaide/issues/1041)) ([#1149](https://github.com/syrax90/mobaide/issues/1149)) ([c4f0f7e](https://github.com/syrax90/mobaide/commit/c4f0f7e9601dbf04b8a4a7e00ffccc61fc9eff03))
+* **android,ios,web:** stop open previews from the agent settings ([#1253](https://github.com/syrax90/mobaide/issues/1253)) ([7f600b0](https://github.com/syrax90/mobaide/commit/7f600b0aba75d52675e21f275f8987c7943536c1))
+
+
+### Bug Fixes
+
+* **agent,android,ios,web:** say that devices add needs administrator on Windows ([#1258](https://github.com/syrax90/mobaide/issues/1258)) ([830ee70](https://github.com/syrax90/mobaide/commit/830ee7070aed7b4cc368bf6f1e28d52a158989ff))
+
+## [0.1.46](https://github.com/syrax90/mobaide/compare/web-v0.1.45...web-v0.1.46) (2026-12-22)
+
+
+### Features
+
+* **agent,android,ios,web:** add a Refresh button to the base branch picker ([#1193](https://github.com/syrax90/mobaide/issues/1193)) ([b858a8a](https://github.com/syrax90/mobaide/commit/b858a8a3e8a20f54d0a7484f6e515a3df21b137e))
+* **agent,server,android,ios,web:** run Claude Code Mode in chat sessions ([#1192](https://github.com/syrax90/mobaide/issues/1192)) ([4908b58](https://github.com/syrax90/mobaide/commit/4908b58ba5d4f48334c37a04e78287b44a6cf8be))
+
+
+### Bug Fixes
+
+* **web:** keep a pairing link through sign-up, cancel a left pairing code, retry a failed token mint ([#1181](https://github.com/syrax90/mobaide/issues/1181)) ([144df80](https://github.com/syrax90/mobaide/commit/144df8069b707888e630b6ab27beaabeef0abd11))
+* **web:** keep typing focus after terminal buttons, ignore IME Enter in chat, and memoize the open diff ([#1187](https://github.com/syrax90/mobaide/issues/1187)) ([2748072](https://github.com/syrax90/mobaide/commit/274807203c8152c9f90b14882f003f0c3bce5655))
+
+## [0.1.45](https://github.com/syrax90/mobaide/compare/web-v0.1.44...web-v0.1.45) (2026-12-19)
+
+
+### Features
+
+* **agent,server,android,ios,web:** run OpenCode voice cleanup on the default provider's small model ([#1142](https://github.com/syrax90/mobaide/issues/1142)) ([8f2f28d](https://github.com/syrax90/mobaide/commit/8f2f28dc46aab5758469ef3d37fe8878e8377155))
+* **server,android,ios,web:** warn about Antigravity terms in the voice-cleanup notice ([#1140](https://github.com/syrax90/mobaide/issues/1140)) ([76a240e](https://github.com/syrax90/mobaide/commit/76a240ec1875a3466c55a55b26763ba86bf425c2))
+
+
+### Bug Fixes
+
+* **android:** stop the Auto Scan detail replaying its log on reconnect and keep the log following ([#1159](https://github.com/syrax90/mobaide/issues/1159)) ([6df9b0d](https://github.com/syrax90/mobaide/commit/6df9b0d50adc43df2f2d5a8db72e9a1d32122268))
+* **web:** bound the agent-token mint so a stalled request cannot block a computer ([#1173](https://github.com/syrax90/mobaide/issues/1173)) ([5897445](https://github.com/syrax90/mobaide/commit/58974451f7c2e79395677982d1cadd9c0485c079))
+* **web:** close connecting WebSockets on pagehide so a cached page cannot block the next one ([#1190](https://github.com/syrax90/mobaide/issues/1190)) ([7fdfb51](https://github.com/syrax90/mobaide/commit/7fdfb51c0d57392f3c02e5e26fa88be473e18318))
+* **web:** give a re-armed agent channel a fresh token-mint budget ([#1171](https://github.com/syrax90/mobaide/issues/1171)) ([4409990](https://github.com/syrax90/mobaide/commit/44099906595574f381ec56c32e47ae61d4fd44b4))
+* **web:** keep the sessions panel's scroll position when switching sessions ([#1146](https://github.com/syrax90/mobaide/issues/1146)) ([f8b62f0](https://github.com/syrax90/mobaide/commit/f8b62f0a362b429a89424818eb7ffc7e1715ae77))
+* **web:** keep the workspace editor open on its own rename and hide every in-flight workspace delete ([#1172](https://github.com/syrax90/mobaide/issues/1172)) ([91c649c](https://github.com/syrax90/mobaide/commit/91c649cbf32aa5df367bd658c546679d08dea942))
+* **web:** release ended terminals and keep immersive mode across session switches ([#1164](https://github.com/syrax90/mobaide/issues/1164)) ([59c3011](https://github.com/syrax90/mobaide/commit/59c3011a5a1fedf153efbf80ba2d551db0b4b87a))
+* **web:** restart the Auto Scan detail when a snapshot lists a new run ([#1184](https://github.com/syrax90/mobaide/issues/1184)) ([97f6eca](https://github.com/syrax90/mobaide/commit/97f6eca2537f354ad34ee1dc361d07d864f3c8a7))
+
 ## [0.1.44](https://github.com/syrax90/mobaide/compare/web-v0.1.43...web-v0.1.44) (2026-12-14)
 
 

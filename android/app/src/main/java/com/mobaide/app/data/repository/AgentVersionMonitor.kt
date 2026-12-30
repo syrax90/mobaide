@@ -43,21 +43,29 @@ class AgentVersionMonitor(
     private val _outdated = MutableStateFlow<Outdated?>(null)
     val outdated: StateFlow<Outdated?> = _outdated.asStateFlow()
 
+    /** The computer that [outdated] describes. The monitor is a singleton that outlives a switch. */
+    private var probedAgentId: String? = null
+
     /**
      * Re-evaluate the agent version state.
      *
-     * Best-effort: connection or parse failures leave the previous state
-     * untouched so a transient flap does not blink the banner away.
-     * Returns ``true`` when a fresh response was applied, ``false`` when
-     * the probe was skipped (no agent base URL) or the request failed.
+     * Best-effort: a failed probe keeps the previous state so a flap does not blink the banner
+     * away, but a switch to another computer clears it first. Returns ``true`` only when a fresh
+     * response for the still-current computer was applied.
      */
     suspend fun probe(): Boolean {
+        val agentId = tokenStore.getAgentId()
+        if (agentId != probedAgentId) {
+            probedAgentId = agentId
+            _outdated.value = null
+        }
         if (tokenStore.getEffectiveBaseUrl() == null) return false
         val info = try {
             restApi.getAgentVersion()
         } catch (_: Throwable) {
             return false
         }
+        if (tokenStore.getAgentId() != agentId) return false
         val latest = info.latest_agent_version
         _outdated.value =
             if (!latest.isNullOrBlank() && latest != info.server_version) {

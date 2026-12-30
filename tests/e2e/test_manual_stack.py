@@ -341,6 +341,19 @@ def test_build_agent_env_fake_voice_is_opt_in_and_sanitized(monkeypatch, tmp_pat
     assert env["MOBAIDE_VOICE_DIR"] == ""
 
 
+def test_projects_takes_only_json_the_agent_can_use(monkeypatch, tmp_path):
+    """A bare path stopped the agent at boot with a traceback, and a workspace
+    without a path was dropped without a word."""
+    for bad in ("/tmp/my-app", '["/tmp/my-app"]', '{"MyApp": "/tmp/my-app"}', '{"MyApp": {}}'):
+        with pytest.raises(SystemExit):
+            ms.build_parser().parse_args(["up", "--projects", bad])
+
+    args = ms.build_parser().parse_args(["up", "--projects", ms.PROJECTS_EXAMPLE])
+    state = {"jwt_secret_key": "secret", "agent_id": "agent-1", "agent_token": "tok"}
+    env = ms.build_agent_env(state, args, tmp_path / "agent", 9101)
+    assert env["PROJECTS"] == ms.PROJECTS_EXAMPLE
+
+
 def test_version_1_pairing_codes_are_opt_in_and_never_inherited(monkeypatch, tmp_path):
     """The stack agent shows the default version 2 code. A value left in the
     shell must not take the secure channel away from a plain `up`."""

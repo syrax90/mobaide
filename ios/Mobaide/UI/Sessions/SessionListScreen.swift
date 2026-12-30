@@ -275,7 +275,7 @@ private struct SessionCardRow: View {
             SessionStatusIndicator(session: session)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(session.title ?? kindLabel)
+                Text(session.title.flatMap { $0.isBlank ? nil : $0 } ?? kindLabel)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(colors.text)
                     .lineLimit(1)

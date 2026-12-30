@@ -13,6 +13,7 @@ import com.mobaide.app.data.repository.AutoScanUiEvent
 import com.mobaide.app.notifications.AppForegroundTracker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -167,7 +168,8 @@ class AutoScanDetailViewModel @Inject constructor(
                      else emptyMap()
         streamJob = viewModelScope.launch {
             repository.observeDetailFrames(workspaceName, resume).collect { frame ->
-                handleFrame(frame)
+                // A cancelled stream still hands over frames already buffered.
+                if (isActive) handleFrame(frame)
             }
         }
     }
@@ -184,6 +186,16 @@ class AutoScanDetailViewModel @Inject constructor(
             }
             is AutoScanWsClient.Frame.Snapshot -> {
                 val instance = frame.scans.firstOrNull { it.workspace_name == workspaceName }
+                // A new run's `seq` restarts at 1, so the stream's cursor from the old
+                // run would drop its events: start the detail over with no cursor.
+                val previousRun = knownRun
+                if (instance != null && previousRun != null && instance.started_at != previousRun &&
+                    _ui.value.lastSeq > 0L
+                ) {
+                    knownRun = instance.started_at
+                    restartDetail()
+                    return
+                }
                 if (instance != null) knownRun = instance.started_at
                 _ui.update {
                     it.copy(

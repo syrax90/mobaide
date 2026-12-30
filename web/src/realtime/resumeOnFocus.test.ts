@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fakeEventTarget } from './__testing__/fakeEventTarget';
+import { fakeEventTarget, fakePageSignal } from './__testing__/fakeEventTarget';
 import { observeResume, onResume } from './resumeOnFocus';
 import { forceReconnectAllEvents } from './channelRegistry';
 
@@ -93,6 +93,32 @@ describe('observeResume', () => {
     unsubscribe();
     win.fire('online');
     expect(consumer).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconnects once when the page comes back from the back/forward cache', () => {
+    // Chrome closed the open sockets when it cached the page, and the page
+    // closed the connecting ones on pagehide: every channel is down.
+    const win = fakeTarget();
+    const doc = fakeTarget();
+    const restore = fakePageSignal();
+    const stop = observeResume(now, win, doc, restore.signal);
+    const consumer = vi.fn();
+    const unsubscribe = onResume(consumer);
+
+    doc.hidden = true;
+    doc.fire('visibilitychange');
+    clock += 120_000;
+    restore.fire();
+    expect(reconnect).toHaveBeenCalledTimes(1);
+    expect(consumer).toHaveBeenCalledTimes(1);
+
+    doc.hidden = false;
+    doc.fire('visibilitychange');
+    expect(reconnect).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+    stop();
+    expect(restore.count()).toBe(0);
   });
 
   it('removes both listeners on teardown', () => {

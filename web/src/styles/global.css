@@ -1068,6 +1068,8 @@ input[type='radio']:checked {
   display: flex;
   flex: 1;
   flex-direction: column;
+  /* A long session title is cut: it does not widen the page. */
+  min-width: 0;
   min-height: 0;
   background: var(--bg);
 }
@@ -2686,6 +2688,26 @@ body.sortable-dragging * {
   gap: 0.35rem;
 }
 
+.base-branch-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.base-branch-filter-row .field-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.base-branch-refresh {
+  flex: none;
+}
+
+.base-branch-refresh[aria-disabled="true"] {
+  cursor: progress;
+  opacity: 0.6;
+}
+
 .base-branch-list {
   max-height: 16rem;
   overflow-y: auto;
@@ -3884,6 +3906,24 @@ body:has(dialog[open]) {
   white-space: normal;
 }
 
+.menu-item-with-icon {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+}
+
+/* The 16px glyph sits on the middle of the label's first line. */
+.menu-item-with-icon > svg {
+  margin-top: calc((1lh - 16px) / 2);
+  color: var(--text-muted);
+}
+
+/* The check goes last, so every icon of a menu stands in one column. */
+.menu-item-with-icon > .menu-item-check {
+  order: 1;
+  margin-left: auto;
+}
+
 .menu-item-check {
   flex: none;
   width: 1em;
@@ -4695,11 +4735,19 @@ body:has(dialog[open]) {
   justify-content: flex-end;
 }
 
-/* Agent settings dialog: one column of settings, laid out like the voice panel. */
+/* Agent settings dialog: one titled plate for each setting. */
+.agent-settings-dialog {
+  width: min(36rem, calc(100vw - 32px));
+}
+
 .agent-settings {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+}
+
+.agent-settings-dialog .agent-settings {
+  gap: 1.25rem;
 }
 
 .agent-settings p {
@@ -4714,7 +4762,7 @@ body:has(dialog[open]) {
   justify-content: flex-end;
 }
 
-.agent-settings-section,
+.agent-settings-plate,
 .agent-settings-form,
 .agent-settings-group {
   display: flex;
@@ -4723,16 +4771,52 @@ body:has(dialog[open]) {
 }
 
 .agent-settings-section {
-  margin-top: 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
 }
 
-.agent-settings-title {
+.agent-settings-section > h3 {
   margin: 0;
-  font-family: var(--font-chrome);
-  font-size: var(--pix-sm);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text);
+  font-weight: 400;
+}
+
+.agent-settings-plate {
+  padding: 1rem;
+  box-shadow: inset 0 0 0 2px var(--surface-2);
+}
+
+.agent-settings-group {
+  padding-top: 0.75rem;
+  border-top: 2px solid var(--surface-2);
+}
+
+.agent-settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-settings-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.agent-settings-row-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.agent-settings-row-title {
+  font-weight: 600;
 }
 
 .agent-settings-group-title {
@@ -6799,6 +6883,7 @@ body:has(dialog[open]) {
 
 .chat-request-kicker,
 .chat-request-actions,
+.chat-signin-error,
 .chat-request-body > * {
   flex: none;
 }
@@ -6915,6 +7000,8 @@ body:has(dialog[open]) {
 }
 
 .chat-signin-error {
+  max-height: 15vh;
+  overflow-y: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -7021,8 +7108,10 @@ body:has(dialog[open]) {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
+  max-height: 40vh;
   margin: 0;
   padding: 0;
+  overflow-y: auto;
   list-style: none;
 }
 
@@ -7128,7 +7217,8 @@ body:has(dialog[open]) {
   overflow-y: auto;
 }
 
-.chat-usage {
+.chat-usage,
+.chat-usage-context {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
@@ -7166,6 +7256,7 @@ body:has(dialog[open]) {
   border: 0;
   padding: 0.6rem 0.8rem;
   max-width: min(20rem, calc(100vw - 16px));
+  overflow-y: auto;
   color: var(--text);
   background: var(--bg-2);
   box-shadow: inset 0 0 0 2px var(--surface-2), var(--px) var(--px) 0 0 var(--modal-shadow);
@@ -7174,6 +7265,60 @@ body:has(dialog[open]) {
 
 .chat-popover-muted {
   color: var(--text-muted);
+}
+
+.chat-quota-chip {
+  padding: 0.05rem 0.35rem;
+  color: var(--warning);
+  box-shadow: inset 0 0 0 2px var(--warning);
+  text-transform: none;
+  white-space: nowrap;
+}
+
+.chat-quota-chip-danger {
+  color: var(--danger);
+  box-shadow: inset 0 0 0 2px var(--danger);
+}
+
+.chat-quota {
+  width: 15rem;
+  max-width: 100%;
+}
+
+* + .chat-quota {
+  margin-top: 0.7rem;
+}
+
+.chat-quota ul {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  margin: 0.4rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-quota li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  color: var(--text);
+}
+
+.chat-quota .chat-usage-meter {
+  width: 100%;
+}
+
+.chat-quota-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.chat-quota-percent {
+  flex: none;
+  white-space: nowrap;
 }
 
 /* ---- composer ---- */
@@ -7478,6 +7623,89 @@ body:has(dialog[open]) {
   font-family: var(--font-code);
   font-size: 0.85rem;
   overflow-wrap: anywhere;
+}
+
+/* ---- dev-server preview ---- */
+
+.preview-dialog {
+  max-width: 32rem;
+}
+
+.preview-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.preview-body p {
+  margin: 0;
+}
+
+.preview-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.preview-section h3 {
+  margin: 0;
+}
+
+.preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.preview-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.preview-port {
+  min-width: 3.5rem;
+  font-family: var(--font-code);
+}
+
+.preview-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-port-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.preview-port-row .field-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.preview-secure {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.preview-secure h3 {
+  margin: 0 0 0.25rem;
+  color: var(--warning);
+}
+
+.preview-off {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
 }
 
 /* ---- create wizard: Auto Scan ---- */
@@ -8098,6 +8326,19 @@ body:has(dialog[open]) {
   .chat-bar {
     gap: 0.5rem;
     padding: 0.5rem 0.75rem;
+  }
+
+  /* The chip goes under the context use, so the bar gets no wider with it. */
+  .chat-bar .chat-usage:has(.chat-usage-context + .chat-quota-chip) {
+    flex-direction: column;
+    gap: 2px;
+    padding-block: 4px;
+    line-height: 1;
+  }
+
+  .chat-bar .chat-usage-context + .chat-quota-chip {
+    padding: 0;
+    box-shadow: none;
   }
 
   .chat-bar .terminal-back {

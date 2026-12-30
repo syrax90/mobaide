@@ -160,6 +160,13 @@ def state_prefix(test_mode: bool | None = None) -> Path:
     return user_data_dir()
 
 
+def state_outlives_process(test_mode: bool | None = None) -> bool:
+    """Whether a later agent process finds the state of this one: not in the
+    throwaway folder of a test instance with no prefix of its own."""
+    in_test_mode = is_test_mode() if test_mode is None else test_mode
+    return not in_test_mode or bool(os.environ.get("MOBAIDE_AGENT_PREFIX"))
+
+
 def read_trust_public_key(layout) -> str | None:
     """Return the base64-encoded Ed25519 manifest-signing public key.
 

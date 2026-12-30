@@ -19,6 +19,7 @@ from mobaide.agent.settings.models import (
     AgentSettingsResponse,
     AntigravityKeySaveResponse,
     AntigravityUseForRequest,
+    ContinueInterruptedChatsRequest,
     KeepAwakeSettingsRequest,
 )
 
@@ -29,6 +30,7 @@ _FIXTURE_DIR = (
 _MODELS = {
     "AgentSettingsResponse": AgentSettingsResponse,
     "KeepAwakeSettingsRequest": KeepAwakeSettingsRequest,
+    "ContinueInterruptedChatsRequest": ContinueInterruptedChatsRequest,
     "AntigravityUseForRequest": AntigravityUseForRequest,
     "AntigravityKeySaveResponse": AntigravityKeySaveResponse,
 }

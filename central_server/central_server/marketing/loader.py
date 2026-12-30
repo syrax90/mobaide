@@ -25,6 +25,9 @@ from .agent_pages import (
     AUTO_SCAN_SLUG,
     AUTO_SCAN_UPLOAD_DATE,
     DEMO_UPLOAD_DATE,
+    LOCALHOST_PREVIEW_CLIPS,
+    LOCALHOST_PREVIEW_SLUG,
+    LOCALHOST_PREVIEW_UPLOAD_DATE,
 )
 
 logger = get_logger(__name__)
@@ -32,6 +35,7 @@ logger = get_logger(__name__)
 _TEMPLATE_NAME = "marketing_landing.html"
 _VOICE_TEMPLATE_NAME = "marketing_voice_input.html"
 _AUTO_SCAN_TEMPLATE_NAME = "marketing_auto_scan.html"
+_LOCALHOST_PREVIEW_TEMPLATE_NAME = "marketing_localhost_preview.html"
 _FAVICON_RELATIVE_PATH = ("site", "img", "favicon.ico")
 
 _SITE_ASSET_DIR = "site"
@@ -114,6 +118,28 @@ def render_auto_scan(
         clips=AUTO_SCAN_CLIPS,
         agents=AGENT_PAGES,
         demo_upload_date=AUTO_SCAN_UPLOAD_DATE,
+    )
+
+
+def render_localhost_preview(
+    site_origin: str,
+    app_origin: str,
+    asset_version: str,
+    *,
+    templates_dir: Path | None = None,
+) -> str:
+    """Render the ``/localhost-preview`` feature page; same contract as
+    :func:`render_landing`. It shows the agent pages' demo switch, so it gets
+    their clip records."""
+    return _render_page(
+        _LOCALHOST_PREVIEW_TEMPLATE_NAME,
+        site_origin,
+        app_origin,
+        asset_version,
+        templates_dir,
+        slug=LOCALHOST_PREVIEW_SLUG,
+        clips=LOCALHOST_PREVIEW_CLIPS,
+        demo_upload_date=LOCALHOST_PREVIEW_UPLOAD_DATE,
     )
 
 
@@ -230,6 +256,7 @@ SITEMAP_PAGES = (
     ("/", "weekly", "1.0"),
     ("/voice-input", "monthly", "0.8"),
     ("/auto-scan", "monthly", "0.8"),
+    ("/localhost-preview", "monthly", "0.8"),
     *((page.path, "monthly", "0.8") for page in AGENT_PAGES),
     ("/privacy.html", "monthly", "0.3"),
 )

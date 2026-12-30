@@ -162,7 +162,7 @@ private struct AgentListContent: View {
             }
             .sheet(
                 isPresented: $model.deviceCodeSheetPresented,
-                onDismiss: { model.resetDeviceCodePairing() }
+                onDismiss: { model.dismissDeviceCodePairing() }
             ) {
                 DeviceCodePairingSheet(model: model)
             }

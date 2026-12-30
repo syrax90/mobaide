@@ -25,6 +25,7 @@ from .cli_launcher import (
     resolve_cli_binary,
     resolve_standard_worktree_cwd,
 )
+from .host_path import session_env
 from .workspaces_config import WorkspaceConfig
 
 if TYPE_CHECKING:
@@ -166,7 +167,7 @@ class CursorLauncher:
     def build_env(self, target: LaunchTarget) -> dict[str, str]:
         """The environment of a Cursor process for ``target``. Does not need
         the binary, so a chat session can use it before Cursor is looked up."""
-        env = os.environ.copy()
+        env = session_env()
         env.setdefault("TERM", "xterm-256color")
         env["PYTHONIOENCODING"] = "utf-8"
 

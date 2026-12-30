@@ -132,7 +132,9 @@ export async function agentChannelTarget(
     security = await resolveAgentSecurity(spec.agentId);
   }
   if (security.mode === 'blocked') return null;
-  const token = await ensureAgentToken(spec.agentId);
+  // A mint that fails on the network rejects. As a null target the channel
+  // retries it; a rejection would stop the channel for good on a short outage.
+  const token = await ensureAgentToken(spec.agentId).catch(() => null);
   if (token === null) return null;
   if (security.mode === 'plaintext') {
     return buildWebSocketUrl({

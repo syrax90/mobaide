@@ -63,15 +63,24 @@ enum TemplateGrouping {
 struct TemplatesPickerSheet: View {
     let loadTemplates: () async -> [TemplateDto]
     let onPick: (TemplateDto) -> Void
+    /// The owning screen's toast. The sheet is its own presentation layer and
+    /// covers that screen's toast overlay, so a load failure shows here.
+    let message: Binding<ToastMessage?>
 
     init(model: TerminalSessionModel) {
         loadTemplates = { await model.loadTemplates() }
         onPick = { model.applyTemplate($0) }
+        message = Bindable(model).terminalMessage
     }
 
-    init(loadTemplates: @escaping () async -> [TemplateDto], onPick: @escaping (TemplateDto) -> Void) {
+    init(
+        loadTemplates: @escaping () async -> [TemplateDto],
+        onPick: @escaping (TemplateDto) -> Void,
+        message: Binding<ToastMessage?>
+    ) {
         self.loadTemplates = loadTemplates
         self.onPick = onPick
+        self.message = message
     }
 
     @State private var templates: [TemplateDto] = []
@@ -126,6 +135,7 @@ struct TemplatesPickerSheet: View {
             }
         }
         .pixelSheet()
+        .toast(message)
         .task {
             templates = await loadTemplates()
             isLoading = false

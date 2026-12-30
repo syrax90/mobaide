@@ -14,8 +14,10 @@ What it does:
      and (CloudflareOrigin mode) the origin cert neither shadows app.mobaide.com nor
      mismatches its key
   2) Tar central_server/ (with excludes) -> scp -> remote atomic swap
-  3) scp docker-compose.prod.yml + Caddyfile.<TlsMode> to /opt/mobaide/
-  4) ssh: docker compose -f docker-compose.prod.yml up -d --build --remove-orphans
+  3) scp docker-compose.prod.yml + Caddyfile.<TlsMode> + Caddyfile.preview to /opt/mobaide/
+  4) ssh: docker compose -f docker-compose.prod.yml up -d --build --remove-orphans;
+     the preview site goes into /opt/mobaide/preview.d/ only when .env sets
+     PREVIEW_DOMAIN and tls/preview-cert.pem + tls/preview-key.pem exist
   5) Poll https://mobaide.com/api/health for up to 120s
   6) On compose-up failure: auto-rollback by swapping central_server.prev back in.
      A failed health check never rolls back — the containers are already up, so
@@ -29,6 +31,7 @@ Server-side artifacts (survive across runs):
     /opt/mobaide/.env                    secrets (NEVER synced)
     /opt/mobaide/.last_tag               short git sha of current deploy
     /opt/mobaide/www/                    SPA releases (owned by deploy_web.py)
+    /opt/mobaide/preview.d/              preview.caddy when previews are on, else empty
     docker volumes: central-server-data, caddy-data, caddy-config
 
 The browser SPA at app.mobaide.com ships separately via deploy_web.py — a
@@ -69,11 +72,16 @@ API_HEALTH_URL = f"https://api.{DOMAIN}/api/health"
 APP_URL = f"https://app.{DOMAIN}/"
 ORIGIN_CERT = f"{REMOTE_BASE}/tls/origin-cert.pem"
 ORIGIN_KEY = f"{REMOTE_BASE}/tls/origin-key.pem"
+# Dev-server previews: a Cloudflare Origin CA certificate for
+# *.<PREVIEW_DOMAIN>, separate from the origin cert above.
+PREVIEW_CERT = f"{REMOTE_BASE}/tls/preview-cert.pem"
+PREVIEW_KEY = f"{REMOTE_BASE}/tls/preview-key.pem"
 
 DEPLOY_DIR = Path(__file__).resolve().parent  # .../deploy/prod/
 PROJECT_ROOT = DEPLOY_DIR.parents[1]
 SOURCE_DIR = PROJECT_ROOT / "central_server"
 COMPOSE_FILE = DEPLOY_DIR / "docker-compose.prod.yml"
+PREVIEW_CADDYFILE = DEPLOY_DIR / "Caddyfile.preview"
 
 TAR_EXCLUDES = (
     "--exclude=__pycache__",
@@ -386,21 +394,29 @@ def invoke_ssh_or_fail(script: str, fail_msg: str) -> str:
 # FAILED openssl straight into sha256 yields e3b0c442… — the hash of empty
 # input — for BOTH cert and key, so two unreadable PEMs would compare equal and
 # silently pass the pair check.
-_ORIGIN_CERT_PROBE = f"""
-if [ -f {ORIGIN_CERT} ] && [ -f {ORIGIN_KEY} ]; then
-    echo "ORIGIN_PRESENT=1"
-    origin_sans=$(openssl x509 -in {ORIGIN_CERT} -noout -ext subjectAltName 2>/dev/null | tr '\\n' ' ')
-    origin_dates=$(openssl x509 -in {ORIGIN_CERT} -noout -startdate -enddate 2>/dev/null | tr '\\n' ' ')
-    origin_cert_pub=$(openssl x509 -in {ORIGIN_CERT} -noout -pubkey 2>/dev/null)
-    origin_key_pub=$(openssl pkey -in {ORIGIN_KEY} -pubout -passin pass: 2>/dev/null)
-    [ -n "$origin_sans" ] && echo "ORIGIN_SANS=$origin_sans"
-    [ -n "$origin_dates" ] && echo "ORIGIN_DATES=$origin_dates"
-    [ -n "$origin_cert_pub" ] && echo "ORIGIN_CERT_PUB=$(printf '%s' "$origin_cert_pub" | openssl sha256 | awk '{{print $NF}}')"
-    [ -n "$origin_key_pub" ] && echo "ORIGIN_KEY_PUB=$(printf '%s' "$origin_key_pub" | openssl sha256 | awk '{{print $NF}}')"
+def _cert_probe(prefix: str, cert: str, key: str) -> str:
+    var = prefix.lower()
+    return f"""
+if [ -f {cert} ] && [ -f {key} ]; then
+    echo "{prefix}_PRESENT=1"
+    {var}_sans=$(openssl x509 -in {cert} -noout -ext subjectAltName 2>/dev/null | tr '\\n' ' ')
+    {var}_dates=$(openssl x509 -in {cert} -noout -startdate -enddate 2>/dev/null | tr '\\n' ' ')
+    {var}_cert_pub=$(openssl x509 -in {cert} -noout -pubkey 2>/dev/null)
+    {var}_key_pub=$(openssl pkey -in {key} -pubout -passin pass: 2>/dev/null)
+    [ -n "${var}_sans" ] && echo "{prefix}_SANS=${var}_sans"
+    [ -n "${var}_dates" ] && echo "{prefix}_DATES=${var}_dates"
+    [ -n "${var}_cert_pub" ] && echo "{prefix}_CERT_PUB=$(printf '%s' "${var}_cert_pub" | openssl sha256 | awk '{{print $NF}}')"
+    [ -n "${var}_key_pub" ] && echo "{prefix}_KEY_PUB=$(printf '%s' "${var}_key_pub" | openssl sha256 | awk '{{print $NF}}')"
 else
-    echo "ORIGIN_CERT_MISSING=1"
+    echo "{prefix}_CERT_MISSING=1"
 fi
 """
+
+
+_ORIGIN_CERT_PROBE = _cert_probe("ORIGIN", ORIGIN_CERT, ORIGIN_KEY)
+# Run only when .env sets PREVIEW_DOMAIN. Previews do not depend on the TLS
+# mode, so this rides the preflight of both modes.
+_PREVIEW_CERT_PROBE = _cert_probe("PREVIEW", PREVIEW_CERT, PREVIEW_KEY)
 
 
 def build_preflight_script(tls_mode: str) -> str:
@@ -412,6 +428,7 @@ def build_preflight_script(tls_mode: str) -> str:
     # The origin-cert probe rides the same round-trip for the same reason: the
     # server rate-limits at 6 connections / 30s.
     origin = _ORIGIN_CERT_PROBE if tls_mode == "CloudflareOrigin" else ""
+    # PREVIEW_DOMAIN is echoed raw; the deploy parses and checks it locally.
     return f"""set +e
 user=$(whoami)
 echo "USER=$user"
@@ -422,9 +439,14 @@ errs=""
 if [ -r {REMOTE_BASE}/.env ]; then
     grep -Eq '^[[:space:]]*(export[[:space:]]+)?MANIFEST_SIGNING_PRIVATE_KEY=[^[:space:]#]' {REMOTE_BASE}/.env && errs="$errs RELEASE_KEY_ON_RELAY"
     grep -Eq '^[[:space:]]*(export[[:space:]]+)?RELAY_PAIRING_PRIVATE_KEY=[^[:space:]#]' {REMOTE_BASE}/.env || errs="$errs PAIRING_KEY_MISSING"
+    preview_domain=$(grep -E '^[[:space:]]*(export[[:space:]]+)?PREVIEW_DOMAIN=' {REMOTE_BASE}/.env | tail -n 1 | cut -d= -f2-)
 fi
 docker info >/dev/null 2>&1 || errs="$errs DOCKER"
 {origin}
+if [ -n "$preview_domain" ]; then
+    echo "PREVIEW_DOMAIN=$preview_domain"
+{_PREVIEW_CERT_PROBE}
+fi
 if [ -n "$errs" ]; then echo "ERRORS:$errs"; exit 1; fi
 echo "OK"
 """
@@ -465,9 +487,14 @@ echo {tag} > .last_tag
 """
 
 
-def build_deploy_cmd(tls_mode: str, skip_build: bool) -> str:
+def build_deploy_cmd(
+    tls_mode: str, skip_build: bool, preview_domain: str | None = None
+) -> str:
     up_args = "up -d --remove-orphans" if skip_build else "up -d --build --remove-orphans"
-    reload_args = "reload --force" if tls_mode == "CloudflareOrigin" else "reload"
+    # The preview site loads its certificate by path too, so the same
+    # reasoning as CloudflareOrigin below applies whenever it is installed.
+    forced = tls_mode == "CloudflareOrigin" or preview_domain is not None
+    reload_args = "reload --force" if forced else "reload"
     # One SSH round-trip does: (a) validate the incoming Caddyfile in a
     # throwaway container, (b) copy Caddyfile.<TlsMode> -> Caddyfile so
     # docker-compose can mount it, (c) compose up (streaming), (d) caddy
@@ -512,14 +539,39 @@ def build_deploy_cmd(tls_mode: str, skip_build: bool) -> str:
     # validate fails without them. tls/ always exists (bootstrap and the
     # extract script both create it), but keep the test -d guard so a
     # missing dir fails loudly instead of docker creating it root-owned.
+    # Files are copied into preview.d/, never the directory swapped: the
+    # running container's bind mount holds the directory itself.
+    # preview_domain is checked against a strict host pattern before it gets
+    # here, so it needs no shell quoting.
+    if preview_domain is not None:
+        stage = (
+            " && test -f Caddyfile.preview"
+            " && rm -rf preview.next && mkdir -p preview.next preview.d"
+            " && cp -f Caddyfile.preview preview.next/preview.caddy"
+        )
+        validate_preview = (
+            f" -v {REMOTE_BASE}/preview.next:/etc/caddy/preview.d:ro"
+            f" -e PREVIEW_DOMAIN={preview_domain}"
+        )
+        apply_preview = (
+            " && cp -f preview.next/preview.caddy preview.d/preview.caddy"
+            " && rm -rf preview.next"
+        )
+    else:
+        stage = " && mkdir -p preview.d"
+        validate_preview = ""
+        apply_preview = " && rm -f preview.d/preview.caddy"
     return (
         f"cd {REMOTE_BASE}"
         f" && test -f Caddyfile.{tls_mode} && test -d tls"
+        f"{stage}"
         f" && docker run --rm"
         f" -v {REMOTE_BASE}/Caddyfile.{tls_mode}:/etc/caddy/Caddyfile:ro"
         f" -v {REMOTE_BASE}/tls:/etc/caddy/tls:ro"
+        f"{validate_preview}"
         f" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile"
         f" && cp -f Caddyfile.{tls_mode} Caddyfile"
+        f"{apply_preview}"
         f" && docker compose -f docker-compose.prod.yml {up_args}"
         f" && docker compose -f docker-compose.prod.yml exec -T caddy"
         f" caddy {reload_args} --config /etc/caddy/Caddyfile"
@@ -542,6 +594,8 @@ def check_repo_artifacts(caddy_file: Path) -> None:
         raise DeployError(f"Compose file missing: {COMPOSE_FILE}")
     if not caddy_file.exists():
         raise DeployError(f"Caddyfile missing: {caddy_file}")
+    if not PREVIEW_CADDYFILE.exists():
+        raise DeployError(f"Caddyfile missing: {PREVIEW_CADDYFILE}")
     ok("Repo artifacts present")
 
 
@@ -564,7 +618,79 @@ def check_clean_tree() -> None:
     ok("Working tree clean")
 
 
-def remote_preflight(tls_mode: str) -> tuple[str, list[tls_preflight.TlsWarning]]:
+_PREVIEW_HOST_RE = re.compile(
+    r"^(?=.{4,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$"
+)
+
+
+def parse_preview_domain(lines: list[str]) -> str | None:
+    """PREVIEW_DOMAIN as the preflight read it from .env, unquoted the way
+    compose reads it; None when unset or empty."""
+    raw = None
+    for line in lines:
+        if line.startswith("PREVIEW_DOMAIN="):
+            raw = line[len("PREVIEW_DOMAIN="):]
+    if raw is None:
+        return None
+    value = raw.strip()
+    quoted = re.match(r"""^(["'])(.*?)\1(\s+#.*)?$""", value)
+    if quoted:
+        value = quoted.group(2).strip()
+    else:
+        value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
+    return value.lower().rstrip(".") or None
+
+
+def check_preview_domain(value: str) -> None:
+    """The relay refuses to start with a PREVIEW_DOMAIN on the product's own
+    domain, so the deploy refuses first, before anything changes."""
+    if value == DOMAIN or value.endswith(f".{DOMAIN}"):
+        raise DeployError(
+            f"PREVIEW_DOMAIN={value} in {REMOTE_BASE}/.env is {DOMAIN} or a host under it. "
+            "Preview pages run the user's own scripts, so they need a registrable domain "
+            "of their own; the relay refuses to start with this value."
+        )
+    if not _PREVIEW_HOST_RE.match(value):
+        raise DeployError(
+            f"PREVIEW_DOMAIN={value!r} in {REMOTE_BASE}/.env is not a host name "
+            "(for example previews.example.net). The deploy takes only a plain host name here."
+        )
+
+
+def preview_preflight(
+    lines: list[str],
+) -> tuple[str | None, list[tls_preflight.TlsWarning]]:
+    """The preview domain to install the Caddy site for, or None, and what is
+    wrong with the preview certificate."""
+    domain = parse_preview_domain(lines)
+    if domain is None:
+        return None, []
+    check_preview_domain(domain)
+    probe = tls_preflight.parse_origin_probe(lines, prefix="PREVIEW")
+    if not probe.present:
+        warning = tls_preflight.TlsWarning(
+            "absent",
+            f"PREVIEW_DOMAIN is {domain}, but {PREVIEW_CERT} / {PREVIEW_KEY} are missing — "
+            "the preview site is NOT installed",
+            (
+                "Every launch link the relay makes will fail at Caddy until both",
+                f"files exist: a Cloudflare Origin certificate for *.{domain}.",
+                "See docs/deployment.md, \"Dev-server previews\".",
+            ),
+        )
+        report_tls_warning(warning)
+        return None, [warning]
+    warnings = tls_preflight.preview_cert_warnings(probe, domain, DOMAIN)
+    for warning in warnings:
+        report_tls_warning(warning)
+    if not warnings:
+        ok(f"Preview cert for *.{domain} present and matching its key")
+    return domain, warnings
+
+
+def remote_preflight(
+    tls_mode: str,
+) -> tuple[str, list[tls_preflight.TlsWarning], str | None]:
     probe = invoke_ssh(build_preflight_script(tls_mode))
     ssh_user = "<unknown>"
     for line in probe.output.splitlines():
@@ -700,7 +826,9 @@ def remote_preflight(tls_mode: str) -> tuple[str, list[tls_preflight.TlsWarning]
                 report_tls_warning(warnings[-1])
             elif "pair" not in kinds:
                 ok("Origin cert and key are a matching pair")
-    return ssh_user, warnings
+    preview_domain, preview_warnings = preview_preflight(probe.output.splitlines())
+    warnings.extend(preview_warnings)
+    return ssh_user, warnings, preview_domain
 
 
 # ------------------------------------------------------------ rollback
@@ -778,22 +906,33 @@ def sync_sources(tag: str, caddy_file: Path, tls_mode: str) -> None:
         tar_local.unlink(missing_ok=True)
 
     step(f"Uploading docker-compose.prod.yml and Caddyfile ({tls_mode})")
-    # Single scp with two sources, trailing slash on dest => both files land in
+    # Single scp with three sources, trailing slash on dest => all files land in
     # REMOTE_BASE/ with their local names. Caddyfile arrives as Caddyfile.<TlsMode>;
     # the deploy command copies it to `Caddyfile` (the name docker-compose mounts)
-    # just before `docker compose up`. tls/ is created by the extract script.
-    r = subprocess.run(["scp", str(COMPOSE_FILE), str(caddy_file), f"{SSH_HOST}:{REMOTE_BASE}/"])
+    # just before `docker compose up`, and Caddyfile.preview into preview.d/
+    # when previews are on. tls/ is created by the extract script.
+    r = subprocess.run(
+        [
+            "scp",
+            str(COMPOSE_FILE),
+            str(caddy_file),
+            str(PREVIEW_CADDYFILE),
+            f"{SSH_HOST}:{REMOTE_BASE}/",
+        ]
+    )
     if r.returncode != 0:
         raise DeployError("scp compose+Caddyfile failed")
-    ok(f"compose + Caddyfile.{tls_mode} uploaded")
+    ok(f"compose + Caddyfile.{tls_mode} + Caddyfile.preview uploaded")
 
 
 # ------------------------------------------------------------ deploy
-def compose_up(tls_mode: str, skip_build: bool) -> int:
+def compose_up(tls_mode: str, skip_build: bool, preview_domain: str | None = None) -> int:
     step(f"docker compose up on {SSH_HOST}")
     # Run directly (not base64-wrapped) with inherited stdio to stream build
     # output live; the command is a single line with no quotes to mangle.
-    proc = subprocess.run(["ssh", SSH_HOST, build_deploy_cmd(tls_mode, skip_build)])
+    proc = subprocess.run(
+        ["ssh", SSH_HOST, build_deploy_cmd(tls_mode, skip_build, preview_domain)]
+    )
     return proc.returncode
 
 
@@ -889,7 +1028,7 @@ def run_tls_diagnosis(tls_mode: str) -> int:
         warn("Skipped: ssh not found in PATH, so the origin cert cannot be read")
         return 1 if failures else 0
     try:
-        _, warnings = remote_preflight(tls_mode)
+        _, warnings, _ = remote_preflight(tls_mode)
     except DeployError:
         warn("Skipped: the ssh preflight failed (see above)")
         return 1
@@ -923,7 +1062,7 @@ def _run_deploy(
     check_repo_artifacts(caddy_file)
     if not args.force and not args.rollback:
         check_clean_tree()
-    _, warnings = remote_preflight(args.tls_mode)
+    _, warnings, preview_domain = remote_preflight(args.tls_mode)
     tls_warnings.extend(warnings)
 
     if args.rollback:
@@ -937,7 +1076,7 @@ def _run_deploy(
     else:
         warn("--skip-build: reusing existing source on server")
 
-    compose_exit = compose_up(args.tls_mode, args.skip_build)
+    compose_exit = compose_up(args.tls_mode, args.skip_build, preview_domain)
     if compose_exit != 0:
         fail(f"docker compose failed (exit {compose_exit})")
         if not args.skip_build:

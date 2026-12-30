@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from ..relay.routing import broadcast_user_event
+from ..relay.routing import WS_CLOSE_AGENT_TRANSIENT_OFFLINE, broadcast_user_event
 
 if TYPE_CHECKING:
     from ..db.database import Database
@@ -69,12 +69,23 @@ class AgentService:
     async def reregister_agent(self, agent_id: str, user_id: str) -> str:
         """Regenerate agent credentials. Only the owner may call this.
 
+        A live tunnel authenticated with the old token is dropped, so the old
+        token stops working at once, as the clients promise. 4012, not 4010:
+        the agent is expected back with the new token, and the mobile sockets
+        closed with it must keep reconnecting.
+
         Raises ValueError if the user is not the owner.
         """
         if not await self._db.is_agent_owner(agent_id, user_id):
             raise ValueError("Not the owner of this agent")
         raw_token = await self._db.reregister_agent(agent_id)
-        logger.info("agent.reregistered agent_id=%s by_user=%s", agent_id, user_id)
+        closed = await self._routing.disconnect_agent(
+            agent_id, WS_CLOSE_AGENT_TRANSIENT_OFFLINE, "credentials_rotated"
+        )
+        logger.info(
+            "agent.reregistered agent_id=%s by_user=%s sockets_closed=%d",
+            agent_id, user_id, closed,
+        )
         return raw_token
 
     async def delete_agent(

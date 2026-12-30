@@ -5,13 +5,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,7 +21,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -34,12 +31,15 @@ import com.mobaide.app.ui.common.SecretTextField
 import com.mobaide.app.ui.common.pixel.PixelAlertDialog
 import com.mobaide.app.ui.common.pixel.PixelButton
 import com.mobaide.app.ui.common.pixel.PixelButtonStyle
-import com.mobaide.app.ui.common.pixel.PixelCheckbox
+import com.mobaide.app.ui.common.pixel.PixelCheckboxRow
+import com.mobaide.app.ui.common.pixel.PixelSettingsLabel
+import com.mobaide.app.ui.common.pixel.PixelSettingsSection
 import com.mobaide.app.ui.theme.MobaideTheme
+import com.mobaide.app.ui.theme.pixel
 
 /** Web and iOS `AntigravityKeyCopy` hold the same text. */
 object AntigravityKeyCopy {
-    const val TITLE = "Antigravity"
+    const val TITLE = "Antigravity API key"
     const val DESCRIPTION =
         "Use a Gemini API key instead of your Google login. Every token is billed to the key's Google Cloud project."
     const val NO_KEY = "No key saved"
@@ -59,7 +59,7 @@ object AntigravityKeyCopy {
     const val REMOVE_TEXT = "Antigravity uses your Google login everywhere again."
     const val REMOVE_CONFIRM = "Remove"
     const val USE_FOR = "Use the key for"
-    const val NEEDS_KEY = "Save a key to turn these on."
+    const val USE_FOR_NONE = "Choose at least one. Until then, Antigravity uses your Google login."
     const val TERMINAL_CAPTION = "Commands in terminal sessions can read the key."
     const val AUTO_SCAN_CAPTION = "In the terminal view, the commands Auto Scan runs can read the key."
 
@@ -74,7 +74,7 @@ object AntigravityKeyCopy {
 
 /**
  * The Gemini API key for Antigravity: its status, the add / replace form, the
- * remove confirmation, and the switches that pick where the key is used.
+ * remove confirmation, and with a saved key the switches that pick where it is used.
  * The caller shows it only while [AntigravityKeyUiState.settings] is not null.
  */
 @Composable
@@ -91,13 +91,7 @@ fun AntigravityKeySection(
     modifier: Modifier = Modifier,
 ) {
     val activity = state.activity
-    Column(
-        modifier = modifier
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .testTag("antigravity_section"),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(text = AntigravityKeyCopy.TITLE, style = MaterialTheme.typography.titleMedium)
+    PixelSettingsSection(title = AntigravityKeyCopy.TITLE, modifier = modifier.testTag("antigravity_section")) {
         Caption(AntigravityKeyCopy.DESCRIPTION)
         Text(
             text = if (settings.key_saved) AntigravityKeyCopy.KEY_SAVED else AntigravityKeyCopy.NO_KEY,
@@ -128,22 +122,22 @@ fun AntigravityKeySection(
         activity.note?.let { Note(it) }
         activity.error?.let { Note(it, error = true) }
 
-        Text(
-            text = AntigravityKeyCopy.USE_FOR,
-            modifier = Modifier.padding(top = 8.dp),
-            style = MaterialTheme.typography.titleSmall,
-        )
-        if (!settings.key_saved) Caption(AntigravityKeyCopy.NEEDS_KEY)
-        val switchesEnabled = settings.key_saved && !state.busy
-        AntigravityKeyCopy.switches.forEach { (useFor, label, caption) ->
-            UseForRow(
-                label = label,
-                caption = caption,
-                checked = state.isOn(useFor),
-                enabled = switchesEnabled,
-                onChange = { onUseForChange(useFor, it) },
-                modifier = Modifier.testTag("antigravity_use_for_$useFor"),
-            )
+        if (settings.key_saved) {
+            HorizontalDivider(thickness = 2.dp, color = MaterialTheme.pixel.surface2)
+            PixelSettingsLabel(AntigravityKeyCopy.USE_FOR)
+            if (AntigravityKeyCopy.switches.none { (useFor) -> state.isOn(useFor) }) {
+                Caption(AntigravityKeyCopy.USE_FOR_NONE)
+            }
+            AntigravityKeyCopy.switches.forEach { (useFor, label, caption) ->
+                PixelCheckboxRow(
+                    label = label,
+                    hint = caption,
+                    checked = state.isOn(useFor),
+                    enabled = !state.busy,
+                    onCheckedChange = { onUseForChange(useFor, it) },
+                    modifier = Modifier.testTag("antigravity_use_for_$useFor"),
+                )
+            }
         }
     }
 
@@ -208,35 +202,6 @@ private fun KeyForm(
                 modifier = Modifier.testTag("antigravity_save_key"),
             )
             PixelButton(text = AntigravityKeyCopy.CANCEL, onClick = onCancel, enabled = !saving)
-        }
-    }
-}
-
-@Composable
-private fun UseForRow(
-    label: String,
-    caption: String?,
-    checked: Boolean,
-    enabled: Boolean,
-    onChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PixelCheckbox(checked = checked, onCheckedChange = null, enabled = enabled)
-        Spacer(modifier = Modifier.width(8.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            caption?.let { Caption(it) }
         }
     }
 }

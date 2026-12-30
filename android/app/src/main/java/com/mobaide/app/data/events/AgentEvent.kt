@@ -5,6 +5,7 @@ import com.mobaide.app.data.network.dto.AutoScanInstanceDto
 import com.mobaide.app.data.network.dto.AutoScanListResponse
 import com.mobaide.app.data.network.dto.CustomAgentTypesResponse
 import com.mobaide.app.data.network.dto.GitJobResponse
+import com.mobaide.app.data.network.dto.PreviewsChangedPayload
 import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.network.dto.TemplateDto
@@ -105,6 +106,10 @@ sealed class AgentEvent {
     /** The agent's whole settings: after every write, when keep-awake gains
      *  or loses its lock by itself, and on every connect. */
     data class AgentSettingsChanged(val settings: AgentSettingsResponse) : AgentEvent()
+
+    /** The agent's dev-server previews: every grant, `enabled` and `reason`; after a
+     *  grant opens or closes, when the state changes, and on every connect. */
+    data class PreviewsChanged(val previews: PreviewsChangedPayload) : AgentEvent()
 
     /** The agent's device list or browser setting changed (proto-v8, secure
      *  `events` connections only). Only a trigger: the list is read again on

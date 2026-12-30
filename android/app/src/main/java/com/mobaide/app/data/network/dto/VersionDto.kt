@@ -214,6 +214,24 @@ private fun VersionInfoResponse.agentSettingsCapability(key: String): Boolean = 
         ?.let { !it.isString && it.booleanOrNull == true }
 }.getOrNull() == true
 
+/** `capabilities.agent_settings.previews`: the agent has the "Allow previews" switch. */
+fun VersionInfoResponse.previewsSettingCapability(): Boolean = agentSettingsCapability("previews")
+
+/** `capabilities.agent_settings.previews_strict`: the user can allow previews in strict mode. */
+fun VersionInfoResponse.previewsStrictCapability(): Boolean = agentSettingsCapability("previews_strict")
+
+/** `capabilities.agent_settings.continue_interrupted_chats`: the agent has that switch. */
+fun VersionInfoResponse.continueInterruptedChatsCapability(): Boolean =
+    agentSettingsCapability("continue_interrupted_chats")
+
+/**
+ * `capabilities.preview`: on an agent, `/api/previews` exists; on the relay,
+ * the launch route and the preview hosts are on. Explicit JSON `true` only.
+ */
+fun VersionInfoResponse.previewCapability(): Boolean = runCatching {
+    (capabilities["preview"] as? JsonPrimitive)?.let { !it.isString && it.booleanOrNull == true }
+}.getOrNull() == true
+
 /**
  * `capabilities.custom_agent_types.local`: the agent keeps its own custom
  * agent types (`/api/custom-agent-types`). Explicit JSON `true` only; any
@@ -237,9 +255,15 @@ sealed interface ChatSupport {
     /**
      * The kind can start in the chat UI; [resume] = it can list and continue stored
      * sessions; [live] = those sessions stay in sync with the agent's own apps on the PC;
+     * [codeMode] = its chat honours the `code_mode` launch option;
      * [richAnswers] = it can lend a new session the card tool (`rich_answers`).
      */
-    data class Available(val resume: Boolean, val live: Boolean = false, val richAnswers: Boolean = false) : ChatSupport
+    data class Available(
+        val resume: Boolean,
+        val live: Boolean = false,
+        val codeMode: Boolean = false,
+        val richAnswers: Boolean = false,
+    ) : ChatSupport
 
     /** `capabilities.chat` is missing: an agent that predates chat sessions. */
     data object AgentOutdated : ChatSupport
@@ -256,7 +280,12 @@ fun VersionInfoResponse.chatSupport(kind: String): ChatSupport {
     fun flag(key: String) = runCatching {
         entry[key]?.jsonPrimitive?.let { !it.isString && it.booleanOrNull == true }
     }.getOrNull() == true
-    return ChatSupport.Available(resume = flag("resume"), live = flag("live"), richAnswers = flag("rich_answers"))
+    return ChatSupport.Available(
+        resume = flag("resume"),
+        live = flag("live"),
+        codeMode = flag("code_mode"),
+        richAnswers = flag("rich_answers"),
+    )
 }
 
 /**

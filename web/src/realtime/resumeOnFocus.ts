@@ -13,18 +13,22 @@
  * while hidden — so a laptop closed overnight would wake to a socket that looks
  * healthy and delivers nothing.
  *
- * Two triggers, both chosen so a healthy socket is never torn down for nothing:
+ * Three triggers, all chosen so a healthy socket is never torn down for nothing:
  *
  * * `online` — a real network transition, and rare.
  * * Returning to a tab that was hidden **longer than the threshold**. Not every
  *   `visibilitychange`: alt-tabbing is constant, and reconnecting on each one
  *   would be its own handshake storm.
+ * * A page restored from the back/forward cache. It closed its connecting
+ *   sockets on `pagehide`, so they wait for their backoff timer, and an open
+ *   socket may have died while the page was frozen.
  *
  * This does not close the case of a path black-holing while the tab stays
  * visible and online. That needs a heartbeat the browser can observe, which is
  * a protocol change across all three clients — tracked separately.
  */
 import { forceReconnectAllEvents } from './channelRegistry';
+import { onPageRestore, type PageSignal } from './pageLifecycle';
 
 /**
  * Extra channels to re-open on a resume.
@@ -70,6 +74,7 @@ export function observeResume(
   now: () => number = () => Date.now(),
   target: ResumeEventTarget = window,
   doc: ResumeEventTarget & { hidden: boolean } = document,
+  pageRestore: PageSignal = onPageRestore,
 ): () => void {
   let hiddenSince: number | null = doc.hidden ? now() : null;
 
@@ -87,10 +92,19 @@ export function observeResume(
     if (since !== null && now() - since >= HIDDEN_RESUME_MS) resume();
   };
 
+  const onRestore = (): void => {
+    // The cached page counted as hidden; a `visibilitychange` that follows
+    // this must not resume a second time.
+    hiddenSince = null;
+    resume();
+  };
+
   target.addEventListener('online', onOnline);
   doc.addEventListener('visibilitychange', onVisibility);
+  const stopPageRestore = pageRestore(onRestore);
   return () => {
     target.removeEventListener('online', onOnline);
     doc.removeEventListener('visibilitychange', onVisibility);
+    stopPageRestore();
   };
 }

@@ -11,6 +11,7 @@ import { listAgents, type Agent } from '../../api/agentRepository';
 import { getDeviceId } from '../../auth/deviceIdentity';
 import { ErrorState } from '../../components/ErrorState';
 import { Modal } from '../../components/Modal';
+import { relayDateTime } from '../../lib/dateTime';
 import { queryKeys } from '../../lib/queryKeys';
 import {
   accountPinnedAgentIds,
@@ -28,12 +29,7 @@ import {
 import { supportsSecureChannel } from '../../securechannel/encryptionState';
 import { useToastStore } from '../../stores/toastStore';
 import { RequestApprovalDialog } from '../pair/RequestApproval';
-import { shortDateTime, WaitingOrders } from './WaitingOrders';
-
-function relayDateTime(iso: string): string {
-  const time = Date.parse(iso);
-  return Number.isNaN(time) ? iso : shortDateTime(time);
-}
+import { WaitingOrders } from './WaitingOrders';
 
 function removalText(outcome: AccountRemoveOutcome): string {
   switch (outcome.kind) {

@@ -450,4 +450,51 @@ class LoginViewModelTest {
             cancelAndIgnoreRemainingEvents()
         }
     }
+
+    // ---- In-flight guard / buffered nav event ------------------------------
+
+    @Test
+    fun login_whileRequestInFlight_secondCallDoesNotHitRepositoryAgain() = runTest {
+        val vm = primed(newViewModel())
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery {
+            authRepository.loginWithPassword("alice@example.com", "secret")
+        } coAnswers {
+            gate.await()
+            AuthResult.Success("alice@example.com")
+        }
+
+        vm.loginWithPassword()
+        runCurrent()
+        assertTrue(vm.uiState.value.isLoading)
+
+        // IME Done on the password field while the first request runs.
+        vm.loginWithPassword()
+        runCurrent()
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        coVerify(exactly = 1) {
+            authRepository.loginWithPassword("alice@example.com", "secret")
+        }
+        assertFalse(vm.uiState.value.isLoading)
+    }
+
+    @Test
+    fun login_navEventSentBeforeAnyCollector_isDeliveredToLaterCollector() = runTest {
+        val vm = primed(newViewModel())
+        coEvery {
+            authRepository.loginWithPassword("alice@example.com", "secret")
+        } returns AuthResult.VerificationRequired("alice@example.com")
+
+        // No collector while the request completes (screen being recreated).
+        vm.loginWithPassword()
+        advanceUntilIdle()
+
+        vm.navEvents.test {
+            assertEquals(LoginNavEvent.VerificationRequired("alice@example.com"), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
 }

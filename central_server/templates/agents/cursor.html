@@ -1,8 +1,8 @@
 {#
   /agents/cursor. Facts: docs/features.md (Chat Sessions: Cursor sessions and
-  options, folder trust, Sign-in; Session Notifications on Cursor terminal
-  sessions) and the Cursor options panels. See marketing_agent.html for the
-  rules.
+  options, @ file mentions, subagent cards, folder trust, Sign-in; Session
+  Notifications on Cursor terminal sessions), the Cursor options panels, and
+  cursor-agent --help. See marketing_agent.html for the rules.
 #}{% extends "marketing_agent.html" %}
 
 {% block title %}Cursor CLI on your phone: iPhone, Android, web | Mobaide{% endblock %}
@@ -12,14 +12,15 @@
 {% block lede %}
   Run <strong>Cursor CLI</strong> on your own computer and drive it from your
   iPhone, Android phone or browser. Switch between Agent, Plan and Ask,
-  accept its plans with one tap and approve the commands it wants to run, in
-  a chat built for the phone.
+  accept its plans with one tap, follow its subagents and approve its
+  commands, in a chat built for the phone.
 {% endblock %}
 
 {% block chat %}
   Chips set the mode (Agent, Plan or Ask), the model and the model's own
-  settings — effort, context and fast. Cursor's task list shows as the plan
-  chip, and its questions arrive as a form.
+  settings — effort, context and fast. Type <code>@</code> to pick a project
+  file, and Cursor gets its content with your message, up to 20,000
+  characters.
 {% endblock %}
 
 {% block voice_cleanup %}Cursor's Auto model{% endblock %}
@@ -33,7 +34,7 @@
 
 {% block made_for %}
   <article class="card notch">
-    <h3>Plans you accept with a tap</h3>
+    <h3>Plan mode, accepted with a tap</h3>
     <p>
       A Cursor plan arrives as a message and a card with
       <strong>Accept plan</strong> and <strong>Reject plan</strong>. In Plan
@@ -44,18 +45,16 @@
   <article class="card notch">
     <h3>Commands wait for you</h3>
     <p>
-      A shell command outside Cursor's allowlist asks first:
-      <strong>Allow once</strong>, <strong>Allow always</strong> or
-      <strong>Reject</strong>. Or start with Cursor's own Run Everything —
-      commands your Cursor settings deny still never run.
+      Shell commands, web fetches and MCP tools outside Cursor's allowlist
+      ask first: <strong>Allow once</strong>, <strong>Allow always</strong>
+      or <strong>Reject</strong>.
     </p>
   </article>
   <article class="card notch">
-    <h3>Sign in on any device</h3>
+    <h3>A card for every subagent</h3>
     <p>
-      Choose <strong>Cursor account</strong> in the Sign-in needed card. The
-      Mobaide agent runs <code>cursor-agent login</code> on your computer and
-      shows a sign-in page that works on your phone, with no code to type.
+      Cursor's subagents, also your own from <code>.cursor/agents/</code>,
+      show as cards with the state, the task, each tool call and the answer.
     </p>
   </article>
 {% endblock %}
@@ -63,11 +62,11 @@
 {% block options %}
   <div class="spec-row">
     <dt>Before you start</dt>
-    <dd>Run everything without asking (dangerous). The mode and the model are chips inside the chat.</dd>
+    <dd><strong>Run everything without asking (dangerous)</strong>, Cursor's <code>--force</code>.</dd>
   </div>
   <div class="spec-row">
     <dt>In the chat</dt>
-    <dd>Agent, Plan and Ask modes, the model with its effort, context and fast settings, plan cards, command approvals, questions as forms, slash-command suggestions and prompt templates.</dd>
+    <dd>Agent, Plan and Ask modes, the model with its effort, context and fast settings, plan and subagent cards, approvals, questions as forms, <code>@</code> file mentions, image attachments, slash-command suggestions and prompt templates.</dd>
   </div>
   <div class="spec-row">
     <dt>Sign-in</dt>
@@ -79,41 +78,43 @@
   </div>
   <div class="spec-row">
     <dt>Voice cleanup</dt>
-    <dd>Optional, with on-computer voice: Cursor tidies each transcript with its Auto model under your account.</dd>
+    <dd>Optional, with on-computer voice: Cursor's Auto model, under your account.</dd>
   </div>
 {% endblock %}
 
 {% block setup_note %}
-  The chat view needs the <code>cursor-agent</code> binary on that computer —
-  no adapter and no Node.js. Cursor reads a folder's rules, hooks and MCP
-  servers, so before a chat opens a new folder it asks
-  <strong>Trust this folder?</strong> and records the answer the way Cursor
-  does.
+  Mobaide runs <code>cursor-agent</code>, which Cursor's docs call the legacy
+  CLI since Cursor became Grok Build. The Grok Build installer does not
+  include it: run <code class="code-long">curl https://cursor.com/install -fsS | bash</code>, or
+  <code class="code-long">irm 'https://cursor.com/install?win32=true' | iex</code> on Windows.
+  A new folder's rules, hooks and MCP servers load only after you accept
+  <strong>Trust this folder?</strong>
 {% endblock %}
 
 {% block faq_signin %}
   You normally stay signed in on the computer. If Cursor is signed out, the
   chat shows a <strong>Sign-in needed</strong> card: choose
-  <strong>Cursor account</strong>, and a sign-in page opens that works on
-  your phone — there is no code to type. When it succeeds, the chat restarts
-  and sends your message again.
+  <strong>Cursor account</strong>. The Mobaide agent runs
+  <code>cursor-agent login</code> on your computer, and the sign-in page works
+  on your phone, with no code to type. The chat then restarts and sends your
+  message again.
 {% endblock %}
 
 {% block faq_continue %}
-  Chat sessions, yes: in <strong>New session</strong>, pick Cursor and choose
-  <strong>Continue a session</strong>. Cursor keeps the sessions of its
-  terminal interface apart from its chat sessions, so a session started in
-  the Cursor terminal interface cannot be continued in the chat.
+  Yes, in the terminal view: start Cursor in the same folder with
+  <strong>Open sessions in</strong> set to <strong>Terminal</strong>, and type
+  <code>/resume</code>. Cursor keeps those sessions apart from its chat
+  sessions, so <strong>Continue a session</strong> lists chats only.
 {% endblock %}
 
 {% block faq_extra %}
       <details>
-        <summary>What does Run everything without asking do?</summary>
+        <summary>Can I run Cursor with --force or --yolo?</summary>
         <p>
-          It starts <code>cursor-agent --force</code>, Cursor's own Run
-          Everything: shell commands run without an approval card. Commands
-          your Cursor settings deny still do not run, and file edits never ask
-          in Cursor either way.
+          Yes: turn on <strong>Run everything without asking</strong> before
+          you start. It runs <code>cursor-agent --force</code>, the same as
+          <code>--yolo</code>. Commands your Cursor settings deny still do not
+          run, and file edits never ask in the chat either way.
         </p>
       </details>
 {% endblock %}

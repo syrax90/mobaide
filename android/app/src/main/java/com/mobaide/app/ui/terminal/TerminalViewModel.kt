@@ -157,8 +157,9 @@ class TerminalViewModel @Inject constructor(
     /** Exposed so the View layer can attach an invalidation hook. */
     val sessionCallback = TerminalSessionCallback(
         onScreenUpdated = {
-            // Runs on main BEFORE the View's onScreenUpdated() (which calls clearScrollCounter),
-            // so emulator.scrollCounter still holds the un-cleared row delta for this update.
+            // Runs on main BEFORE the counter is cleared (by the View's onScreenUpdated(), or by
+            // the callback itself when no View is attached), so emulator.scrollCounter still
+            // holds the row delta of this update alone.
             if (!_followMode.value) {
                 val rowShift = session.emulator?.scrollCounter ?: 0
                 if (rowShift > 0) {

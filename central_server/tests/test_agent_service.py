@@ -56,12 +56,56 @@ class TestListUserAgents:
 
 
 class TestReregisterAgent:
-    async def test_reregister_non_owner_raises(self, service, db):
+    async def test_reregister_non_owner_raises(self, service, db, routing):
         owner = await _create_owner(db)
         other = await db.create_user(email="other@test.local", password_hash="h")
         agent_id, _ = await service.create_agent("agent", owner)
+        agent_ws = MagicMock()
+        agent_ws.send_text = AsyncMock()
+        agent_ws.close = AsyncMock()
+        routing.register_agent(agent_id, agent_ws)
+
         with pytest.raises(ValueError, match="Not the owner"):
             await service.reregister_agent(agent_id, other)
+
+        # Another user cannot take the owner's agent offline.
+        assert routing.is_agent_online(agent_id) is True
+        agent_ws.close.assert_not_awaited()
+
+    async def test_reregister_drops_the_tunnel_of_the_old_token(
+        self, service, db, routing
+    ):
+        """The old token stops working at once, also for the tunnel it opened.
+
+        4012, not 4010: the agent is expected back with the new token, and
+        the paired mobile sockets must keep reconnecting.
+        """
+        owner = await _create_owner(db)
+        agent_id, old_token = await service.create_agent("online-agent", owner)
+        agent_ws = MagicMock()
+        agent_ws.send_text = AsyncMock()
+        agent_ws.close = AsyncMock()
+        routing.register_agent(agent_id, agent_ws)
+        mobile_ws = MagicMock()
+        mobile_ws.send_text = AsyncMock()
+        mobile_ws.close = AsyncMock()
+        routing.register_mobile(
+            agent_id,
+            "session_io:s1",
+            MobileClient(device_id="dev-1", websocket=mobile_ws),
+        )
+
+        new_token = await service.reregister_agent(agent_id, owner)
+
+        assert routing.is_agent_online(agent_id) is False
+        agent_ws.close.assert_awaited_once_with(
+            code=4012, reason="credentials_rotated"
+        )
+        mobile_ws.close.assert_awaited_once_with(
+            code=4012, reason="credentials_rotated"
+        )
+        assert await db.verify_agent_token(agent_id, old_token) is False
+        assert await db.verify_agent_token(agent_id, new_token) is True
 
 
 class TestDeleteAgent:

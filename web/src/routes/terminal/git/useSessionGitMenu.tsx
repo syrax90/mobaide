@@ -1,10 +1,11 @@
-import { useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useState, type ReactNode, type RefObject } from 'react';
 import { useNavigate } from 'react-router';
 import type { MenuGroup } from '../../../components/MenuButton';
 import { NO_GIT_CAPABILITIES, hasGitSync } from '../../../protocol/dto/agentVersion';
 import type { SessionResponse } from '../../../protocol/dto/session';
 import { GitChangesPanel } from './GitChangesPanel';
 import { useSessionGitCapabilities } from './useSessionGit';
+import { BranchesIcon, CommitIcon, ForkIcon, RebaseIcon, SyncIcon } from '../../chat/ChatIcons';
 
 interface SessionGitMenuOptions {
   agentId: string;
@@ -67,6 +68,7 @@ export function useSessionGitMenu({
             {
               id: 'changes',
               label: 'Changes…',
+              icon: <ForkIcon />,
               onSelect: () => {
                 setChangesOpen(true);
               },
@@ -76,6 +78,7 @@ export function useSessionGitMenu({
                   {
                     id: 'commit',
                     label: 'Commit…',
+                    icon: <CommitIcon />,
                     onSelect: () => {
                       setChangesOpen(true);
                       setCommitRequest((n) => n + 1);
@@ -88,6 +91,7 @@ export function useSessionGitMenu({
                   {
                     id: 'sync',
                     label: 'Fetch / Pull / Push…',
+                    icon: <SyncIcon />,
                     onSelect: () => {
                       setChangesOpen(true);
                       setSyncRequest((n) => n + 1);
@@ -100,6 +104,7 @@ export function useSessionGitMenu({
                   {
                     id: 'branches',
                     label: 'Branches…',
+                    icon: <BranchesIcon />,
                     onSelect: () => {
                       void navigate(
                         `/agents/${encodeURIComponent(agentId)}/workspaces/${encodeURIComponent(branchesWorkspace)}/git`,
@@ -113,6 +118,7 @@ export function useSessionGitMenu({
                   {
                     id: 'rebase',
                     label: 'Rebase…',
+                    icon: <RebaseIcon />,
                     onSelect: () => {
                       setChangesOpen(true);
                       setRebaseRequest((n) => n + 1);
@@ -123,6 +129,17 @@ export function useSessionGitMenu({
           ],
         };
 
+  // Stable, so the memoized panel skips the owner's re-renders.
+  const closeChanges = useCallback(() => {
+    setChangesOpen(false);
+    setCommitRequest(0);
+    setSyncRequest(0);
+    setRebaseRequest(0);
+    // Back to the menu button: the viewer was reached from the header,
+    // and a keyboard user is still up there.
+    moreRef.current?.focus();
+  }, [moreRef]);
+
   const panel = changesOpen ? (
     <GitChangesPanel
       agentId={agentId}
@@ -131,15 +148,7 @@ export function useSessionGitMenu({
       syncRequest={syncRequest}
       rebaseRequest={rebaseRequest}
       workspaceName={session?.project_name ?? null}
-      onClose={() => {
-        setChangesOpen(false);
-        setCommitRequest(0);
-        setSyncRequest(0);
-        setRebaseRequest(0);
-        // Back to the menu button: the viewer was reached from the header,
-        // and a keyboard user is still up there.
-        moreRef.current?.focus();
-      }}
+      onClose={closeChanges}
     />
   ) : null;
 

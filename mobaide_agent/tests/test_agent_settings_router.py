@@ -24,6 +24,7 @@ SETTINGS = "/api/agent/settings"
 KEEP_AWAKE = "/api/agent/settings/keep_awake"
 ANTIGRAVITY_KEY = "/api/agent/settings/antigravity_key"
 ANTIGRAVITY_USE_FOR = "/api/agent/settings/antigravity_use_for"
+CONTINUE_CHATS = "/api/agent/settings/continue_interrupted_chats"
 GEMINI_KEY = "AIzaSyTestKey0123456789abcdefghijklmnop"
 
 
@@ -99,6 +100,8 @@ class TestRouting:
         assert resp.json() == {
             "keep_awake": {"enabled": False, "state": "off", "message": None},
             "antigravity": None,
+            "previews": None,
+            "continue_interrupted_chats": None,
         }
 
     async def test_keep_awake_on_then_off_on_both_transports(self, http, headers, relay, backend, settings_file):
@@ -264,6 +267,52 @@ class TestVersionCapability:
         assert relayed["body"]["capabilities"]["agent_settings"] == AGENT_SETTINGS_CAPABILITIES
 
 
+class TestContinueInterruptedChats:
+    @pytest.fixture
+    def settings_app(self, app, settings_file, backend):
+        app.state.agent_settings = AgentSettingsService(
+            settings_file, keep_awake=KeepAwake(backend), restores_chats=True
+        )
+        return app
+
+    async def test_the_switch_is_off_until_the_user_turns_it_on(
+        self, http, headers, relay, settings_file
+    ):
+        """A continue uses tokens and can run a command again, so only a clear
+        "on" counts, and it is kept for the next start of the agent."""
+        fresh = await _assert_parity(http, headers, relay, "GET", SETTINGS)
+        assert fresh.json()["continue_interrupted_chats"] == {"enabled": False}
+        for body in ({"enabled": "true"}, {"enabled": 1}, {}):
+            assert (await http.put(CONTINUE_CHATS, headers=headers, json=body)).status_code == 422
+            assert (await relay._dispatch_agent_settings("PUT", CONTINUE_CHATS, body))["status"] == 422
+        assert not settings_file.exists()
+
+        on = await _assert_parity(http, headers, relay, "PUT", CONTINUE_CHATS, {"enabled": True})
+
+        assert on.json()["continue_interrupted_chats"] == {"enabled": True}
+        next_start = AgentSettingsService(settings_file, restores_chats=True)
+        assert next_start.continues_interrupted_chats is True
+        assert AgentSettingsService(settings_file, restores_chats=False).continues_interrupted_chats is False
+
+        off = await _assert_parity(http, headers, relay, "PUT", CONTINUE_CHATS, {"enabled": False})
+        assert off.json()["continue_interrupted_chats"] == {"enabled": False}
+
+    async def test_an_agent_that_does_not_reopen_chats_has_no_switch(
+        self, http, headers, relay, app, settings_file, mock_app_state
+    ):
+        service = AgentSettingsService(settings_file, restores_chats=False)
+        app.state.agent_settings = mock_app_state.agent_settings = service
+
+        resp = await _assert_parity(http, headers, relay, "PUT", CONTINUE_CHATS, {"enabled": True})
+
+        assert (resp.status_code, resp.json()["detail"]["code"]) == (404, "not_supported")
+        assert not settings_file.exists()
+
+    async def test_it_requires_auth(self, http, settings_file):
+        assert (await http.put(CONTINUE_CHATS, json={"enabled": True})).status_code == 401
+        assert not settings_file.exists()
+
+
 class TestConnectSnapshots:
     def test_events_websocket_sends_an_agent_settings_snapshot_on_connect(self, settings_app):
         token = settings_app.state.jwt_service.create_access_token(TEST_USERNAME)
@@ -292,7 +341,12 @@ class TestConnectSnapshots:
         assert calls == [
             (
                 "agent_settings.changed",
-                {"keep_awake": {"enabled": True, "state": "active", "message": None}, "antigravity": None},
+                {
+                    "keep_awake": {"enabled": True, "state": "active", "message": None},
+                    "antigravity": None,
+                    "previews": None,
+                    "continue_interrupted_chats": None,
+                },
             ),
         ]
 
@@ -353,7 +407,12 @@ class TestRelaySettingsDispatchIsOffTheReader:
             "type": "proxy_response",
             "request_id": "r-put",
             "status": 200,
-            "body": {"keep_awake": {"enabled": True, "state": "active", "message": None}, "antigravity": None},
+            "body": {
+                "keep_awake": {"enabled": True, "state": "active", "message": None},
+                "antigravity": None,
+                "previews": None,
+                "continue_interrupted_chats": None,
+            },
         }
 
     async def test_stop_cancels_an_in_flight_settings_request(self, tunnel, backend):

@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { listAgents } from '../../api/agentRepository';
+import { shortDateTime } from '../../lib/dateTime';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
 import {
   WAITING_ORDERS_COPY,
@@ -21,10 +22,6 @@ function orderTitle(order: QueuedOrder): string | null {
     default:
       return null;
   }
-}
-
-export function shortDateTime(time: number): string {
-  return new Date(time).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
 }
 
 function sinceText(createdAt: number): string {

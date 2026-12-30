@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from mobaide.core import copilot_launcher
+from mobaide.core import cli_launcher, copilot_launcher
 from mobaide.core.claude_launcher import AdHocLaunch
 from mobaide.core.copilot_launcher import (
     CopilotBinaryNotFoundError,
@@ -128,6 +128,46 @@ async def test_cwd_worktree_blank_branch_uses_copilot_prefix(tmp_path: Path):
     branch = mgr.calls[0]["branch_name"]
     assert isinstance(branch, str)
     assert branch.startswith("copilot-session-")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tier", "version", "refused"),
+    [
+        pytest.param("max", (1, 0, 123), True, id="older"),
+        pytest.param("max", (1, 0, 124), False, id="minimum"),
+        pytest.param("max", None, False, id="unreadable"),
+        pytest.param(None, (1, 0, 123), False, id="off-on-an-older-one"),
+    ],
+)
+async def test_build_with_a_fusion_tier_needs_a_copilot_that_takes_it(
+    tmp_path: Path, monkeypatch, tier, version, refused,
+):
+    """An older Copilot exits at once on ``--fusion-tier``, so the refusal
+    comes before the worktree; a version that cannot be read does not block."""
+    monkeypatch.setattr(cli_launcher, "cli_version", lambda *_a, **_kw: version)
+    (tmp_path / ".git").mkdir()
+    mgr = _RecordingWorktreeMgr()
+    build = CopilotLauncher(worktree_mgr=mgr).build(  # type: ignore[arg-type]
+        _make_workspace(str(tmp_path)),
+        CopilotOptions(
+            allow_all=True, sandbox=True, fusion_tier=tier, worktree=True, initial_prompt="go"
+        ),
+    )
+
+    if refused:
+        with pytest.raises(ValueError) as excinfo:
+            await build
+        assert str(excinfo.value) == (
+            "Copilot Fusion needs GitHub Copilot CLI 1.0.124 or later. This PC has 1.0.123: "
+            "run `copilot update` there, or set Copilot Fusion to Off."
+        )
+        assert mgr.calls == []
+    else:
+        fusion = ["--model", "fusion", "--fusion-tier", tier] if tier else []
+        assert (await build).argv == [
+            "copilot", "--allow-all", "--sandbox", *fusion, "--interactive=go",
+        ]
 
 
 @pytest.mark.asyncio

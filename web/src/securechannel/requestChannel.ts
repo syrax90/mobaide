@@ -8,7 +8,8 @@
  * after a quiet time. The socket, the clock, the timers and the request IDs
  * are injected.
  */
-import { CONNECT_TIMEOUT_MS, realScheduler, type Scheduler } from '../realtime/webSocketChannel';
+import { onPageHide, type PageSignal } from '../realtime/pageLifecycle';
+import { armConnectDeadline, realScheduler, type Scheduler } from '../realtime/webSocketChannel';
 import { elapsedNow } from './clock';
 import {
   APPROVAL_REFUSED_DETAIL,
@@ -99,6 +100,7 @@ export interface RequestChannelOptions {
   onOpen?: () => void;
   now?: () => number;
   scheduler?: Scheduler;
+  pageHide?: PageSignal;
   /** At least 128 random bits from `[A-Za-z0-9._:-]`, at most 64 characters. */
   newRequestId?: () => string;
 }
@@ -160,6 +162,7 @@ export class AgentRequestChannel {
   private readonly options: RequestChannelOptions;
   private readonly now: () => number;
   private readonly scheduler: Scheduler;
+  private readonly pageHide: PageSignal;
   private readonly newRequestId: () => string;
   private socket: RequestSocket | null = null;
   private connecting: Promise<Connected> | null = null;
@@ -176,6 +179,7 @@ export class AgentRequestChannel {
     this.options = options;
     this.now = options.now ?? elapsedNow;
     this.scheduler = options.scheduler ?? realScheduler;
+    this.pageHide = options.pageHide ?? onPageHide;
     this.newRequestId = options.newRequestId ?? randomRequestId;
   }
 
@@ -384,7 +388,7 @@ export class AgentRequestChannel {
       // A stalled TLS handshake or upgrade would hold every call of this
       // agent until the browser gives up, which is 240 s in Chrome.
       if (!transportOpened) {
-        cancelConnectDeadline = this.scheduler.schedule(() => {
+        cancelConnectDeadline = armConnectDeadline(this.scheduler, this.pageHide, () => {
           cancelConnectDeadline = null;
           socket.onopen = null;
           socket.onclose = null;
@@ -395,7 +399,7 @@ export class AgentRequestChannel {
           }
           this.options.onConnectFailed?.(1006, '', false);
           resolve({ kind: 'unreachable' });
-        }, CONNECT_TIMEOUT_MS);
+        });
       }
       socket.onopen = () => {
         clearConnectDeadline();

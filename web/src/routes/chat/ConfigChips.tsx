@@ -1,9 +1,17 @@
 import { memo, useEffect, useRef, useState, type CSSProperties, type ToggleEvent } from 'react';
 import type { ChatSessionModel } from '../../chat/chatModel';
-import { formatCost, formatTokens } from '../../chat/chatFormat';
+import {
+  currentPlanMeters,
+  formatClockTime,
+  formatCost,
+  formatTokens,
+  planAlert,
+  shortWindow,
+} from '../../chat/chatFormat';
 import type {
   ChatConfigChoice,
   ChatConfigOption,
+  ChatPlanMeter,
   ChatSelectOption,
   ChatUsage,
 } from '../../chat/chatWire';
@@ -11,6 +19,7 @@ import { MenuButton, type MenuGroup } from '../../components/MenuButton';
 import { isPrimaryPress } from '../../lib/pointer';
 import { BrainIcon, ChevronIcon, ChipIcon, GearIcon, ShieldIcon } from './ChatIcons';
 import { toastFailure } from './DockPanels';
+import { useNow } from './useNow';
 
 const CHIP_CATEGORIES = ['mode', 'model', 'thought_level'] as const;
 
@@ -159,8 +168,36 @@ export const ConfigChips = memo(function ConfigChips({
   );
 });
 
-/** Context use in the top bar; hidden until the agent reports it. */
-export function UsageIndicator({ usage }: { usage: ChatUsage | null }) {
+/** How often the plan limits are checked against their reset time. */
+const PLAN_CLOCK_MS = 15_000;
+
+/**
+ * Context use in the top bar, with a chip next to it while a plan limit is close; hidden
+ * until the agent reports the one or the other. The popover lists every plan limit.
+ */
+export function UsageIndicator({
+  usage,
+  planUsage,
+}: {
+  usage: ChatUsage | null;
+  planUsage: readonly ChatPlanMeter[];
+}) {
+  const now = useNow(planUsage.length > 0, PLAN_CLOCK_MS);
+  const meters = currentPlanMeters(planUsage, now);
+  const alert = planAlert(meters);
+  const context = usage !== null && usage.size > 0 ? usage : null;
+  if (context === null && alert === null) return null;
+  return <UsageButton context={context} alert={alert} meters={meters} now={now} />;
+}
+
+interface UsageButtonProps {
+  context: ChatUsage | null;
+  alert: ChatPlanMeter | null;
+  meters: readonly ChatPlanMeter[];
+  now: number;
+}
+
+function UsageButton({ context, alert, meters, now }: UsageButtonProps) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -170,17 +207,23 @@ export function UsageIndicator({ usage }: { usage: ChatUsage | null }) {
   // The top bar scrolls sideways without a light dismiss (as in MenuButton).
   useEffect(() => {
     if (!open) return;
-    const onScroll = (): void => {
-      popoverRef.current?.hidePopover();
+    const onScroll = (event: Event): void => {
+      const popover = popoverRef.current;
+      if (popover === null) return;
+      if (event.target instanceof Node && popover.contains(event.target)) return;
+      popover.hidePopover();
     };
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });
     return () => {
       document.removeEventListener('scroll', onScroll, { capture: true });
     };
   }, [open]);
-  if (usage === null || usage.size <= 0) return null;
-  const fraction = Math.min(1, Math.max(0, usage.used / usage.size));
+  const fraction = context === null ? 0 : Math.min(1, Math.max(0, context.used / context.size));
   const percent = Math.round(fraction * 100);
+  const spoken = [
+    ...(context === null ? [] : [`Context used: ${String(percent)}%`]),
+    ...(alert === null ? [] : [`${alert.label}: ${String(alert.percent)}% used`]),
+  ].join('. ');
   const tone = fraction >= 0.95 ? 'danger' : fraction >= 0.8 ? 'warning' : 'ok';
   return (
     <>
@@ -188,9 +231,9 @@ export function UsageIndicator({ usage }: { usage: ChatUsage | null }) {
         ref={triggerRef}
         type="button"
         className={`button chat-usage chat-usage-${tone}`}
-        aria-label={`Context used: ${String(percent)}%`}
+        aria-label={spoken}
         aria-expanded={open}
-        title="Context used"
+        title={alert === null ? 'Context used' : spoken}
         onPointerDown={(event) => {
           if (isPrimaryPress(event)) openAtPress.current = open;
         }}
@@ -208,7 +251,12 @@ export function UsageIndicator({ usage }: { usage: ChatUsage | null }) {
           }
           const rect = triggerRef.current?.getBoundingClientRect();
           if (rect !== undefined) {
-            setPosition({ top: rect.bottom + 4, right: Math.max(0, window.innerWidth - rect.right) });
+            const top = rect.bottom + 4;
+            setPosition({
+              top,
+              right: Math.max(0, window.innerWidth - rect.right),
+              maxHeight: `calc(100dvh - ${String(top + 8)}px)`,
+            });
           }
           popover.showPopover();
         }}
@@ -216,12 +264,19 @@ export function UsageIndicator({ usage }: { usage: ChatUsage | null }) {
           openAtPress.current = false;
         }}
       >
-        <span className="chat-usage-meter" aria-hidden="true">
-          <span style={{ width: `${String(percent)}%` }} />
-        </span>
-        <span className="chat-usage-percent" aria-hidden="true">
-          {percent}%
-        </span>
+        {context !== null && (
+          <span className="chat-usage-context" aria-hidden="true">
+            <span className="chat-usage-meter">
+              <span style={{ width: `${String(percent)}%` }} />
+            </span>
+            <span className="chat-usage-percent">{percent}%</span>
+          </span>
+        )}
+        {alert !== null && (
+          <span className={`chat-quota-chip chat-quota-chip-${alert.level}`} aria-hidden="true">
+            {shortWindow(alert.window_minutes)} {alert.percent}%
+          </span>
+        )}
       </button>
       <div
         ref={popoverRef}
@@ -232,13 +287,41 @@ export function UsageIndicator({ usage }: { usage: ChatUsage | null }) {
           setOpen(event.newState === 'open');
         }}
       >
-        <p>
-          {formatTokens(usage.used)} of {formatTokens(usage.size)} tokens ({percent}%)
-        </p>
-        {usage.cost !== null && usage.cost !== undefined && (
-          <p className="chat-popover-muted">≈ {formatCost(usage.cost.amount, usage.cost.currency)}</p>
+        {context !== null && (
+          <p>
+            {formatTokens(context.used)} of {formatTokens(context.size)} tokens ({percent}%)
+          </p>
         )}
+        {context?.cost !== null && context?.cost !== undefined && (
+          <p className="chat-popover-muted">≈ {formatCost(context.cost.amount, context.cost.currency)}</p>
+        )}
+        {meters.length > 0 && <PlanMeters meters={meters} now={now} />}
       </div>
     </>
+  );
+}
+
+function PlanMeters({ meters, now }: { meters: readonly ChatPlanMeter[]; now: number }) {
+  return (
+    <div className="chat-quota">
+      <p className="chat-popover-muted">Plan usage</p>
+      <ul>
+        {meters.map((meter, index) => {
+          const reset = meter.resets_at === null ? null : formatClockTime(meter.resets_at, now);
+          return (
+            <li key={index} className={`chat-usage-${meter.level}`}>
+              <span className="chat-quota-row">
+                <span>{meter.label}</span>
+                <span className="chat-quota-percent">{meter.percent}% used</span>
+              </span>
+              <span className="chat-usage-meter" aria-hidden="true">
+                <span style={{ width: `${String(meter.percent)}%` }} />
+              </span>
+              {reset !== null && <span className="chat-popover-muted">Resets {reset}</span>}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }

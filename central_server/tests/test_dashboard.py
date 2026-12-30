@@ -903,6 +903,49 @@ class TestAdminDeleteAgent:
         )
 
 
+class TestPreviewBlock:
+    async def test_the_users_page_shows_the_action_for_the_stored_state(
+        self, client, app, dashboard_headers, viewer_user
+    ):
+        path = f"/dashboard/users/{viewer_user['id']}/preview-block"
+
+        page = await client.get("/dashboard", headers=dashboard_headers)
+        assert f'hx-post="{path}"' in page.text
+
+        await client.post(path, headers=dashboard_headers)
+        page = await client.get("/dashboard", headers=dashboard_headers)
+        assert f'hx-delete="{path}"' in page.text
+        assert f'hx-post="{path}"' not in page.text
+        user = await app.state.db.get_user_by_id(viewer_user["id"])
+        assert user["preview_blocked_at"] is not None
+
+        await client.request("DELETE", path, headers=dashboard_headers)
+        user = await app.state.db.get_user_by_id(viewer_user["id"])
+        assert user["preview_blocked_at"] is None
+
+    @pytest.mark.parametrize("method", ["POST", "DELETE"])
+    async def test_only_an_admin_changes_a_block(
+        self, client, app, viewer_dashboard_headers, viewer_user, method
+    ):
+        await app.state.db.set_preview_blocked(viewer_user["id"], method == "DELETE")
+        before = await app.state.db.get_user_by_id(viewer_user["id"])
+
+        response = await client.request(
+            method,
+            f"/dashboard/users/{viewer_user['id']}/preview-block",
+            headers=viewer_dashboard_headers,
+        )
+
+        assert response.status_code == 403
+        assert await app.state.db.get_user_by_id(viewer_user["id"]) == before
+
+    async def test_an_unknown_user_is_404(self, client, dashboard_headers):
+        response = await client.post(
+            "/dashboard/users/no-such-user/preview-block", headers=dashboard_headers
+        )
+        assert response.status_code == 404
+
+
 class TestForceDisconnect:
     """Force-disconnect endpoints only tear down live WSs — DB untouched."""
 

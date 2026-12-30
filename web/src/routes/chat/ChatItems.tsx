@@ -38,6 +38,7 @@ import { DiffView } from './DiffView';
 import { PlanList, toastFailure } from './DockPanels';
 import { Markdown } from './Markdown';
 import { MiddleEllipsis } from './MiddleEllipsis';
+import { PreviewAwareLink } from '../preview/PreviewAwareLink';
 
 const INLINE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
@@ -71,9 +72,9 @@ function ContentPartView({ part }: { part: ContentPart }) {
           {href === null ? (
             <span className="chat-part-link">{label}</span>
           ) : (
-            <a className="chat-part-link" href={href} target="_blank" rel="noopener noreferrer">
+            <PreviewAwareLink className="chat-part-link" href={href}>
               {label}
-            </a>
+            </PreviewAwareLink>
           )}
           {part.type === 'resource' && typeof part.text === 'string' && part.text !== '' && (
             <pre className="chat-part-pre" tabIndex={0}>

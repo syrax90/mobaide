@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -24,6 +25,7 @@ from .cli_launcher import (
     LaunchSpec,
     LaunchTarget,
     check_cwd_exists,
+    cli_version,
     conda_env_bin,
     posix_npm_fallbacks,
     prepend_path_dir,
@@ -34,6 +36,7 @@ from .cli_launcher import (
 )
 
 from .hook_settings import HOOK_TOKEN_ENV, remove_session_hooks, write_session_hooks
+from .host_path import session_env
 from .workspaces_config import WorkspaceConfig
 from .workspaces_store import safe_path_exists
 
@@ -57,6 +60,7 @@ class ClaudeBinaryNotFoundError(CliBinaryNotFoundError):
 
 
 _CLAUDE_BIN_ENV_VAR = "MOBAIDE_CLAUDE_BIN"
+_NPM_PACKAGE = Path("@anthropic-ai", "claude-code")
 
 
 def _posix_fallback_candidates() -> list[str]:
@@ -88,6 +92,42 @@ def _resolve_claude_binary(override: str | None = None) -> str:
         which_names=which_names,
         fallbacks=fallbacks,
         error_cls=ClaudeBinaryNotFoundError,
+    )
+
+
+def claude_executable(claude_bin: str) -> str | None:
+    """The file that a program without a shell can run for ``claude_bin``.
+
+    On Windows, Node.js refuses to spawn a batch file, so npm's ``claude.cmd``
+    maps to the ``bin\\claude.exe`` of its own install. None for a batch file
+    with no such executable: another wrapper may set up an environment or run
+    a different CLI. Any other path comes back unchanged.
+    """
+    if sys.platform != "win32" or not claude_bin.lower().endswith((".cmd", ".bat")):
+        return claude_bin
+    shim = Path(claude_bin)
+    if shim.name.lower() != "claude.cmd":
+        return None
+    # A global install, then a project's ``node_modules\.bin``.
+    for modules in (shim.parent / "node_modules", shim.parent.parent):
+        exe = modules / _NPM_PACKAGE / "bin" / "claude.exe"
+        try:
+            with exe.open("rb") as file:
+                # A text placeholder stays here when npm skipped the install script.
+                if file.read(2) == b"MZ":
+                    return str(exe)
+        except OSError:
+            continue
+    return None
+
+
+def is_npm_global_shim(claude_bin: str) -> bool:
+    """Whether ``claude_bin`` is the ``claude.cmd`` of an ``npm install -g``, so
+    that running the same command again repairs that install."""
+    shim = Path(claude_bin)
+    return (
+        shim.name.lower() == "claude.cmd"
+        and (shim.parent / "node_modules" / _NPM_PACKAGE).is_dir()
     )
 
 
@@ -128,8 +168,8 @@ class ClaudeOptions:
     # choice), None (older client) → no viewMode key, CLI behaviour unchanged.
     focus_mode: bool | None = None
     # Claude Code's experimental Code Mode (Claude writes JavaScript that makes
-    # several tool calls in one step). Terminal UI only: Claude Code does not
-    # offer it through the Agent SDK that the chat view runs on.
+    # several tool calls in one step). A terminal session gets it from the
+    # environment, a chat session from its launch settings.
     code_mode: bool = False
 
 
@@ -168,6 +208,9 @@ CODE_MODE_ENV = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
 # user's settings.json or managed settings still wins.
 NO_AUTO_MEMORY_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 CODE_MODE_MIN_VERSION = (2, 1, 323)
+# The first release whose changelog names Code Mode sessions in the Agent SDK,
+# which the chat view runs on.
+CHAT_CODE_MODE_MIN_VERSION = (2, 1, 332)
 
 
 class ClaudeLauncher:
@@ -340,23 +383,37 @@ class ClaudeLauncher:
             argv += ["--", options.initial_prompt]
         return argv
 
-    async def check_code_mode_version(self, env: Mapping[str, str]) -> None:
-        """Fail with a clear message on a Claude Code too old for Code Mode:
-        it would start without Code Mode and say nothing. A version that
-        cannot be read does not block the launch."""
+    async def check_code_mode_version(
+        self, env: Mapping[str, str], *, chat: bool = False,
+    ) -> None:
+        """Fail with a clear message on a Claude Code too old for Code Mode
+        (in the chat view when ``chat``): it would start without Code Mode
+        and say nothing. A version that cannot be read does not block the
+        launch."""
         await require_code_mode_version(
             self._resolve_binary(),
             env,
-            CODE_MODE_MIN_VERSION,
+            CHAT_CODE_MODE_MIN_VERSION if chat else CODE_MODE_MIN_VERSION,
             product="Claude Code",
             update_command="claude update",
         )
 
-    async def check_code_mode(self, target: LaunchTarget) -> None:
+    async def chat_code_mode_known(self, target: LaunchTarget) -> bool:
+        """Whether the PC's Claude Code is known to offer Code Mode in the
+        chat view; False when its version cannot be read."""
+        try:
+            binary = self._resolve_binary()
+        except CliBinaryNotFoundError:
+            return False
+        env = self._build_env(target, ClaudeOptions())
+        version = await asyncio.to_thread(cli_version, binary, env)
+        return version is not None and version >= CHAT_CODE_MODE_MIN_VERSION
+
+    async def check_code_mode(self, target: LaunchTarget, *, chat: bool = False) -> None:
         """:meth:`check_code_mode_version` with the environment a session
         for ``target`` gets."""
         await self.check_code_mode_version(
-            self._build_env(target, ClaudeOptions(code_mode=True)),
+            self._build_env(target, ClaudeOptions(code_mode=True)), chat=chat,
         )
 
     def _build_env(
@@ -365,7 +422,7 @@ class ClaudeLauncher:
         options: ClaudeOptions,
         session_id: str | None = None,
     ) -> dict[str, str]:
-        env = os.environ.copy()
+        env = session_env()
         env.update(CLAUDE_SESSION_PRESET_ENV)
         # Belt-and-suspenders: the hook URLs already bake in session_id+token,
         # so correlation never depends on these. They aid debugging and keep a

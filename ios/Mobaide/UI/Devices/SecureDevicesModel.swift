@@ -165,6 +165,19 @@ final class SecureDevicesModel {
         }
     }
 
+    /// Reads the list when the first agent list comes, and again each time
+    /// the computer goes online or offline. `AgentRepository` is not observable,
+    /// so a view that reads `online` is not drawn again when it changes.
+    func observeOnline(_ lists: AsyncStream<[AgentSummaryResponse]>) async {
+        var lastOnline: Bool?
+        for await list in lists {
+            let online = list.first { $0.agent_id == agentId }?.online ?? false
+            guard online != lastOnline else { continue }
+            lastOnline = online
+            await load()
+        }
+    }
+
     /// Reads the list again on each notice of the computer.
     func observeChanges(_ events: AsyncStream<AgentEvent>) async {
         for await event in events {

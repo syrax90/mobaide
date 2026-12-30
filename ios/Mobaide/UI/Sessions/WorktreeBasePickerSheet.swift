@@ -23,9 +23,13 @@ enum WorktreeBaseDisplay {
 
 /// Searchable list of the workspace's local and remote-tracking branches. The
 /// top row (outside a search) picks nil: the agent's own default start point.
+/// Refresh keeps the list on screen and swaps it when the agent answers.
 struct WorktreeBasePickerSheet: View {
     let bases: WorktreeBasesResponse
     let selected: String?
+    let refreshing: Bool
+    let notice: String?
+    let onRefresh: () -> Void
     let onPick: (String?) -> Void
 
     @State private var query = ""
@@ -37,6 +41,13 @@ struct WorktreeBasePickerSheet: View {
         let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
         NavigationStack {
             List {
+                if let notice {
+                    Text(notice)
+                        .font(.footnote)
+                        .foregroundStyle(colors.danger)
+                        .pixelListRow()
+                        .accessibilityIdentifier("base-branch-notice")
+                }
                 if !searching {
                     row(
                         title: WorktreeBaseDisplay.defaultLabel,
@@ -70,6 +81,19 @@ struct WorktreeBasePickerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    if refreshing {
+                        PixelLoadingBlock()
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Refreshing branches")
+                    } else {
+                        Button(action: onRefresh) {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .accessibilityLabel("Refresh branches")
+                        .accessibilityIdentifier("base-branch-refresh")
+                    }
                 }
             }
         }

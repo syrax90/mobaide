@@ -47,6 +47,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
@@ -56,6 +57,7 @@ import androidx.compose.ui.platform.testTag
 import com.mobaide.app.ui.theme.ChromeFontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -261,6 +263,7 @@ private fun LogPane(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
 
     val isScrolledFromBottom by remember {
         derivedStateOf {
@@ -273,9 +276,10 @@ private fun LogPane(
         onPaused(isScrolledFromBottom)
     }
 
-    LaunchedEffect(lines.size) {
+    // Keyed on the last line, not the count: a full ring keeps its size as it rolls.
+    LaunchedEffect(lines.lastOrNull()?.id) {
         if (!isPaused && lines.isNotEmpty()) {
-            listState.animateScrollToItem(lines.size - 1)
+            listState.animateScrollToItem(lines.lastIndex)
         }
     }
 
@@ -302,7 +306,10 @@ private fun LogPane(
         }
         if (isPaused && newLineCount > 0) {
             ExtendedFloatingActionButton(
-                onClick = onResume,
+                onClick = {
+                    onResume()
+                    if (lines.isNotEmpty()) scope.launch { listState.scrollToItem(lines.lastIndex) }
+                },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(16.dp)

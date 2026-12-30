@@ -34,6 +34,7 @@ from .marketing.loader import (
     render_agent_pages,
     render_auto_scan,
     render_landing,
+    render_localhost_preview,
     render_robots,
     render_sitemap,
     render_voice_input,
@@ -345,6 +346,12 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
             db, app.state.routing, config
         )
 
+        from .preview import PreviewService
+
+        app.state.preview_service = PreviewService.from_config(
+            db, app.state.routing, config
+        )
+
         from .relay.mobile_proxy import MobileProxy
 
         app.state.mobile_proxy = MobileProxy(app.state.routing)
@@ -376,9 +383,10 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
             name="heartbeat-flush",
         )
         monitoring_task = asyncio.create_task(
-            monitoring_loop(app.state.routing, config),
+            monitoring_loop(app.state.routing, config, app.state.preview_service),
             name="monitoring",
         )
+        app.state.preview_service.start()
         retention_purge_task = asyncio.create_task(
             _retention_purge_loop(db), name="retention-purge"
         )
@@ -431,6 +439,7 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
         except Exception as exc:
             logger.exception("channel_stats_flush.shutdown_error: %s", exc)
         await app.state.cloud_voice_service.aclose()
+        await app.state.preview_service.aclose()
         await app.state.ads_uploader.aclose()
         await app.state.push_dispatcher.aclose()
         app.state.auth_service.close()
@@ -508,6 +517,16 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
         report_only=config.csp_report_only,
     )
 
+    from .preview import PreviewHostMiddleware
+
+    # Outermost of all: a request to a preview host is a page of the user's
+    # dev server, so it skips the request log and the product's security
+    # headers. Every other request passes through unchanged.
+    app.add_middleware(
+        PreviewHostMiddleware,
+        domain=config.preview_domain,
+    )
+
     app.state.config = config
     # Render the privacy policy once at startup; the route handler then
     # returns the cached HTML via the Jinja shell template. Both the body
@@ -542,6 +561,9 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
     app.state.auto_scan_html = render_auto_scan(
         _site_origin, app.state.web_app_origin, app.state.asset_version
     )
+    app.state.localhost_preview_html = render_localhost_preview(
+        _site_origin, app.state.web_app_origin, app.state.asset_version
+    )
     app.state.agent_pages_html = render_agent_pages(
         _site_origin, app.state.web_app_origin, app.state.asset_version
     )
@@ -552,6 +574,7 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
             "/": app.state.marketing_html,
             "/voice-input": app.state.voice_input_html,
             "/auto-scan": app.state.auto_scan_html,
+            "/localhost-preview": app.state.localhost_preview_html,
             **{
                 f"/agents/{slug}": html
                 for slug, html in app.state.agent_pages_html.items()
@@ -584,6 +607,8 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
     from .marketing.router import router as marketing_router
     from .pairing.router import router as pairing_router
     from .portal.router import router as portal_router
+    from .preview.router import router as preview_router
+    from .preview.socket import router as preview_socket_router
     from .relay.agent_ws import router as agent_ws_router
     from .relay.mobile_proxy import router as mobile_proxy_router
     from .relay.mobile_ws import router as mobile_ws_router
@@ -617,6 +642,8 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
     app.include_router(custom_agent_types_router)
     app.include_router(session_mode_order_router)
     app.include_router(cloud_voice_router)
+    app.include_router(preview_router)
+    app.include_router(preview_socket_router)
     app.include_router(ads_router)
 
     if config.enable_api_docs:
@@ -646,8 +673,12 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
             "server_version": __version__,
             "protocol_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
             "min_client_version": MIN_CLIENT_PROTOCOL_VERSION,
-            # ``rich_answers``: the kill switch of cards in chat answers.
-            "capabilities": {"rich_answers": app.state.config.rich_answers_enabled},
+            # "rich_answers": the kill switch of cards in chat answers.
+            # "preview": the launch route and preview hosts are on.
+            "capabilities": {
+                "rich_answers": app.state.config.rich_answers_enabled,
+                **({"preview": True} if app.state.config.preview_on else {}),
+            },
             # The browser SPA needs these to initialise Google Identity Services
             # and Sign in with Apple JS, and it has no build-time config channel.
             # A client id for a public client is not a secret: both providers
@@ -707,14 +738,22 @@ async def _purge_old_secure_channel_daily(db: Database) -> None:
     await db.purge_secure_channel_daily(daily_cutoff_day())
 
 
+async def _purge_old_preview_usage(db: Database) -> None:
+    from .preview.usage import usage_cutoff_day
+
+    await db.purge_preview_usage(usage_cutoff_day())
+
+
 async def _purge_expired_rows(db: Database) -> None:
     """Enforce the retention the privacy policy promises, whether or not the
     feature that wrote the rows still runs: 90 days for sign-up click
-    attribution, 35 days for the cloud voice usage counts and the secure
-    channel daily counts. Runs at startup and then hourly."""
+    attribution, 35 days for the cloud voice usage counts, the secure
+    channel daily counts and the preview byte counts. Runs at startup and
+    then hourly."""
     await _purge_stale_ad_attribution(db)
     await _purge_old_cloud_voice_usage(db)
     await _purge_old_secure_channel_daily(db)
+    await _purge_old_preview_usage(db)
 
 
 async def _retention_purge_loop(db: Database) -> None:

@@ -304,6 +304,39 @@ export function antigravityKeyCapability(info: AgentVersionInfo | undefined): bo
 }
 
 /**
+ * `capabilities.agent_settings.previews` (PROTOCOL.md "Dev-server preview"):
+ * the agent has the "Allow previews" switch. Explicit `true` only.
+ */
+export function previewsSettingCapability(info: AgentVersionInfo | undefined): boolean {
+  return agentSettingsCapability(info, 'previews');
+}
+
+/**
+ * `capabilities.agent_settings.previews_strict`: the user can allow previews
+ * in strict mode, from an enrolled phone or at the computer. Explicit `true` only.
+ */
+export function previewsStrictCapability(info: AgentVersionInfo | undefined): boolean {
+  return agentSettingsCapability(info, 'previews_strict');
+}
+
+/**
+ * `capabilities.agent_settings.continue_interrupted_chats`: the agent has the
+ * "Continue interrupted chats after a restart" switch. Explicit `true` only.
+ */
+export function continueInterruptedChatsCapability(info: AgentVersionInfo | undefined): boolean {
+  return agentSettingsCapability(info, 'continue_interrupted_chats');
+}
+
+/**
+ * `capabilities.preview`: the agent can open dev-server previews
+ * (`/api/previews`). Explicit `true` only; an older agent gets the
+ * update text in the preview dialog.
+ */
+export function previewCapability(info: AgentVersionInfo | undefined): boolean {
+  return info?.capabilities.preview === true;
+}
+
+/**
  * `capabilities.custom_agent_types.local` (PROTOCOL.md "Custom agent types on
  * the agent"): the computer keeps its own custom agent types, and the client
  * reads and changes them there instead of in the account list. Explicit
@@ -381,10 +414,11 @@ export function gitCapabilities(info: AgentVersionInfo | undefined): GitCapabili
  * server decide then, but never send `chat` once they know it is unavailable.
  * `outdated` is an agent with no chat support at all; `unavailable` is one
  * that knows chat but cannot run this kind (no Node.js on the PC).
+ * `codeMode`: the kind's chat honours the `code_mode` launch option.
  */
 export type ChatSupport =
   | { kind: 'unknown' }
-  | { kind: 'available'; resume: boolean; live: boolean }
+  | { kind: 'available'; resume: boolean; live: boolean; codeMode: boolean }
   | { kind: 'outdated' }
   | { kind: 'unavailable' };
 
@@ -411,7 +445,17 @@ export function chatSupport(info: AgentVersionInfo | undefined, agentKind: strin
   }
   if (!Object.hasOwn(chat, agentKind)) return { kind: 'unavailable' };
   const entry = (chat as Record<string, unknown>)[agentKind];
-  const flag = (key: 'resume' | 'live') =>
+  const flag = (key: 'resume' | 'live' | 'code_mode') =>
     typeof entry === 'object' && entry !== null && (entry as Record<string, unknown>)[key] === true;
-  return { kind: 'available', resume: flag('resume'), live: flag('live') };
+  return {
+    kind: 'available',
+    resume: flag('resume'),
+    live: flag('live'),
+    codeMode: flag('code_mode'),
+  };
+}
+
+/** Whether a chat of the kind is known to honour `code_mode`; an older agent refuses it. */
+export function chatCodeMode(chat: ChatSupport | undefined): boolean {
+  return chat?.kind === 'available' && chat.codeMode;
 }

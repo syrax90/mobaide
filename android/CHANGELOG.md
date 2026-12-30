@@ -1,5 +1,52 @@
 # Android Changelog
 
+## [3.7.26](https://github.com/syrax90/mobaide/compare/android-v3.7.25...android-v3.7.26) (2026-12-24)
+
+
+### Features
+
+* **agent,server,android,ios,web:** allow dev-server previews on a strict computer with the user's consent ([#1252](https://github.com/syrax90/mobaide/issues/1252)) ([#1256](https://github.com/syrax90/mobaide/issues/1256)) ([ac435be](https://github.com/syrax90/mobaide/commit/ac435beb759badfd07a038545e676f979de737ca))
+* **agent,server,android,ios,web:** preview the computer's dev server through the relay ([#1041](https://github.com/syrax90/mobaide/issues/1041)) ([#1149](https://github.com/syrax90/mobaide/issues/1149)) ([c4f0f7e](https://github.com/syrax90/mobaide/commit/c4f0f7e9601dbf04b8a4a7e00ffccc61fc9eff03))
+* **android,ios,web:** stop open previews from the agent settings ([#1253](https://github.com/syrax90/mobaide/issues/1253)) ([7f600b0](https://github.com/syrax90/mobaide/commit/7f600b0aba75d52675e21f275f8987c7943536c1))
+
+
+### Bug Fixes
+
+* **agent,android,ios,web:** say that devices add needs administrator on Windows ([#1258](https://github.com/syrax90/mobaide/issues/1258)) ([830ee70](https://github.com/syrax90/mobaide/commit/830ee7070aed7b4cc368bf6f1e28d52a158989ff))
+
+## [3.7.25](https://github.com/syrax90/mobaide/compare/android-v3.7.24...android-v3.7.25) (2026-12-22)
+
+
+### Features
+
+* **agent,android,ios,web:** add a Refresh button to the base branch picker ([#1193](https://github.com/syrax90/mobaide/issues/1193)) ([b858a8a](https://github.com/syrax90/mobaide/commit/b858a8a3e8a20f54d0a7484f6e515a3df21b137e))
+* **agent,server,android,ios,web:** run Claude Code Mode in chat sessions ([#1192](https://github.com/syrax90/mobaide/issues/1192)) ([4908b58](https://github.com/syrax90/mobaide/commit/4908b58ba5d4f48334c37a04e78287b44a6cf8be))
+
+
+### Bug Fixes
+
+* **agent:** start Claude chats on Windows when npm installed Claude Code ([#1222](https://github.com/syrax90/mobaide/issues/1222)) ([bd30054](https://github.com/syrax90/mobaide/commit/bd3005410704f3ea695f5e1c898c26e9ed3a3a92))
+* **android:** count off-screen terminal rows once and drop another computer's outdated banner ([#1188](https://github.com/syrax90/mobaide/issues/1188)) ([17c5741](https://github.com/syrax90/mobaide/commit/17c5741b2ba39a6b8ffbe644d4c516af0e222157))
+
+## [3.7.24](https://github.com/syrax90/mobaide/compare/android-v3.7.23...android-v3.7.24) (2026-12-19)
+
+
+### Features
+
+* **agent,server,android,ios,web:** run OpenCode voice cleanup on the default provider's small model ([#1142](https://github.com/syrax90/mobaide/issues/1142)) ([8f2f28d](https://github.com/syrax90/mobaide/commit/8f2f28dc46aab5758469ef3d37fe8878e8377155))
+* **server,android,ios,web:** warn about Antigravity terms in the voice-cleanup notice ([#1140](https://github.com/syrax90/mobaide/issues/1140)) ([76a240e](https://github.com/syrax90/mobaide/commit/76a240ec1875a3466c55a55b26763ba86bf425c2))
+
+
+### Bug Fixes
+
+* **android:** block duplicate sign-in, sign-up and template saves, and keep auth navigation across rotation ([#1167](https://github.com/syrax90/mobaide/issues/1167)) ([3ebc694](https://github.com/syrax90/mobaide/commit/3ebc6949ab30f479dcae29e21cebe67f1ee8d2e9))
+* **android:** drop a token refresh that a disconnect, agent switch or upgrade gate superseded ([#1168](https://github.com/syrax90/mobaide/issues/1168)) ([bda884c](https://github.com/syrax90/mobaide/commit/bda884c65393eb3e98d05130a8c6826d0a37117b))
+* **android:** drop the agent list and template answers of a signed-out account ([#1158](https://github.com/syrax90/mobaide/issues/1158)) ([3c8bae5](https://github.com/syrax90/mobaide/commit/3c8bae5ac5b29935bad2c1ec323ea5c2512f13de))
+* **android:** keep the create wizard's navigation across a screen rotation ([#1174](https://github.com/syrax90/mobaide/issues/1174)) ([e0e7ddb](https://github.com/syrax90/mobaide/commit/e0e7ddb6ad3c6d4d2324f53c297ba5f1f7e5faa6))
+* **android:** stop the Auto Scan detail replaying its log on reconnect and keep the log following ([#1159](https://github.com/syrax90/mobaide/issues/1159)) ([6df9b0d](https://github.com/syrax90/mobaide/commit/6df9b0d50adc43df2f2d5a8db72e9a1d32122268))
+* **android:** undo a workspace swipe-delete with its current settings ([#1175](https://github.com/syrax90/mobaide/issues/1175)) ([cb473fd](https://github.com/syrax90/mobaide/commit/cb473fdf9dfc5ec41c847ac01240d2f3bec8474e))
+* **ios:** stop a late connection state from unsyncing the sessions list, and fix flaky CI tests ([#1180](https://github.com/syrax90/mobaide/issues/1180)) ([9a7606b](https://github.com/syrax90/mobaide/commit/9a7606b8021d387addd7027731cc7fb0907fd58d))
+
 ## [3.7.23](https://github.com/syrax90/mobaide/compare/android-v3.7.22...android-v3.7.23) (2026-12-14)
 
 

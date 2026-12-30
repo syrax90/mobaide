@@ -18,7 +18,8 @@ struct ClaudeOptionsModel: Codable, Equatable, Sendable {
     let debug: Bool
     // nil leaves Claude Code's view alone; the UI always sends true or false.
     let focus_mode: Bool?
-    // Claude Code's experimental Code Mode; the agent accepts it only with the terminal UI.
+    // Claude Code's experimental Code Mode. With the chat UI, an agent without
+    // capabilities.chat.claude.code_mode refuses it.
     let code_mode: Bool
 
     init(

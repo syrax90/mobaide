@@ -465,4 +465,149 @@ class AgentRepositoryTest {
 
         assertEquals(listOf("c", "a", "b", "d"), repo.observeAgents().value.map { it.agent_id })
     }
+
+    // ---- account boundary ------------------------------------------------------
+
+    @Test
+    fun refreshAgents_answerLandingAfterSignOut_isDropped_andReportsNoListRead() = runTest {
+        val (repo, api, store) = newFixture()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.listAgents(any()) } coAnswers {
+            gate.await()
+            listOf(agent("a-old"))
+        }
+
+        val refresh = async { repo.refreshAgents() }
+        runCurrent()
+        // Sign-out lands while the read is out.
+        every { store.getUserId() } returns null
+        repo.clear()
+        gate.complete(Unit)
+        refresh.await()
+
+        assertTrue(repo.observeAgents().value.isEmpty())
+        assertTrue(repo.observeListReads().replayCache.isEmpty())
+    }
+
+    @Test
+    fun refreshAgents_answerLandingAfterAnAccountSwitch_isDropped() = runTest {
+        val (repo, api, store) = newFixture()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.listAgents(any()) } coAnswers {
+            gate.await()
+            listOf(agent("a-old"))
+        }
+
+        val refresh = async { repo.refreshAgents() }
+        runCurrent()
+        every { store.getUserId() } returns "user-2"
+        gate.complete(Unit)
+        refresh.await()
+
+        assertTrue(repo.observeAgents().value.isEmpty())
+        assertTrue(repo.observeListReads().replayCache.isEmpty())
+    }
+
+    @Test
+    fun refreshAgents_success_reportsTheListReadOfTheAccount() = runTest {
+        val (repo, api) = newFixture()
+        coEvery { api.listAgents(any()) } returns listOf(agent("a-1"))
+
+        repo.refreshAgents()
+
+        assertEquals(listOf("user-1"), repo.observeListReads().replayCache)
+    }
+
+    @Test
+    fun refreshAgents_failureForTheSameAccount_reportsTheListRead_andThrows() = runTest {
+        val (repo, api) = newFixture()
+        coEvery { api.listAgents(any()) } throws IOException("offline")
+
+        try {
+            repo.refreshAgents()
+            fail("expected IOException")
+        } catch (e: IOException) {
+            assertEquals("offline", e.message)
+        }
+
+        assertEquals(listOf("user-1"), repo.observeListReads().replayCache)
+    }
+
+    @Test
+    fun refreshAgents_failureAfterAnAccountSwitch_throws_butReportsNoListRead() = runTest {
+        val (repo, api, store) = newFixture()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.listAgents(any()) } coAnswers {
+            gate.await()
+            throw IOException("offline")
+        }
+
+        val refresh = async { runCatching { repo.refreshAgents() } }
+        runCurrent()
+        every { store.getUserId() } returns "user-2"
+        gate.complete(Unit)
+
+        assertTrue(refresh.await().exceptionOrNull() is IOException)
+        assertTrue(repo.observeListReads().replayCache.isEmpty())
+    }
+
+    @Test
+    fun clear_emptiesTheList() = runTest {
+        val (repo, api) = newFixture()
+        coEvery { api.listAgents(any()) } returns listOf(agent("a"), agent("b"))
+        repo.refreshAgents()
+
+        repo.clear()
+
+        assertTrue(repo.observeAgents().value.isEmpty())
+    }
+
+    @Test
+    fun clear_whileAnOrderSaveIsOut_theSavesAnswerDoesNotLand() = runTest {
+        // Same user id on both sides: only the order generation that clear()
+        // bumps tells the late answer apart.
+        val (repo, api) = newFixture()
+        coEvery { api.listAgents(any()) } returns listOf(agent("a"), agent("b"), agent("c"))
+        repo.refreshAgents()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.putAgentOrder(any(), any()) } coAnswers {
+            gate.await()
+            secondArg<List<String>>().map { agent(it) }
+        }
+
+        val save = async { repo.reorderAgents(listOf("c", "b", "a")) }
+        runCurrent()
+        repo.clear()
+        gate.complete(Unit)
+        save.await()
+
+        assertTrue(repo.observeAgents().value.isEmpty())
+    }
+
+    @Test
+    fun clear_aSaveQueuedBehindOneThatIsOut_isNeverSent() = runTest {
+        val (repo, api) = newFixture()
+        coEvery { api.listAgents(any()) } returns listOf(agent("a"), agent("b"), agent("c"))
+        repo.refreshAgents()
+        val gate = CompletableDeferred<Unit>()
+        val sent = mutableListOf<List<String>>()
+        coEvery { api.putAgentOrder(any(), any()) } coAnswers {
+            val ids = secondArg<List<String>>()
+            sent += ids
+            gate.await()
+            ids.map { agent(it) }
+        }
+
+        val first = async { repo.reorderAgents(listOf("b", "a", "c")) }
+        runCurrent()
+        val second = async { repo.reorderAgents(listOf("c", "b", "a")) }
+        runCurrent()
+        repo.clear()
+        gate.complete(Unit)
+        first.await()
+        second.await()
+
+        assertEquals(listOf(listOf("b", "a", "c")), sent)
+        assertTrue(repo.observeAgents().value.isEmpty())
+    }
 }

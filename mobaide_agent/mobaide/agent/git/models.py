@@ -68,6 +68,15 @@ class GitItemsQuery(BaseModel):
     remote: bool = False
 
 
+class WorktreeBasesQuery(BaseModel):
+    """Query string of ``GET /worktree-bases``: ``refresh`` fetches the
+    remotes even when a fetch younger than 30 s or a timeout backoff would
+    skip it. Parsed here so the relay accepts the same boolean spellings as
+    FastAPI and answers the same 422."""
+
+    refresh: bool = False
+
+
 class GitDeleteItem(BaseModel):
     """One item in a delete request.
 
@@ -204,8 +213,11 @@ class WorktreeBasesResponse(BaseModel):
     screen. ``default`` is the repository's default branch (``origin/HEAD``
     first) and ``last_used`` the base of the last worktree created in this
     workspace; both are ``null`` or a ``ref`` present in ``refs``. Clients
-    preselect ``last_used``, then ``default``."""
+    preselect ``last_used``, then ``default``. ``fetch_failed`` is true when the
+    remotes could not be fetched for this reply, so the remote branches are
+    the ones of the last successful fetch."""
 
     default: str | None
     last_used: str | None
     refs: list[WorktreeBaseRef]
+    fetch_failed: bool = False

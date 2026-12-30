@@ -5,11 +5,13 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from mobaide.linear.worktree import (
+    BranchDeleteError,
     WorktreeCreationError,
     WorktreeManager,
     WorktreeResult,
@@ -307,6 +309,19 @@ class TestWorktreeManager:
         success = await manager.cleanup_worktree("/some/path", str(tmp_path))
         assert success is True
 
+    @patch("mobaide.linear.worktree._run_git")
+    async def test_cleanup_of_a_missing_path_fails_when_worktrees_cannot_be_listed(
+        self, mock_git, manager, tmp_path
+    ):
+        mock_git.return_value = (128, "", "fatal: not a git repository")
+
+        removed = await manager.cleanup_worktree(str(tmp_path / "gone"), str(tmp_path))
+
+        assert removed is False
+        assert [c.args[:2] for c in mock_git.await_args_list] == [
+            ("worktree", "remove"), ("worktree", "list"),
+        ]
+
 
 @requires_git
 class TestCreateWorktreeReopensBranchWorktree:
@@ -408,3 +423,113 @@ async def test_unforced_cleanup_keeps_a_worktree_with_uncommitted_work(tmp_path,
 
     assert removed is not dirty
     assert os.path.isdir(linked) is dirty
+
+
+@requires_git
+class TestWorktreeDeletedByHand:
+    """Real-git coverage for a linked worktree whose folder was deleted by
+    hand: a prune frees its branch for deletion, and a cleanup of a worktree
+    git no longer knows counts as done instead of failing every cycle."""
+
+    @pytest.fixture
+    def repo(self, tmp_path):
+        return init_repo(str(tmp_path / "project"))
+
+    @pytest.fixture
+    def manager(self, tmp_path):
+        return WorktreeManager(
+            worktrees_dir=str(tmp_path / "worktrees"),
+            legacy_worktree_base="mobaide_worktree",
+            branch_prefix="feature/mobaide",
+            main_branch="main",
+        )
+
+    @staticmethod
+    def _deleted_worktree(repo: str, tmp_path, branch: str = "feat") -> str:
+        linked = str(tmp_path / "worktrees" / branch)
+        run_git_sync(repo, "worktree", "add", "-q", "-b", branch, linked)
+        shutil.rmtree(linked)
+        return linked
+
+    @pytest.mark.parametrize("force", [False, True], ids=["-d", "-D"])
+    async def test_prune_frees_the_branch_of_a_deleted_worktree(
+        self, repo, manager, tmp_path, force
+    ):
+        self._deleted_worktree(repo, tmp_path)
+        with pytest.raises(BranchDeleteError) as refused:
+            await manager.delete_branch(repo, "feat", force=force)
+        assert "worktree" in refused.value.stderr
+
+        await manager.prune_worktrees(repo)
+        await manager.delete_branch(repo, "feat", force=force)
+
+        assert [b.name for b in await manager.list_branches(repo)] == ["main"]
+        assert len(await manager.list_worktrees(repo)) == 1
+
+    async def test_prune_keeps_worktrees_whose_folder_exists(self, repo, manager, tmp_path):
+        live = str(tmp_path / "worktrees" / "live")
+        run_git_sync(repo, "worktree", "add", "-q", "-b", "live", live)
+        self._deleted_worktree(repo, tmp_path)
+
+        await manager.prune_worktrees(repo)
+
+        paths = [os.path.realpath(wt.path) for wt in await manager.list_worktrees(repo)]
+        assert paths == [os.path.realpath(repo), os.path.realpath(live)]
+        assert os.path.isdir(live)
+
+    async def test_prune_outside_a_repository_does_not_raise(self, manager, tmp_path):
+        plain = tmp_path / "plain"
+        plain.mkdir()
+
+        await manager.prune_worktrees(str(plain))
+
+    @pytest.mark.parametrize("force", [True, False], ids=["forced", "unforced"])
+    async def test_cleanup_of_a_deleted_and_pruned_worktree_counts_as_removed(
+        self, repo, manager, tmp_path, force
+    ):
+        linked = self._deleted_worktree(repo, tmp_path)
+        run_git_sync(repo, "worktree", "prune")
+
+        assert await manager.cleanup_worktree(linked, repo, force=force) is True
+
+    async def test_cleanup_of_a_deleted_but_registered_worktree_removes_the_registration(
+        self, repo, manager, tmp_path
+    ):
+        linked = self._deleted_worktree(repo, tmp_path)
+
+        assert await manager.cleanup_worktree(linked, repo) is True
+        assert len(await manager.list_worktrees(repo)) == 1
+
+    @pytest.mark.parametrize("spelling", [
+        "canonical",
+        "dot-segment",
+        pytest.param("symlinked-parent", marks=pytest.mark.skipif(
+            sys.platform == "win32", reason="directory symlinks need privileges on Windows",
+        )),
+    ])
+    async def test_cleanup_fails_while_git_still_lists_the_deleted_worktree(
+        self, repo, manager, tmp_path, spelling
+    ):
+        linked = str(tmp_path / "worktrees" / "feat")
+        run_git_sync(repo, "worktree", "add", "-q", "-b", "feat", linked)
+        run_git_sync(repo, "worktree", "lock", linked)
+        shutil.rmtree(linked)
+        if spelling == "dot-segment":
+            linked = os.path.join(str(tmp_path / "worktrees"), ".", "feat")
+        elif spelling == "symlinked-parent":
+            alias = tmp_path / "alias"
+            alias.symlink_to(tmp_path / "worktrees", target_is_directory=True)
+            linked = str(alias / "feat")
+
+        assert await manager.cleanup_worktree(linked, repo) is False
+        assert len(await manager.list_worktrees(repo)) == 2
+
+    async def test_cleanup_leaves_an_existing_folder_that_is_not_a_worktree(
+        self, repo, manager, tmp_path
+    ):
+        folder = tmp_path / "worktrees" / "not-a-worktree"
+        folder.mkdir(parents=True)
+        (folder / "notes.txt").write_text("keep me", encoding="utf-8")
+
+        assert await manager.cleanup_worktree(str(folder), repo) is False
+        assert (folder / "notes.txt").read_text(encoding="utf-8") == "keep me"

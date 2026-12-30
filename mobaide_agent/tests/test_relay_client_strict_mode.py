@@ -179,6 +179,7 @@ class TestTunnelAuth:
 
         assert json.loads(ws.send.call_args[0][0])["capabilities"] == {
             "custom_agent_types": True,
+            "preview": True,
             "secure_channel": True,
             "device_orders": True,
             "approval_tickets": True,
@@ -210,6 +211,7 @@ class TestTunnelAuth:
 
         assert json.loads(ws.send.call_args[0][0])["capabilities"] == {
             "custom_agent_types": True,
+            "preview": True,
             "strict_mode": True,
         }
         assert (await tunnel.control())["status"] == 403

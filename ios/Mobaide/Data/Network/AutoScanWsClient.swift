@@ -27,7 +27,7 @@ struct ParsedScanEvent: Equatable, Sendable {
 /// program order. `WebSocketCore.disconnect()` does not finish `core.events`,
 /// so cancelling the task — not merely disconnecting — is what unblocks the loop.
 ///
-/// **The `resume_from_seq` fix (vs Android).** The per-workspace wire cursor
+/// **The `resume_from_seq` cursor.** The per-workspace wire cursor
 /// `lastSeqByWorkspace` is seeded from `resumeFromSeq` and advanced on every
 /// inbound event — snapshot-buffered **and** live. The subscribe frame is
 /// rebuilt from that **live** cursor on **every** `.connected` (the socket

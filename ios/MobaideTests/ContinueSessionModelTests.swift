@@ -15,13 +15,19 @@ final class ContinueSessionModelTests: XCTestCase {
         StubURLProtocol.reset()
     }
 
-    private func page(_ rows: [String], canDelete: Bool?) -> String {
+    private func page(_ rows: [String], canDelete: Bool?, nextCursor: String? = nil) -> String {
         let flag = canDelete.map { #","can_delete":\#($0)"# } ?? ""
-        return #"{"sessions":[\#(rows.joined(separator: ","))],"next_cursor":null\#(flag)}"#
+        let cursor = nextCursor.map { #""\#($0)""# } ?? "null"
+        return #"{"sessions":[\#(rows.joined(separator: ","))],"next_cursor":\#(cursor)\#(flag)}"#
     }
 
-    private func loadedModel(_ rows: [String], canDelete: Bool?, kind: String = "claude") async -> ContinueSessionModel {
-        StubURLProtocol.enqueue(status: 200, body: page(rows, canDelete: canDelete))
+    private func loadedModel(
+        _ rows: [String],
+        canDelete: Bool?,
+        kind: String = "claude",
+        nextCursor: String? = nil
+    ) async -> ContinueSessionModel {
+        StubURLProtocol.enqueue(status: 200, body: page(rows, canDelete: canDelete, nextCursor: nextCursor))
         let client = HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
         let agentAPI = AgentAPI(
             baseURL: { "http://agent.example.com" },
@@ -81,5 +87,22 @@ final class ContinueSessionModelTests: XCTestCase {
         XCTAssertEqual(model.rows.map(\.session_id), ["a"])
         XCTAssertEqual(model.deleteError, "This session is open in a Mobaide chat. Close the chat first.")
         XCTAssertFalse(model.deleting)
+    }
+
+    func testASuccessfulLoadMoreClearsTheErrorOfAFailedOne() async throws {
+        let model = await loadedModel([Self.closedRow], canDelete: true, nextCursor: "c1")
+        StubURLProtocol.enqueue(status: 500, body: "")
+
+        await model.loadMore()
+        XCTAssertNotNil(model.error)
+        XCTAssertEqual(model.nextCursor, "c1", "a failed page keeps its cursor for the retry")
+
+        StubURLProtocol.enqueue(status: 200, body: page([Self.otherRow], canDelete: true))
+        await model.loadMore()
+
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.rows.map(\.session_id), ["a", "b"])
+        XCTAssertNil(model.nextCursor)
+        XCTAssertFalse(model.loadingMore)
     }
 }

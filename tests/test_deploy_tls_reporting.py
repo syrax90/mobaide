@@ -94,7 +94,7 @@ def _preflight_output(
         "invoke_ssh",
         lambda script: deploy_central.SshResult(0, stdout),
     )
-    _, warnings = deploy_central.remote_preflight("CloudflareOrigin")
+    _, warnings, _ = deploy_central.remote_preflight("CloudflareOrigin")
     return warnings, capsys.readouterr().out
 
 
@@ -225,6 +225,83 @@ class TestRemotePreflightOriginReassurances:
         assert SHADOW_OK not in out
         assert PAIR_OK not in out
 
+PREVIEW_SAN_LINE = (
+    "PREVIEW_SANS=X509v3 Subject Alternative Name:      "
+    "DNS:*.previews.example.dev, DNS:previews.example.dev "
+)
+
+
+def _preview_preflight(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *facts: str,
+) -> tuple[str | None, list[tls_preflight.TlsWarning], str]:
+    """Run ``remote_preflight`` in LetsEncrypt mode (no origin cert facts)
+    against a canned remote stdout."""
+    stdout = "\n".join(("USER=deploy", *facts, "OK"))
+    monkeypatch.setattr(
+        deploy_central,
+        "invoke_ssh",
+        lambda script: deploy_central.SshResult(0, stdout),
+    )
+    _, warnings, domain = deploy_central.remote_preflight("LetsEncrypt")
+    return domain, warnings, capsys.readouterr().out
+
+
+class TestRemotePreflightPreviewSite:
+    """The preview site is installed only for a domain of its own with a
+    certificate pair present; the domain the deploy returns is the switch."""
+
+    def test_a_wildcard_for_the_preview_domain_installs_the_site_without_a_finding(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        domain, warnings, out = _preview_preflight(
+            monkeypatch, capsys,
+            "PREVIEW_DOMAIN=Previews.Example.Dev",
+            "PREVIEW_PRESENT=1",
+            PREVIEW_SAN_LINE,
+            "PREVIEW_CERT_PUB=8f4e1c",
+            "PREVIEW_KEY_PUB=8f4e1c",
+        )
+        assert domain == "previews.example.dev"
+        assert warnings == []
+        assert "Preview cert for *.previews.example.dev present" in out
+
+    def test_missing_preview_pems_leave_the_site_out(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        domain, warnings, out = _preview_preflight(
+            monkeypatch, capsys,
+            "PREVIEW_DOMAIN=previews.example.dev",
+            "PREVIEW_CERT_MISSING=1",
+        )
+        assert domain is None
+        assert [w.kind for w in warnings] == ["absent"]
+        assert "NOT installed" in out
+
+    def test_no_preview_domain_is_no_site_and_no_finding(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        domain, warnings, _ = _preview_preflight(monkeypatch, capsys)
+        assert (domain, warnings) == (None, [])
+
+    @pytest.mark.parametrize(
+        "value", ["mobaide.com", "previews.mobaide.com", "previews.example.dev:8443", "a b"]
+    )
+    def test_a_domain_the_relay_refuses_stops_the_deploy_first(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], value: str
+    ) -> None:
+        with pytest.raises(deploy_central.DeployError):
+            _preview_preflight(
+                monkeypatch, capsys,
+                f"PREVIEW_DOMAIN={value}",
+                "PREVIEW_PRESENT=1",
+                PREVIEW_SAN_LINE,
+                "PREVIEW_CERT_PUB=8f4e1c",
+                "PREVIEW_KEY_PUB=8f4e1c",
+            )
+
+
 class TestRunReprintsOutstandingWarnings:
     """The tail re-print is the whole compensating control for TLS findings warning instead
     of failing the deploy. ``print_summary`` runs only on the fully successful path, so
@@ -291,7 +368,7 @@ class TestDeployRollbackBoundary:
         ):
             monkeypatch.setattr(deploy_central, name, lambda *a, **k: None)
         monkeypatch.setattr(
-            deploy_central, "remote_preflight", lambda tls_mode: ("deploy", [])
+            deploy_central, "remote_preflight", lambda tls_mode: ("deploy", [], None)
         )
         monkeypatch.setattr(deploy_central, "resolve_tag", lambda: "abc1234")
         monkeypatch.setattr(deploy_central, "invoke_ssh", _explodes("invoke_ssh"))
@@ -331,7 +408,7 @@ class TestDeployRollbackBoundary:
         error: Exception,
         headline: str,
     ) -> None:
-        monkeypatch.setattr(deploy_central, "compose_up", lambda tls_mode, skip: 0)
+        monkeypatch.setattr(deploy_central, "compose_up", lambda tls_mode, skip, preview_domain: 0)
         monkeypatch.setattr(deploy_central, "wait_http", _explodes_with(error))
 
         assert deploy_central._run_deploy(self._args(), []) == deploy_central.EXIT_HEALTH_UNCONFIRMED
@@ -348,7 +425,7 @@ class TestDeployRollbackBoundary:
     def test_a_failed_compose_up_still_rolls_back(
         self, monkeypatch: pytest.MonkeyPatch, rollbacks: list[None]
     ) -> None:
-        monkeypatch.setattr(deploy_central, "compose_up", lambda tls_mode, skip: 1)
+        monkeypatch.setattr(deploy_central, "compose_up", lambda tls_mode, skip, preview_domain: 1)
         monkeypatch.setattr(deploy_central, "wait_http", _explodes("wait_http"))
 
         assert deploy_central._run_deploy(self._args(), []) == 1
@@ -361,7 +438,7 @@ class TestDeployRollbackBoundary:
         server, so swapping ``central_server.prev`` in would roll back a deploy
         this run never made.
         """
-        monkeypatch.setattr(deploy_central, "compose_up", lambda tls_mode, skip: 1)
+        monkeypatch.setattr(deploy_central, "compose_up", lambda tls_mode, skip, preview_domain: 1)
         monkeypatch.setattr(deploy_central, "wait_http", _explodes("wait_http"))
 
         assert deploy_central._run_deploy(self._args("--skip-build"), []) == 1
@@ -456,6 +533,7 @@ class TestRunTlsDiagnosisGuards:
             lambda mode: (
                 "deploy",
                 [tls_preflight.TlsWarning("shadow", "headline", ())],
+                None,
             ),
         )
         assert deploy_central.run_tls_diagnosis("CloudflareOrigin") == 1

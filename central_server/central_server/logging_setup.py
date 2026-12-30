@@ -5,6 +5,7 @@ and QueueHandler/QueueListener for async-safe I/O.
 """
 from __future__ import annotations
 
+import contextvars
 import logging
 import logging.handlers
 import queue
@@ -88,6 +89,19 @@ def clear_request_context() -> None:
 
 _listener: logging.handlers.QueueListener | None = None
 
+# True for the whole task of a request to a preview host.
+# uvicorn's own lines about such a request, such as the WebSocket handshake
+# line with its path, are dropped: no preview path, query or header may reach
+# a log.
+PREVIEW_REQUEST: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "preview_request", default=False
+)
+
+
+class _PreviewRequestFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not PREVIEW_REQUEST.get()
+
 
 class _RawQueueHandler(logging.handlers.QueueHandler):
     def prepare(self, record: logging.LogRecord) -> logging.LogRecord:
@@ -170,6 +184,8 @@ def configure_logging(config: CentralServerConfig) -> None:
             uv_logger.removeHandler(h)
         uv_logger.propagate = True
         uv_logger.setLevel(level)
+        if not any(isinstance(f, _PreviewRequestFilter) for f in uv_logger.filters):
+            uv_logger.addFilter(_PreviewRequestFilter())
 
 
 def shutdown_logging() -> None:

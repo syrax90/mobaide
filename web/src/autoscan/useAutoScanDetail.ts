@@ -94,7 +94,7 @@ export function useAutoScanDetail(agentId: string, workspaceName: string): AutoS
 
   // The live reduction cursor, read at connect time so a reconnect resumes from
   // the true high-water mark rather than the value captured when the screen
-  // mounted. Freezing that capture is half of the Android bug (CLA-119).
+  // mounted.
   const stateRef = useRef(state);
   stateRef.current = state;
   const channelRef = useRef<AutoScanChannel | null>(null);
