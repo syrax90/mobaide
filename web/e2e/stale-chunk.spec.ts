@@ -33,9 +33,10 @@ test('a tab from before a release opens a session after one reload', async ({ pa
 
   // The release removed the chunk names that this document knows, and the web
   // server answers a missing file with index.html. A new document has new names.
+  // Counted by request: the new page can ask for the chunk before `domcontentloaded`.
   let documents = 0;
-  page.on('domcontentloaded', () => {
-    documents += 1;
+  page.on('request', (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents += 1;
   });
   await page.route('**/assets/SessionRoute-*.js', (route) =>
     documents === 0
