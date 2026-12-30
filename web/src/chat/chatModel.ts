@@ -245,6 +245,12 @@ export class ChatSessionModel {
     return true;
   }
 
+  /** Whether the composer holds something unsent, counting images still being prepared. */
+  hasDraft(): boolean {
+    const { draftImages, preparingImages } = this.store.getState();
+    return this.draft.trim() !== '' || draftImages.length > 0 || preparingImages > 0;
+  }
+
   /** Whether the session is known to be over, so the model can go once off screen. */
   isGone(): boolean {
     return this.evicted || this.store.getState().gone;

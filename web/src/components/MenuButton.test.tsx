@@ -219,6 +219,23 @@ describe('MenuButton opening', () => {
 
     expect(trigger()).toHaveAttribute('aria-expanded', 'true');
   });
+
+  it('stays open while a pane beside its trigger scrolls', () => {
+    // A chat that follows the agent's output scrolls itself at every new line.
+    render(
+      <>
+        <div role="region" aria-label="Conversation" />
+        <MenuButton label="More options" groups={[{ id: 'git', label: 'Git', items: gitItems() }]}>
+          ⋯
+        </MenuButton>
+      </>,
+    );
+    fireEvent.click(trigger());
+
+    fireEvent.scroll(screen.getByRole('region'));
+
+    expect(trigger()).toHaveAttribute('aria-expanded', 'true');
+  });
 });
 
 describe('MenuButton key walk', () => {

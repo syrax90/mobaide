@@ -204,14 +204,15 @@ function UsageButton({ context, alert, meters, now }: UsageButtonProps) {
   const [position, setPosition] = useState<CSSProperties>({});
   // A press on the trigger light-dismisses the popover before the click lands.
   const openAtPress = useRef(false);
-  // The top bar scrolls sideways without a light dismiss (as in MenuButton).
+  // The top bar scrolls sideways without a light dismiss; a scroll that does
+  // not move the trigger keeps the popover open (as in MenuButton).
   useEffect(() => {
     if (!open) return;
     const onScroll = (event: Event): void => {
-      const popover = popoverRef.current;
-      if (popover === null) return;
-      if (event.target instanceof Node && popover.contains(event.target)) return;
-      popover.hidePopover();
+      const button = triggerRef.current;
+      if (button === null) return;
+      if (!(event.target instanceof Node) || !event.target.contains(button)) return;
+      popoverRef.current?.hidePopover();
     };
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });
     return () => {
