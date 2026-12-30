@@ -174,8 +174,10 @@ fun AppNavigation(
             LoginScreen(
                 viewModel = hiltViewModel(),
                 onLoginSuccess = {
+                    // The whole stack: a sign-in screen left under the agent list
+                    // would take the notice of the next forced sign-out.
                     navController.navigate(Routes.AGENT_LIST) {
-                        popUpTo(Routes.LOGIN) { inclusive = true }
+                        popUpTo(0) { inclusive = true }
                     }
                 },
                 onVerificationRequired = { email ->
@@ -224,7 +226,7 @@ fun AppNavigation(
                 viewModel = hiltViewModel(),
                 onRegisterSuccess = {
                     navController.navigate(Routes.AGENT_LIST) {
-                        popUpTo(Routes.REGISTER) { inclusive = true }
+                        popUpTo(0) { inclusive = true }
                     }
                 },
                 onVerificationRequired = { email ->

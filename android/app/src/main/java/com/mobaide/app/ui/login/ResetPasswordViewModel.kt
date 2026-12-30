@@ -7,9 +7,9 @@ import com.mobaide.app.data.repository.passwordLengthError
 import com.mobaide.app.data.repository.PasswordResetOutcome
 import com.mobaide.app.data.repository.ResetPasswordError
 import com.mobaide.app.data.repository.ResetPasswordFailure
+import com.mobaide.app.ui.util.cooldownCountdown
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -156,11 +156,8 @@ class ResetPasswordViewModel @Inject constructor(
         if (seconds <= 0) return
         _uiState.update { it.copy(cooldownSeconds = seconds) }
         cooldownJob = viewModelScope.launch {
-            var remaining = seconds
-            while (remaining > 0) {
-                delay(1000)
-                remaining--
-                _uiState.update { it.copy(cooldownSeconds = remaining) }
+            cooldownCountdown(seconds).collect { left ->
+                _uiState.update { it.copy(cooldownSeconds = left) }
             }
         }
     }

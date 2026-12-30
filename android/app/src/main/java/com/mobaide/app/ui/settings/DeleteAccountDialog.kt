@@ -7,9 +7,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import com.mobaide.app.ui.common.pixel.PixelAlertDialog
 import com.mobaide.app.ui.common.pixel.PixelBlinkCursor
 import com.mobaide.app.ui.common.pixel.PixelRadio
@@ -159,7 +161,8 @@ private fun ExplainBody(
     onChoosePassword: () -> Unit,
     onChooseGoogle: () -> Unit,
 ) {
-    Column {
+    // The scroll container clips; the padding keeps the shadow of the last button.
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 4.dp)) {
         Text(
             text = "You're about to delete:",
             style = MaterialTheme.typography.bodyMedium,
@@ -281,7 +284,7 @@ private fun ReAuthPasswordBody(
     state: DeleteAccountDialogState.ReAuthPassword,
     onPasswordChange: (String) -> Unit,
 ) {
-    Column {
+    Column(Modifier.verticalScroll(rememberScrollState())) {
         Text("Enter your current password to confirm:")
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
@@ -308,7 +311,7 @@ private fun ReAuthPasswordBody(
 
 @Composable
 private fun ReAuthGoogleBody(state: DeleteAccountDialogState.ReAuthGoogle) {
-    Column {
+    Column(Modifier.verticalScroll(rememberScrollState())) {
         Text(
             text = "Tap below to re-verify with Google. A fresh sign-in is required — " +
                 "your existing session alone is not enough to confirm this destructive action.",
@@ -330,7 +333,7 @@ private fun ConfirmEmailBody(
     state: DeleteAccountDialogState.ConfirmEmail,
     onTypedEmailChange: (String) -> Unit,
 ) {
-    Column {
+    Column(Modifier.verticalScroll(rememberScrollState())) {
         if (state.mode == DeletionMode.Immediate) {
             Text(
                 text = "Final step — this will purge your account immediately.",

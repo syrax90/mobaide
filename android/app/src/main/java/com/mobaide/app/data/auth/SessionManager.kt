@@ -176,6 +176,17 @@ class SessionManager @Inject constructor(
     )
     val sessionEvents: SharedFlow<InvalidationReason> = _sessionEvents.asSharedFlow()
 
+    /**
+     * True from the moment the user asks, on this device, to delete the
+     * account. The relay closes the user channel with 4010 before it answers
+     * that request, and the close looks the same as a removal by an admin, so
+     * [invalidateUserSession] then signs out without a notice. The caller sets
+     * it back when the server did not accept the request; [markUserLoggedIn]
+     * clears it for the next account.
+     */
+    @Volatile
+    var ownDeletionInFlight: Boolean = false
+
     private fun resolveInitialState(): AuthState = when {
         userIdentityStore.isUserLoggedIn() && tokenStore.isLoggedIn() -> AuthState.FullyConnected
         userIdentityStore.isUserLoggedIn() -> AuthState.UserOnly
@@ -205,7 +216,18 @@ class SessionManager @Inject constructor(
         // and is the documented mechanism for this use case
         // (https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-mutable-shared-flow/reset-replay-cache.html).
         _sessionEvents.resetReplayCache()
+        ownDeletionInFlight = false
         _authState.value = AuthState.UserOnly
+    }
+
+    /**
+     * The login screen has the reason. The replay cache would give it again to
+     * each later LoginViewModel of the same signed-out period, so "session
+     * expired" would show after a finished password reset.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun consumeSessionEvent() {
+        _sessionEvents.resetReplayCache()
     }
 
     /** Mark the agent connection as established after tokens have been persisted to [TokenStore]. */
@@ -307,8 +329,9 @@ class SessionManager @Inject constructor(
         _authState.value = AuthState.Unauthenticated
         cancelInFlightRefresh()
         when (reason) {
-            is InvalidationReason.TokenRejected,
-            is InvalidationReason.AccountRemoved -> _sessionEvents.tryEmit(reason)
+            is InvalidationReason.TokenRejected -> _sessionEvents.tryEmit(reason)
+            is InvalidationReason.AccountRemoved ->
+                if (!ownDeletionInFlight) _sessionEvents.tryEmit(reason)
             is InvalidationReason.Manual -> Unit
         }
     }
