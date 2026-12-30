@@ -16,7 +16,6 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,9 +32,9 @@ import androidx.compose.ui.unit.dp
 import com.mobaide.app.data.network.dto.GitItem
 import com.mobaide.app.data.network.dto.GitRepoInfo
 import com.mobaide.app.data.network.dto.GitStatusResponse
-import com.mobaide.app.ui.common.pixel.PixelBottomSheet
 import com.mobaide.app.ui.common.pixel.PixelButton
 import com.mobaide.app.ui.common.pixel.PixelButtonStyle
+import com.mobaide.app.ui.common.pixel.PixelFormSheet
 import com.mobaide.app.ui.common.pixel.PixelTextFieldDefaults
 import com.mobaide.app.ui.theme.ChromeFontFamily
 import com.mobaide.app.ui.theme.MobaideTheme
@@ -55,7 +54,6 @@ const val GIT_REBASE_SUBMIT_TAG = "git_rebase_submit"
  * make git refuse to start is explained up front and keeps the button
  * disabled; the agent still decides.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GitRebaseSheet(
     state: RebaseSheetState,
@@ -63,12 +61,9 @@ internal fun GitRebaseSheet(
     onDismiss: () -> Unit,
     onRebase: (onto: String) -> Unit,
 ) {
-    PixelBottomSheet(
-        onDismissRequest = { if (!state.starting) onDismiss() },
-        sheetState = rememberModalBottomSheetState(
-            skipPartiallyExpanded = true,
-            confirmValueChange = { !state.starting },
-        ),
+    PixelFormSheet(
+        busy = state.starting,
+        onDismiss = onDismiss,
         modifier = Modifier.testTag(GIT_REBASE_SHEET_TAG),
     ) {
         GitRebaseForm(state = state, status = status, onDismiss = onDismiss, onRebase = onRebase)

@@ -1,6 +1,7 @@
 package com.mobaide.app.ui.terminal.git
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -14,6 +15,7 @@ import com.mobaide.app.data.network.dto.GitCommitAuthor
 import com.mobaide.app.data.network.dto.GitCommitHead
 import com.mobaide.app.ui.theme.MobaideTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -149,6 +151,16 @@ class GitCommitFormTest {
         composeRule.onNodeWithTag(GIT_COMMIT_AMEND_TAG).assertIsNotEnabled()
         composeRule.onNodeWithText("Cancel", ignoreCase = true).assertIsNotEnabled().performClick()
         assertEquals(0, dismissed)
+    }
+
+    @Test
+    fun longHookOutput_scrollsInItsOwnBox() {
+        val output = (1..60).joinToString("\n") { "hook line $it" }
+        setContent(ready().copy(error = CommitError("A commit hook failed.", output)))
+
+        val scroll = composeRule.onNodeWithText(output).fetchSemanticsNode()
+            .config[SemanticsProperties.VerticalScrollAxisRange]
+        assertTrue("nothing to scroll to", scroll.maxValue() > 0f)
     }
 
     @Test
