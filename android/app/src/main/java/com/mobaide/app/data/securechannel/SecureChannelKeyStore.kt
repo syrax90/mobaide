@@ -140,8 +140,8 @@ class SecureChannelKeyStore(context: Context) {
 
     /**
      * Deletes the device key, every pinned agent key and every approval
-     * ticket of one account. The write is synchronous and checked: a sign-out
-     * must not leave keys behind.
+     * ticket of one account. The write is synchronous and checked: an account
+     * deletion must not leave keys behind.
      */
     fun deleteAccount(userId: String): Unit = synchronized(WRITE_LOCK) {
         val agentKeys = agentKeyPrefix(userId)

@@ -33,7 +33,7 @@ sealed interface EnrolmentCodeCheck {
  * mints the agent token, opens one `requests` secure connection with the agent
  * key of the code and the pairing secret in the open request, and pins the key
  * only after the open result `ok`. It reads the device key and never makes
- * one: after a sign-out there is none, and the enrolment fails.
+ * one: with none, or after a sign-out, the enrolment fails.
  *
  * The secret and the code go nowhere else: not to a log and not to storage.
  */

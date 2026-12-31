@@ -122,7 +122,7 @@ struct SecureEnrolment: Sendable {
         else { return .failed(.signedOut) }
 
         // The device key is only read here. Sign-in and app start make it; a
-        // key made here could come back after a sign-out deleted it.
+        // key made here could come back after an account deletion took it.
         let deviceKey: X25519KeyPair
         do {
             // The question is for the device: a different key that any

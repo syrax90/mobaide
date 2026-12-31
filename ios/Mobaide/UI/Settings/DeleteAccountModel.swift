@@ -197,7 +197,7 @@ final class DeleteAccountModel {
 
     /// Android `submitDelete`: exact case-sensitive email match gates the
     /// request; on success clear the local session immediately (do NOT wait for
-    /// the WS-4010 close — `userLogout` is idempotent, so a late 4010 is a
+    /// the WS-4010 close — the teardown is idempotent, so a late 4010 is a
     /// harmless no-op).
     func submit() async {
         guard case .confirmEmail(let mode, let typedEmail, let credential, _, let submitting) = step, !submitting else {
@@ -223,7 +223,7 @@ final class DeleteAccountModel {
 
         switch outcome {
         case .submitted:
-            await authRepository.userLogout(rememberedUserId: userId)
+            await authRepository.logoutDeletedAccount(userId: userId)
             step = .hidden
         case .forbidden:
             failConfirm(mode, typedEmail, credential, "This account cannot be self-deleted (seed admin).")

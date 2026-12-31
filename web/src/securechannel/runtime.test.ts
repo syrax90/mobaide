@@ -173,7 +173,7 @@ describe('resolveAgentSecurity', () => {
 });
 
 describe('the keys of an account', () => {
-  it('are gone for a sign-in that follows a sign-out at once', async () => {
+  it('are gone for a sign-in that follows an account deletion at once', async () => {
     const { store, session } = install();
     await store.pinAgentKey(USER, AGENT, await agentKey());
     expect((await resolveAgentSecurity(AGENT)).mode).toBe('secure');

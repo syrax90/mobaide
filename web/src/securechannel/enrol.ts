@@ -86,8 +86,8 @@ async function enrol(request: EnrolRequest): Promise<EnrolResult> {
   const { agentId } = request;
   const agentKey = keyFromHex(request.agentKey);
   if (agentKey === null) return { kind: 'failed', reason: 'handshakeFailed' };
-  // Read only: sign-in and startup make the device key. An enrolment that
-  // finds none fails, so it cannot bring back a key that a sign-out deleted.
+  // Read only: sign-in and startup make the device key. An enrolment that finds
+  // none fails, so it cannot bring back a key that an account deletion took.
   const keys = await accountDeviceKey();
   if (keys.kind === 'unavailable') return { kind: 'failed', reason: keys.reason };
   const { userId, deviceKey, store } = keys;

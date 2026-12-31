@@ -99,9 +99,9 @@ private struct SettingsContent: View {
             .pixelFormSection()
             Section {
                 Button("Log out") {
-                    // Unreadable keys or queue count as none: the sign-out goes on as before.
+                    // An unreadable queue counts as empty: the sign-out goes on.
                     logoutWaitingOrders = keyring.userId.flatMap { try? orderQueue.allEntries(userId: $0).count } ?? 0
-                    if (try? keyring.pinnedAgentKeys())?.isEmpty == false || logoutWaitingOrders > 0 {
+                    if logoutWaitingOrders > 0 {
                         confirmLogout = true
                     } else {
                         Task { await model.logout() }
@@ -112,11 +112,7 @@ private struct SettingsContent: View {
                     Button("Log out", role: .destructive) { Task { await model.logout() } }
                     Button(SecureChannelCopy.cancel, role: .cancel) {}
                 } message: {
-                    Text(
-                        [SecureChannelCopy.logoutDetail, WaitingOrdersCopy.signOutAddition(logoutWaitingOrders)]
-                            .compactMap { $0 }
-                            .joined(separator: "\n\n")
-                    )
+                    Text(WaitingOrdersCopy.signOutAddition(logoutWaitingOrders) ?? "")
                 }
             }
             .listRowBackground(Color.clear)

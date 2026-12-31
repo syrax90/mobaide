@@ -289,11 +289,13 @@ enum WaitingOrdersCopy {
 
     static func signOutOrders(_ count: Int) -> String {
         count == 1
-            ? "1 order has not reached your computers. It is lost when you log out."
-            : "\(count) orders have not reached your computers. They are lost when you log out."
+            ? "1 order has not reached your computers. This device sends it only after you log in to this account "
+                + "here again."
+            : "\(count) orders have not reached your computers. This device sends them only after you log in to this "
+                + "account here again."
     }
 
-    /// What the sign-out question adds after its body while orders wait; nil with none.
+    /// What the sign-out question says while orders wait; nil with none.
     static func signOutAddition(_ count: Int) -> String? {
         count > 0 ? signOutOrders(count) + " " + signOutOtherWay : nil
     }

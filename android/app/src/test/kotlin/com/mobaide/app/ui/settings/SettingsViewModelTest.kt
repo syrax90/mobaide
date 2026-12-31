@@ -1,5 +1,6 @@
 package com.mobaide.app.ui.settings
 
+import androidx.lifecycle.ViewModelStore
 import com.mobaide.app.data.auth.GoogleAuthResult
 import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.local.TERMINAL_STATIC_COLUMNS_DEFAULT
@@ -15,6 +16,8 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
+import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -58,7 +61,7 @@ class SettingsViewModelTest {
         val prefs = stubPreferencesStore()
         coEvery { prefs.setTerminalStaticColumns(any()) } just Runs
 
-        val vm = SettingsViewModel(authRepository, prefs, mockk(relaxed = true), noWaitingOrders())
+        val vm = SettingsViewModel(authRepository, prefs, noWaitingOrders())
         vm.setTerminalStaticColumns(40)
         vm.setTerminalStaticColumns(300)
         vm.setTerminalStaticColumns(150)
@@ -81,7 +84,6 @@ class SettingsViewModelTest {
     ): SettingsViewModel = SettingsViewModel(
         authRepository,
         stubPreferencesStore(),
-        mockk(relaxed = true),
         noWaitingOrders(),
     )
 
@@ -228,6 +230,38 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun submitDelete_whenTheRelayCloseTakesTheScreenDownFirst_stillDeletesTheAccountFromTheDevice() = runTest {
+        // The server closes the user socket with 4010 before it answers 204:
+        // the app shows the login screen and clears this ViewModel.
+        val answer = CompletableDeferred<DeleteAccountResult>()
+        var accountDeletedHere = 0
+        val authRepository = mockk<AuthRepository>(relaxed = true) {
+            every { getUserEmail() } returns "ida@example.com"
+            every { logoutDeletedAccount() } answers { accountDeletedHere++ }
+        }
+        coEvery { authRepository.deleteAccountWithPassword("pw", DeletionMode.Scheduled) } coAnswers { answer.await() }
+        val vm = newDeleteVm(authRepository = authRepository)
+        vm.startDeleteAccount()
+        vm.chooseReAuthMethod(useGoogle = false)
+        vm.onPasswordChange("pw")
+        vm.confirmPasswordReauth()
+        vm.onTypedEmailChange("ida@example.com")
+        var submittedCallbackInvoked = false
+        vm.submitDelete { submittedCallbackInvoked = true }
+        advanceUntilIdle()
+
+        ViewModelStore().also { it.put("settings", vm) }.clear()
+        advanceUntilIdle()
+        assertEquals(0, accountDeletedHere)
+        answer.complete(DeleteAccountResult.Submitted(DeletionMode.Scheduled))
+        advanceUntilIdle()
+
+        assertEquals(1, accountDeletedHere)
+        // The screen that the callback belongs to is gone.
+        assertFalse(submittedCallbackInvoked)
+    }
+
+    @Test
     fun submitDelete_googlePath_threadsIdTokenAndNonceIntoRepository() = runTest {
         val authRepository = mockk<AuthRepository>(relaxed = true) {
             every { getUserEmail() } returns "jane@example.com"
@@ -277,6 +311,8 @@ class SettingsViewModelTest {
         val confirm = state as DeleteAccountDialogState.ConfirmEmail
         assertFalse(confirm.submitting)
         assertEquals("Incorrect password", confirm.errorMessage)
+        // The account still exists: its keys stay on the device.
+        verify(exactly = 0) { authRepository.logoutDeletedAccount() }
     }
 
     @Test

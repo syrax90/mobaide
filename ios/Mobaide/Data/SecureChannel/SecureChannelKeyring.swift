@@ -115,9 +115,9 @@ final class SecureChannelKeyring: SecureChannelAccountKeys, Sendable {
         } else {
             access = .plaintext
         }
-        // A sign-out clears the account before it deletes the keys. So when
-        // the account is still the same after a read of the keychain, that
-        // read did not see a store that a sign-out had already emptied.
+        // An account deletion clears the account before it deletes the keys. So
+        // when the account is still the same after a read of the keychain, that
+        // read did not see a store that a deletion had already emptied.
         if isFresh, self.userId != userId { return .blocked(.signedOut) }
         return access
     }
@@ -272,7 +272,7 @@ final class SecureChannelKeyring: SecureChannelAccountKeys, Sendable {
     // MARK: - Enrolment prompt
 
     /// The agents that the enrolment prompt of one account already named.
-    /// Stored next to the keys, so the sign-out that deletes them deletes it too.
+    /// Stored next to the keys, so the account deletion that deletes them deletes it too.
     func enrolmentAskedAgents(userId: String) throws -> Set<String> {
         guard let store, WireID.isValidUserId(userId), finishPendingDeletions() else {
             throw SecureChannelKeyStore.StoreError.unreadable
@@ -305,8 +305,8 @@ final class SecureChannelKeyring: SecureChannelAccountKeys, Sendable {
         return (try? store.getOrCreateDeviceKey(userId: userId)) != nil
     }
 
-    /// Deletes the device key and the pins of one account. Called only for a
-    /// sign-out or an account deletion that the user asked for on this device.
+    /// Deletes the device key and the pins of one account. Called only for an
+    /// account deletion that the user asked for on this device, never for a sign-out.
     func deleteAccount(userId: String) {
         defer { forgetCachedKeys() }
         Self.lock.withLock {
