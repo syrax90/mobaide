@@ -66,7 +66,17 @@ State persists, so the next `up` reuses the same account, agent, and database �
 
 ## Encrypted by default
 
-`up` starts its agents in **strict mode**: they accept only end-to-end encrypted connections from enrolled devices. An app or browser that is signed in but not enrolled shows "This computer accepts only encrypted devices". Enrol each one once, from another shell while `up` runs:
+`up` starts its agents in **strict mode**: they accept only end-to-end encrypted connections from enrolled devices.
+
+**The clients that the script launches enrol by themselves.** With `up --all`, the Android emulator, the iOS simulator and the browser are encrypted with the stack agent from the start, with no scan and no dialog. The log names each one (`encrypted end to end: android client '…' is enrolled`), and warns after 2 minutes about a client that did not enrol.
+
+- Each client gets its own one-time code from `devices add`: Android as an `am start` extra (`DevEnrolment.kt`), iOS as the `-MobaideDevEnrolCode` launch argument (`DevEnrolment.swift`), the browser through the Vite dev server (`web/src/securechannel/devEnrol.ts`). Only debug builds and `vite dev` read it.
+- The browser code goes to the first browser that opens the page, within 10 minutes. With `--no-browser`, open the page in that time.
+- `android --install-app` and `ios --install-app` against a running stack do the same.
+- `up --no-enrol` turns this off, to test a device that is not enrolled. `--compatible`, `--pairing-qr-v1` and `--unpaired` also turn it off.
+- The WSL agent of `up --wsl` still needs a code by hand.
+
+Any other app or browser (a real phone, a second browser) shows "This computer accepts only encrypted devices". Enrol it once, from another shell while `up` runs:
 
 ```
 python <checkout>/tests/e2e/manual_stack.py devices add         # the stack agent
@@ -78,7 +88,7 @@ python <checkout>/tests/e2e/manual_stack.py devices --wsl add   # the WSL agent 
 - **Browser:** open the printed `/pair#` link. With `--web` it opens the stack's web client.
 - With `--unpaired`, the pairing scan already enrols the device.
 
-A code works once. The agent keeps the enrolment (the stack agent in the state dir, the WSL agent in its distro), so later `up` runs need no new code. After `--fresh`, `clean` or `--wsl-reset`, enrol again.
+A code works once. The agent keeps the enrolment (the stack agent in the state dir, the WSL agent in its distro), so later `up` runs need no new code. After `--fresh`, `clean` or `--wsl-reset`, enrol again the devices that you enrolled by hand.
 
 `up --compatible` starts the agents in compatible mode, which also accepts connections that are not encrypted. Use it for apps from before the secure channel and for the "Not encrypted" states. `--pairing-qr-v1` implies it. Each `up` sets the mode again, so a change made in an app lasts until the next `up`. The browser setting stays as it was; browsers are allowed at first.
 
@@ -269,6 +279,7 @@ On Windows, `up --wsl` also runs a second agent, `manual-e2e-wsl-agent`, inside 
 | `up --wsl` / `up --wsl-reset` | Windows: also run a second agent inside the WSL distro from `tests/e2e/wsl_agent.toml`; `--wsl-reset` re-imports the distro from its snapshot first (see [Second agent in WSL](#second-agent-in-wsl-windows)) |
 | `up --projects '{"MyApp": {"path": "/path/to/my-app"}}'` | seed the agent's workspace list with real directories. The value is JSON: each workspace name with its `path`. `up` refuses other text before it boots anything. On Windows, write paths with `/`, and in Windows PowerShell 5.1 write `\"` for each inner double quote: `'{\"MyApp\": {\"path\": \"C:/path/to/my-app\"}}'` |
 | `up --compatible` | start the agents in compatible mode, which also accepts connections that are not encrypted (default: strict mode, see [Encrypted by default](#encrypted-by-default)) |
+| `up --no-enrol` | do not enrol the launched apps and browser, to test a device that a strict computer refuses |
 | `devices --wsl …` | the `devices` commands below for the WSL agent of a running `up --wsl`; put `--wsl` first |
 | `devices add` / `devices` / `devices remove <n> --yes` | run `mobaide-agent devices …` for the stack agent, from another shell while `up` runs: `add` shows a secure channel enrolment code (`MOBA2`) for an app signed in to the stack account, `devices` lists the enrolled devices, `remove` removes one |
 | `up --unpaired` | boot a new unpaired agent, as after an install, instead of the stack agent, so an app pairs it by QR. Run `show-qr` from another shell to see its code. After the scan, `devices` commands act on that agent. Each run starts a new one; a plain `up` uses the stack agent again. Not with `--wsl` or `--smoke` |
@@ -296,7 +307,7 @@ On Windows, `up --wsl` also runs a second agent, `manual-e2e-wsl-agent`, inside 
 | `port 9000 is busy` | A previous crashed run (`manual_stack.py clean` reaps it), the root `docker-compose.yml` dev server, or another app. Or use `--port`. |
 | Firewall prompt denied / never appeared | Windows Settings → Firewall → Allow an app → allow Python on **Private** networks; or avoid the firewall entirely with the emulator or adb-reverse mode. |
 | Phone cannot connect | Open `http://<PC-IP>:9000/api/health` in the phone's browser. If it fails: same Wi-Fi? AP/client isolation? VPN? Windows network profile set to Public? Wrong NIC picked → `--advertise-ip`. After a new DHCP lease, re-run `up` and rebuild + reinstall the app. |
-| App or browser says "accepts only encrypted devices" | It is not enrolled with this agent. Run `devices add` (WSL agent: `devices --wsl add`), or restart with `up --compatible`. |
+| App or browser says "accepts only encrypted devices" | It is not enrolled with this agent. For a client that `up` launched, look for the `not enrolled` warning in the log. Run `devices add` (WSL agent: `devices --wsl add`), or restart with `up --compatible`. |
 | App shows network/cleartext errors | The installed build predates the file sync or is a RELEASE build. Re-run `python tests/e2e/manual_stack.py android`, then rebuild + reinstall the **debug** app. |
 | iOS app still hits `api.mobaide.com` | No `ios/Config/Local.xcconfig`, or the build predates it. The URL is baked in at build time — re-run `ios`, then rebuild. Check the built app with `plutil -extract CentralServerURL raw <app>/Info.plist`. |
 | iOS: terminals work but sign-in fails | ATS is blocking cleartext REST to a non-loopback host (`-1022`). Use `--ios-url simulator`, or add an `NSAppTransportSecurity` exception to the tracked `Info.plist` by hand. |
