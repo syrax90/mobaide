@@ -150,7 +150,7 @@ fun GraceBannerSection(
         }
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "Final purge on $scheduledFor. Sign in cancels at any time during the grace window.",
+            text = "Final purge on $scheduledFor. Cancel any time before then to keep your account.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onErrorContainer,
         )
