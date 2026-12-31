@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.48](https://github.com/syrax90/mobaide/compare/web-v0.1.47...web-v0.1.48) (2026-12-31)
+
+
+### Features
+
+* **agent,android,ios,web:** add a Copilot Fusion tier choice to GitHub Copilot sessions ([#1202](https://github.com/syrax90/mobaide/issues/1202)) ([#1263](https://github.com/syrax90/mobaide/issues/1263)) ([9caa3df](https://github.com/syrax90/mobaide/commit/9caa3df726c9ee795bcd40753e9cd46cb74440d7))
+* **agent,android,ios,web:** reopen open chats after an agent restart ([#1040](https://github.com/syrax90/mobaide/issues/1040)) ([#1265](https://github.com/syrax90/mobaide/issues/1265)) ([d6f5f68](https://github.com/syrax90/mobaide/commit/d6f5f68e83e86c7783954cbac991c8d576382bce))
+* **agent,android,ios,web:** show Claude and Codex plan usage in chat ([#1197](https://github.com/syrax90/mobaide/issues/1197)) ([#1264](https://github.com/syrax90/mobaide/issues/1264)) ([e92f3ba](https://github.com/syrax90/mobaide/commit/e92f3ba3e84d31bee8347d004abb224d2df79d5a))
+* **agent,server,android,ios,web:** add rich-answer cards to Claude and Codex chat answers ([#1150](https://github.com/syrax90/mobaide/issues/1150)) ([#1272](https://github.com/syrax90/mobaide/issues/1272)) ([111d3c8](https://github.com/syrax90/mobaide/commit/111d3c87890cf5d3cfd200e5ac4b7ab698cdd004))
+* **agent,server,web:** add GitHub Copilot and Radius sign-in to Pi chats ([#1262](https://github.com/syrax90/mobaide/issues/1262)) ([9f52246](https://github.com/syrax90/mobaide/commit/9f52246909e04048aa7028015130366ac61b167c))
+* **android,ios,web:** green usage bars on mobile and an icon for Rich answers ([#1307](https://github.com/syrax90/mobaide/issues/1307)) ([0668121](https://github.com/syrax90/mobaide/commit/0668121b3ce92469da48af7074474af3bf7cdaf5))
+
 ## [0.1.47](https://github.com/syrax90/mobaide/compare/web-v0.1.46...web-v0.1.47) (2026-12-24)
 
 
