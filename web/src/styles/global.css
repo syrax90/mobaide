@@ -2778,6 +2778,28 @@ body.sortable-dragging * {
   gap: 0.5rem;
 }
 
+.rich-answers-icon {
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+}
+
+.rich-answers-icon-pie {
+  fill: var(--accent);
+}
+
+.rich-answers-icon-slice {
+  fill: var(--warning);
+}
+
+.rich-answers-icon-bars {
+  fill: var(--ok);
+}
+
+.rich-answers-icon-text {
+  fill: var(--gray);
+}
+
 .check-row-text {
   display: flex;
   flex-direction: column;

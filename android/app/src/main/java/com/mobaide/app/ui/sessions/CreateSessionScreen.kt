@@ -1537,7 +1537,13 @@ internal fun CodeModeToggle(checked: Boolean, hint: String, onChange: (Boolean) 
 /** "Rich answers (beta)": the agent can add cards to its answers in this chat session. */
 @Composable
 private fun RichAnswersToggle(checked: Boolean, onChange: (Boolean) -> Unit) {
-    ToggleRow("Rich answers (beta)", checked, onChange, modifier = Modifier.testTag("rich_answers_toggle"))
+    ToggleRow(
+        label = "Rich answers (beta)",
+        checked = checked,
+        onChange = onChange,
+        modifier = Modifier.testTag("rich_answers_toggle"),
+        leadingIcon = { RichAnswersIcon() },
+    )
     Text(
         text = "The agent can add cards with figures, choices and buttons to its answers.",
         style = MaterialTheme.typography.bodySmall,
@@ -2720,6 +2726,7 @@ internal fun ToggleRow(
     onChange: (Boolean) -> Unit,
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
+    leadingIcon: (@Composable () -> Unit)? = null,
 ) {
     // One toggleable row: TalkBack reads the label with the switch, and the
     // label is a tap target too.
@@ -2735,6 +2742,10 @@ internal fun ToggleRow(
             .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (leadingIcon != null) {
+            leadingIcon()
+            Spacer(modifier = Modifier.width(10.dp))
+        }
         Text(
             text = label,
             color = if (enabled) Color.Unspecified

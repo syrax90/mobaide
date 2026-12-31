@@ -985,8 +985,13 @@ private struct CreateSessionContent: View {
             onChoose: { terminalUI.wrappedValue = !$0 }
         ) {
             if let richAnswers {
-                Toggle("Rich answers (beta)", isOn: richAnswers)
-                    .accessibilityIdentifier("rich_answers_toggle")
+                Toggle(isOn: richAnswers) {
+                    HStack(spacing: 10) {
+                        RichAnswersIcon()
+                        Text("Rich answers (beta)")
+                    }
+                }
+                .accessibilityIdentifier("rich_answers_toggle")
                 Text("The agent can add cards with figures, choices and buttons to its answers.")
                     .font(.footnote)
                     .foregroundStyle(colors.textMuted)
