@@ -70,6 +70,15 @@ async def localhost_preview_page(request: Request) -> HTMLResponse:
 
 
 @router.api_route(
+    "/rich-answers", methods=_PUBLIC_METHODS, response_class=HTMLResponse
+)
+async def rich_answers_page(request: Request) -> HTMLResponse:
+    response = HTMLResponse(request.app.state.rich_answers_html)
+    response.headers["Cache-Control"] = _CACHE_CONTROL
+    return response
+
+
+@router.api_route(
     "/agents/{slug}", methods=_PUBLIC_METHODS, response_class=HTMLResponse
 )
 async def agent_page(request: Request, slug: str) -> HTMLResponse:
