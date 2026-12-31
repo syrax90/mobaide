@@ -275,6 +275,7 @@ def test_build_web_env_targets_the_stack_and_sanitizes(monkeypatch):
     monkeypatch.setenv("MOBAIDE_WEB_PROXY_TARGET", "http://stale:1")
     monkeypatch.setenv("MOBAIDE_WEB_DEV_LOGIN_EMAIL", "stale@test.local")
     monkeypatch.setenv("MOBAIDE_WEB_DEV_LOGIN_PASSWORD", "stale-pass")
+    monkeypatch.setenv("MOBAIDE_WEB_DEV_ENROL_CODE", "stale-code")
     monkeypatch.setenv("NODE_ENV", "production")
     monkeypatch.setenv("MOBAIDE_ENV", "test")
     state = {"email": "dev@test.local", "password": "Qwe>1234"}
@@ -283,6 +284,7 @@ def test_build_web_env_targets_the_stack_and_sanitizes(monkeypatch):
     assert env["MOBAIDE_WEB_PROXY_TARGET"] == "http://127.0.0.1:9123"
     assert env["MOBAIDE_WEB_DEV_LOGIN_EMAIL"] == "dev@test.local"
     assert env["MOBAIDE_WEB_DEV_LOGIN_PASSWORD"] == "Qwe>1234"
+    assert "MOBAIDE_WEB_DEV_ENROL_CODE" not in env
     assert "NODE_ENV" not in env
     assert "MOBAIDE_ENV" not in env
 
@@ -777,6 +779,41 @@ def test_android_launch_command_survives_the_device_shell():
     assert words[words.index(ms.ANDROID_DEV_LOGIN_EMAIL_EXTRA) + 1] == ms.DEFAULT_EMAIL
     assert words[words.index("-n") + 1] == "com.mobaide.app/.MainActivity"
     assert {"-S", "--activity-clear-task"} <= set(words)
+    assert ms.ANDROID_DEV_ENROL_CODE_EXTRA not in words
+
+
+def test_android_enrolment_code_survives_the_shell_and_never_reaches_the_log(
+    monkeypatch, capsys
+):
+    """The code holds ``|``: unquoted, the device's sh would run its fields as
+    commands. It lets its holder use the computer, so it is never printed."""
+    code = "MOBA2|http://127.0.0.1:9000||fp|1|key|secret-0f3a|agent-id"
+    commands = []
+
+    def fake_tool(cmd, **_kwargs):
+        commands.append(cmd)
+        return ms.subprocess.CompletedProcess(cmd, 1, "", "adb failed")
+
+    monkeypatch.setattr(ms, "_run_tool", fake_tool)
+    emulator = ms.SimpleNamespace(adb="adb", serial="emulator-5554")
+    assert ms.launch_android_app(emulator, ms.default_state(), code) is False
+    words = shlex.split(commands[0][-1])
+    assert words[words.index(ms.ANDROID_DEV_ENROL_CODE_EXTRA) + 1] == code
+    out = capsys.readouterr()
+    assert "secret-0f3a" not in out.out + out.err
+
+
+@pytest.mark.parametrize("flags,expected", [
+    ([], True),
+    (["--all"], True),
+    (["--no-enrol"], False),
+    (["--compatible"], False),
+    (["--pairing-qr-v1"], False),
+    (["--unpaired"], False),
+])
+def test_up_enrols_its_clients_only_with_a_paired_strict_agent(flags, expected):
+    args = ms.build_parser().parse_args(["up", *flags])
+    assert ms.wants_auto_enrol(args) is expected
 
 
 def test_dev_login_keys_match_the_apps():
@@ -789,6 +826,10 @@ def test_dev_login_keys_match_the_apps():
     assert f'"{ms.ANDROID_DEV_LOGIN_PASSWORD_EXTRA}"' in kotlin
     assert f'"{ms.IOS_DEV_LOGIN_EMAIL_ARG.lstrip("-")}"' in swift
     assert f'"{ms.IOS_DEV_LOGIN_PASSWORD_ARG.lstrip("-")}"' in swift
+    enrolment = (root / "ios/Mobaide/Data/SecureChannel/DevEnrolment.swift").read_text(
+        encoding="utf-8")
+    assert f'"{ms.ANDROID_DEV_ENROL_CODE_EXTRA}"' in kotlin
+    assert f'"{ms.IOS_DEV_ENROL_CODE_ARG.lstrip("-")}"' in enrolment
 
 
 def test_ios_pairing_code_reaches_the_app_at_launch_and_never_the_log(
