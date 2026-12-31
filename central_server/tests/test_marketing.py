@@ -69,8 +69,9 @@ HARDENING_HEADERS = (
 
 # Every path the marketing router owns.
 MARKETING_PATHS = (
-    "/", "/voice-input", "/auto-scan", "/localhost-preview", "/robots.txt",
-    "/sitemap.xml", "/favicon.ico", *(page.path for page in AGENT_PAGES),
+    "/", "/voice-input", "/auto-scan", "/localhost-preview", "/rich-answers",
+    "/robots.txt", "/sitemap.xml", "/favicon.ico",
+    *(page.path for page in AGENT_PAGES),
 )
 
 # Byte-identical to ``security_headers._SITE_CSP``: the voice page carries no
@@ -326,6 +327,7 @@ class TestCrawlerFiles:
         assert f"{config.site_base_url}/voice-input" in locs
         assert f"{config.site_base_url}/auto-scan" in locs
         assert f"{config.site_base_url}/localhost-preview" in locs
+        assert f"{config.site_base_url}/rich-answers" in locs
         for page in AGENT_PAGES:
             assert f"{config.site_base_url}{page.path}" in locs
 
@@ -654,6 +656,46 @@ _JSON_LD_RE = re.compile(
 _SAME_ORIGIN_ASSET_RE = re.compile(
     r'\s(?:src|poster|content)="(?:https?://[^/"]+)?/static/([^"?]+)'
 )
+
+
+class TestRichAnswersPage:
+    """``/rich-answers``: a page of captures under the strict site policy."""
+
+    async def test_fits_the_strict_site_policy(self, client) -> None:
+        """The page has no consent banner, so it gets no Google origin: what
+        the policy would block must not be in the markup at all."""
+        response = await client.get("/rich-answers")
+        assert response.status_code == 200
+        assert response.headers["Content-Security-Policy"] == SITE_CSP
+        page = response.text
+        assert _INLINE_STYLE_RE.search(page) is None
+        assert _INLINE_HANDLER_RE.search(page) is None
+        inline = [
+            tag
+            for tag in _SCRIPT_OPEN_TAG_RE.findall(page)
+            if "src=" not in tag and 'type="application/ld+json"' not in tag
+        ]
+        assert inline == []
+        offenders = []
+        for tag in _SUBRESOURCE_TAG_RE.findall(page):
+            if 'rel="canonical"' in tag:
+                continue
+            url = _SUBRESOURCE_URL_RE.search(tag)
+            if url is not None and url.group(1).startswith(("http://", "https://")):
+                offenders.append(tag)
+        assert offenders == []
+
+    async def test_every_asset_ships_and_the_json_ld_parses(self, client) -> None:
+        """A missing capture would 404 behind a 7-day cached page, and one
+        double quote in the title breaks the whole data block."""
+        page = (await client.get("/rich-answers")).text
+        static_dir = resolve_static_dir()
+        assets = _SAME_ORIGIN_ASSET_RE.findall(page)
+        assert "site/img/og-rich-answers.png" in assets
+        assert [src for src in assets if not (static_dir / src).is_file()] == []
+        block = _JSON_LD_RE.search(page)
+        assert block is not None
+        json.loads(block.group(1))
 
 
 @dataclass(frozen=True)
