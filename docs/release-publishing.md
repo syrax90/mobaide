@@ -156,7 +156,7 @@ infrastructure — they should not move:
 |---|---|---|
 | `install.sh` | Linux/macOS bootstrap. Mirrors `deploy/install.sh` from `main`. | Yes — every sync. |
 | `install.ps1` | Windows bootstrap. Mirrors `deploy/install.ps1`. | Yes — every sync. |
-| `windows_launcher.py` | Stdlib-only per-user Scheduled-Task supervisor downloaded by `install.ps1` into `<prefix>\svc\mobaide_launcher.py`. Co-versioned with `install.ps1` so supervisor API changes ship atomically with the installer. Mirrors `deploy/windows_launcher.py`. | Yes — every sync. |
+| `windows_launcher.py` | Stdlib-only per-user Scheduled-Task supervisor downloaded by `install.ps1` into `<prefix>\svc\mobaide_launcher.py`. Co-versioned with `install.ps1` so supervisor API changes ship atomically with the installer. The agent wheel ships its own copy for existing installs. Mirrors `deploy/windows_launcher.py`. | Yes — every sync. |
 | `CNAME` | Single line `get.mobaide.com`. Provisions the custom domain. | No. |
 | `.nojekyll` | Empty file. Tells Pages **not** to run the Jekyll renderer, so the scripts are served as plain text rather than processed. | No. |
 

@@ -13,11 +13,13 @@ exec/subprocess machinery.
 """
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from mobaide.agent.updater import EXIT_RESTART_REQUESTED
 from mobaide.launcher import __main__ as launcher
 from tests.conftest import make_release, release_names
 
@@ -409,7 +411,7 @@ def test_spawn_and_wait_windows_attaches_job_object(monkeypatch):
             self.pid = 4242
             self._wait_rc = 0
 
-        def wait(self):
+        def wait(self, timeout=None):
             calls.append(("wait", ()))
             return self._wait_rc
 
@@ -480,11 +482,11 @@ def test_spawn_and_wait_windows_falls_back_when_job_create_fails(monkeypatch):
     """
     calls: list[tuple[str, tuple]] = []
     _install_full_kernel32_fake(monkeypatch, calls, create_job_handle=0)
-    _install_fake_popen(monkeypatch, calls, rc=7)
+    _install_fake_popen(monkeypatch, calls, rc=75)
 
     with pytest.raises(SystemExit) as excinfo:
         launcher._spawn_and_wait_windows(["python.exe", "-m", "mobaide", "run"])
-    assert excinfo.value.code == 7
+    assert excinfo.value.code == 75
     op_sequence = [c[0] for c in calls]
     assert "Popen" in op_sequence and "wait" in op_sequence
     assert "AssignProcessToJobObject" not in op_sequence
@@ -551,7 +553,11 @@ def _install_full_kernel32_fake(
     ):
         setattr(getattr(fake, name), "restype", None)  # type: ignore[attr-defined]
 
-    monkeypatch.setattr(_ctypes, "WinDLL", lambda *a, **k: fake)
+    # ``raising=False``: the exit-code tests also run on Linux and macOS.
+    monkeypatch.setattr(_ctypes, "WinDLL", lambda *a, **k: fake, raising=False)
+    monkeypatch.setattr(
+        launcher.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False
+    )
     return fake
 
 
@@ -573,7 +579,7 @@ def _install_fake_popen(monkeypatch, calls: list, *, rc: int = 0):
             self.pid = 4242
             self._rc = rc
 
-        def wait(self):
+        def wait(self, timeout=None):
             calls.append(("wait", ()))
             return self._rc
 
@@ -657,82 +663,317 @@ def test_spawn_and_wait_windows_sets_kill_on_job_close_limit_flag(monkeypatch):
     )
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows-only code path")
-def test_spawn_and_wait_windows_propagates_nonzero_exit_code(monkeypatch):
-    """On the happy path with a non-zero ``proc.wait()`` return code,
-    ``_spawn_and_wait_windows`` must ``sys.exit`` with that exact code.
+class _FakeClock:
+    """Stands in for the launcher's ``time`` module; ``sleep`` only advances it."""
 
-    The Scheduled-Task supervisor (``deploy/windows_launcher.py``)
-    reads ``proc.returncode`` after the wait and uses it both to
-    decide whether to respawn (exit 75 → in-process respawn) and to
-    propagate the exit code to Task Scheduler (everything else).
-    Task Scheduler's restart-on-failure policy keys off non-zero
-    exits. Swallowing or re-mapping the code (e.g. to 1 or to 0)
-    would mask the underlying crash from both the operator and Task
-    Scheduler.
-    """
-    calls: list[tuple[str, tuple]] = []
+    def __init__(self, calls: list | None = None, *, interrupt_sleep: bool = False) -> None:
+        self.now = 0.0
+        self._calls = calls if calls is not None else []
+        self._interrupt_sleep = interrupt_sleep
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self._calls.append(("sleep", (seconds,)))
+        if self._interrupt_sleep:
+            raise KeyboardInterrupt
+        self.now += seconds
+
+
+def _run_agent_once(monkeypatch, prefix: Path, calls: list, *, rc: int) -> int:
+    """Run the Windows hand-off with an agent that ends with ``rc``."""
+    monkeypatch.setenv("MOBAIDE_AGENT_PREFIX", str(prefix))
     _install_full_kernel32_fake(monkeypatch, calls)
-    _install_fake_popen(monkeypatch, calls, rc=42)
-
+    _install_fake_popen(monkeypatch, calls, rc=rc)
+    monkeypatch.setattr(launcher, "time", _FakeClock(calls))
     with pytest.raises(SystemExit) as excinfo:
         launcher._spawn_and_wait_windows(["python.exe", "-m", "mobaide", "run"])
-    assert excinfo.value.code == 42, (
-        "agent exit code must be propagated verbatim so Task "
-        "Scheduler's restart-on-failure policy and the supervisor's "
-        "exit-75 vs. other-code branching see the real failure "
-        "code, not a synthesised one"
-    )
+    return excinfo.value.code
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows-only code path")
-def test_spawn_and_wait_windows_handles_keyboard_interrupt_during_wait(
-    monkeypatch,
-):
-    """If the launcher receives ``KeyboardInterrupt`` while waiting on
-    the agent (e.g. console-attached debug session), it must
-    ``terminate()`` the agent and re-``wait()`` to reap before
-    exiting — never leave the agent running as an orphan.
-
-    Without the second wait, ``terminate()`` returns immediately but
-    the agent process is still in transit (its handle hasn't fully
-    closed), so the job's KILL_ON_JOB_CLOSE wouldn't fire reliably and
-    the launcher would exit before the agent dies. The re-wait
-    enforces synchronous teardown.
-    """
-    import subprocess as _subprocess
-
+@pytest.mark.parametrize("rc", [0, 75], ids=["stop", "restart-requested"])
+def test_deliberate_agent_exit_passes_through_at_once(tmp_path, monkeypatch, capsys, rc):
+    """0 must not restart (self-uninstall deletes the files next), and 75 must
+    not wait."""
     calls: list[tuple[str, tuple]] = []
+
+    assert _run_agent_once(monkeypatch, tmp_path, calls, rc=rc) == rc
+    assert "sleep" not in [name for name, _ in calls]
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("rc", [1, 3, 0xC0000005, 0xFFFFFFFF])
+def test_agent_crash_waits_then_asks_the_supervisor_for_a_restart(
+    tmp_path, monkeypatch, capsys, rc
+):
+    """Every installed supervisor restarts only on 75, and Task Scheduler does
+    not act on exit codes, so any other code would leave the agent stopped. The
+    job closes before the wait: a leftover child of the crashed agent could
+    still hold its port."""
+    _seed_journal(tmp_path, [(100.0, "0.2.0"), (110.0, "0.2.0"), (120.0, "0.2.0"), (130.0, "0.2.0")])
+    calls: list[tuple[str, tuple]] = []
+
+    assert _run_agent_once(monkeypatch, tmp_path, calls, rc=rc) == 75
+
+    assert [args for name, args in calls if name == "sleep"] == [(10.0,)]
+    job_closed = calls.index(("CloseHandle", (0xDEADBEEF,)))
+    assert job_closed < calls.index(("sleep", (10.0,)))
+    (line,) = capsys.readouterr().err.splitlines()
+    assert f"exit code {rc})" in line and "in 10s" in line
+
+
+def test_agent_crash_restarts_when_the_log_cannot_be_written(tmp_path, monkeypatch):
+    """With a full disk, Python flushes a kept stderr again at exit and turns
+    exit code 75 into 120, which the supervisor takes as a stop."""
+
+    class _FullDisk:
+        def fileno(self) -> int:
+            return 2
+
+        def write(self, _text: str) -> int:
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(launcher.sys, "stderr", _FullDisk())
+
+    assert _run_agent_once(monkeypatch, tmp_path, [], rc=1) == 75
+    assert launcher.sys.stderr is None
+
+
+@pytest.mark.parametrize("during", ["run", "delay"])
+def test_ctrl_c_stops_the_agent_and_is_not_a_crash(tmp_path, monkeypatch, during):
+    """The launcher ends and reaps the agent, and does not exit 75. On Windows
+    Ctrl+C cannot end a wait without a timeout, so the fake refuses one while
+    the agent runs."""
+    calls: list[tuple[str, tuple]] = []
+    monkeypatch.setenv("MOBAIDE_AGENT_PREFIX", str(tmp_path))
     _install_full_kernel32_fake(monkeypatch, calls)
 
-    class _InterruptThenExit:
-        def __init__(self, args, **kwargs):
-            calls.append(("Popen", (tuple(args), kwargs)))
-            self.pid = 4242
-            self._wait_count = 0
+    class _Agent:
+        pid = 4242
 
-        def wait(self):
-            self._wait_count += 1
-            calls.append(("wait", (self._wait_count,)))
-            if self._wait_count == 1:
-                raise KeyboardInterrupt
-            return 130
+        def __init__(self, args, **kwargs):
+            self.returncode = None
+            self._polls = 0
+
+        def wait(self, timeout=None):
+            if self.returncode is None:
+                assert timeout is not None, "Ctrl+C cannot end this wait"
+                self._polls += 1
+                if self._polls == 1:
+                    raise subprocess.TimeoutExpired("agent", timeout)
+                if during == "run":
+                    raise KeyboardInterrupt
+                self.returncode = 1
+            calls.append(("reaped", ()))
+            return self.returncode
 
         def terminate(self):
-            calls.append(("terminate", ()))
+            if self.returncode is None:
+                self.returncode = 1
 
-    monkeypatch.setattr(_subprocess, "Popen", _InterruptThenExit)
-    monkeypatch.setattr(launcher.subprocess, "Popen", _InterruptThenExit)
+    monkeypatch.setattr(launcher.subprocess, "Popen", _Agent)
+    monkeypatch.setattr(launcher, "time", _FakeClock(calls, interrupt_sleep=True))
 
     with pytest.raises(SystemExit) as excinfo:
         launcher._spawn_and_wait_windows(["python.exe", "-m", "mobaide", "run"])
-    assert excinfo.value.code == 130
 
-    op_sequence = [c[0] for c in calls]
-    wait_idx = op_sequence.index("wait")
-    term_idx = op_sequence.index("terminate")
-    second_wait_idx = op_sequence.index("wait", wait_idx + 1)
-    assert wait_idx < term_idx < second_wait_idx, (
-        "KeyboardInterrupt handling must be wait -> terminate -> wait, "
-        f"got call order {op_sequence}"
+    assert excinfo.value.code == 130
+    assert calls[-1][0] == "reaped"
+    assert ("sleep" in [name for name, _ in calls]) is (during == "delay")
+
+
+def test_exit_restart_requested_matches_the_agent_updater():
+    """The launcher is import-isolated, so it repeats the constant."""
+    assert launcher.EXIT_RESTART_REQUESTED == EXIT_RESTART_REQUESTED
+
+
+def test_crash_delay_grows_and_a_stable_run_resets_it(tmp_path):
+    """Each boot is a new process, so the delays follow from the journal alone.
+    The first restarts stay fast enough for 3 boots in 60 s."""
+    clock = _FakeClock()
+
+    def boot(run_seconds: float) -> float:
+        launcher._append_boot_journal(tmp_path, "0.2.0", clock.now)
+        clock.now += run_seconds
+        delay = launcher._crash_restart_delay(tmp_path, run_seconds)
+        clock.sleep(delay)
+        return delay
+
+    assert [boot(1.0) for _ in range(12)] == [
+        5, 5, 5, 10, 20, 40, 80, 160, 300, 300, 300, 300,
+    ]
+    assert boot(launcher.STABLE_RUN_SECONDS) == 5
+    assert [boot(1.0) for _ in range(4)] == [5, 5, 5, 10]
+
+
+@pytest.fixture
+def boot_crashing_agent(tmp_path, monkeypatch):
+    """One supervisor round on the fake clock: a real ``main()``, then an agent
+    that crashes after 1 s. Returns the boot time, the release and the delay."""
+    clock = _FakeClock()
+    clock.now = 100_000.0
+    started: list[str] = []
+    monkeypatch.setenv("MOBAIDE_AGENT_PREFIX", str(tmp_path))
+    monkeypatch.setattr(launcher, "time", clock)
+    monkeypatch.setattr(
+        launcher, "_exec_release", lambda prefix, version: started.append(version)
     )
+
+    def boot() -> tuple[float, str, float]:
+        at = clock.now
+        launcher.main()
+        clock.now += 1.0
+        delay = launcher._crash_restart_delay(tmp_path, 1.0)
+        clock.sleep(delay)
+        return at, started[-1], delay
+
+    return clock, boot
+
+
+def test_bad_update_rolls_back_in_time_after_many_boots_of_the_old_release(
+    tmp_path, boot_crashing_agent
+):
+    """Boots of the old release must not lengthen the delay of the new one: it
+    would never reach 3 boots in 60 s."""
+    clock, boot = boot_crashing_agent
+    make_release(tmp_path, "0.1.0")
+    make_release(tmp_path, "0.2.0")
+    _set_current_version(tmp_path, "0.2.0")
+    _seed_journal(tmp_path, [(clock.now - 60 * n, "0.1.0") for n in range(10, 0, -1)])
+
+    boots = [boot() for _ in range(3)]
+
+    assert [(version, delay) for _, version, delay in boots] == [
+        ("0.2.0", 5), ("0.2.0", 5), ("0.1.0", 5),
+    ]
+    assert boots[-1][0] - boots[0][0] < 60
+    assert (tmp_path / launcher.ROLLED_BACK_FROM_NAME).read_text().strip() == "0.2.0"
+
+
+def test_two_bad_releases_do_not_alternate_forever_with_short_delays(
+    tmp_path, boot_crashing_agent
+):
+    """Each rollback starts a new streak, so the limit must hold across them:
+    at most 15 starts per hour once the delay had time to grow."""
+    clock, boot = boot_crashing_agent
+    make_release(tmp_path, "0.1.0")
+    make_release(tmp_path, "0.2.0")
+    _set_current_version(tmp_path, "0.2.0")
+    start = clock.now
+
+    boots = []
+    while clock.now < start + 3 * 3600:
+        boots.append(boot())
+
+    last_hour = [b for b in boots if b[0] >= start + 2 * 3600]
+    assert len(last_hour) <= 15, boots[:24]
+
+
+@pytest.mark.parametrize(
+    ("times", "delay"),
+    [
+        ([], 5),
+        ([5000.0, 5010.0, 5020.0, 5030.0, 5040.0, 1000.0], 5),
+        ([5000.0, 5010.0, 1000.0, 1010.0, 1020.0, 1030.0], 10),
+    ],
+    ids=["no-journal", "clock-just-set-back", "streak-since-clock-set-back"],
+)
+def test_crash_delay_with_a_clock_set_back(tmp_path, times, delay):
+    if times:
+        _seed_journal(tmp_path, [(ts, "0.2.0") for ts in times])
+    assert launcher._crash_restart_delay(tmp_path, 1.0) == delay
+
+
+@pytest.fixture
+def supervisor_files(tmp_path, monkeypatch) -> tuple[Path, Path]:
+    """The installed supervisor and the copy beside the launcher module."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    installed = tmp_path / "prefix" / launcher.SUPERVISOR_FILE
+    installed.parent.mkdir(parents=True)
+    package = tmp_path / "wheel"
+    package.mkdir()
+    monkeypatch.setattr(launcher, "__file__", str(package / "__main__.py"))
+    return installed, package / launcher.SHIPPED_SUPERVISOR_NAME
+
+
+def _supervisor(version: int | None, body: str = "pass") -> bytes:
+    line = "" if version is None else f"SUPERVISOR_VERSION = {version}\r\n"
+    return f'"""Supervisor."""\r\n{line}{body}\r\n'.encode()
+
+
+@pytest.mark.parametrize(
+    ("installed_version", "shipped_version", "replaced"),
+    [(1, 2, True), (9, 10, True), (None, 1, True), (2, 2, False), (3, 2, False), (None, None, False)],
+)
+def test_supervisor_file_is_replaced_only_by_a_higher_version(
+    supervisor_files, capsys, installed_version, shipped_version, replaced
+):
+    """It never goes down: after a rollback the older release must not bring
+    its older supervisor back."""
+    installed, shipped = supervisor_files
+    old, new = _supervisor(installed_version, "old = 1"), _supervisor(shipped_version, "new = 1")
+    installed.write_bytes(old)
+    shipped.write_bytes(new)
+
+    launcher._sync_supervisor_file(installed.parent.parent)
+
+    assert installed.read_bytes() == (new if replaced else old)
+    assert [p.name for p in installed.parent.iterdir()] == [installed.name]
+    assert len(capsys.readouterr().err.splitlines()) == (1 if replaced else 0)
+
+
+@pytest.mark.parametrize("fault", ["does-not-compile", "not-shipped", "write-error"])
+def test_supervisor_file_survives_a_failed_update(
+    supervisor_files, monkeypatch, capsys, fault
+):
+    """A broken supervisor has no rollback, and a failure must not stop the boot."""
+    installed, shipped = supervisor_files
+    old = _supervisor(1)
+    installed.write_bytes(old)
+    if fault != "not-shipped":
+        shipped.write_bytes(_supervisor(2, "def broken(" if fault == "does-not-compile" else "pass"))
+    if fault == "write-error":
+        def refuse(src, dst):
+            raise PermissionError(13, "in use")
+
+        monkeypatch.setattr(launcher.os, "replace", refuse)
+
+    launcher._sync_supervisor_file(installed.parent.parent)
+
+    assert installed.read_bytes() == old
+    assert [p.name for p in installed.parent.iterdir()] == [installed.name]
+    assert len(capsys.readouterr().err.splitlines()) == 1
+
+
+def test_supervisor_file_is_not_created_when_none_is_installed(supervisor_files, capsys):
+    """A source or developer run has no supervisor."""
+    installed, shipped = supervisor_files
+    shipped.write_bytes(_supervisor(1))
+
+    launcher._sync_supervisor_file(installed.parent.parent)
+
+    assert list(installed.parent.iterdir()) == []
+    assert capsys.readouterr().err == ""
+
+
+def test_supervisor_file_is_not_written_through_a_link(supervisor_files, tmp_path):
+    installed, shipped = supervisor_files
+    shipped.write_bytes(_supervisor(2))
+    installed.parent.rmdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / installed.name).write_bytes(_supervisor(1))
+    try:
+        import _winapi
+    except ImportError:
+        installed.parent.symlink_to(elsewhere, target_is_directory=True)
+    else:
+        _winapi.CreateJunction(str(elsewhere), str(installed.parent))
+
+    launcher._sync_supervisor_file(installed.parent.parent)
+
+    assert (elsewhere / installed.name).read_bytes() == _supervisor(1)

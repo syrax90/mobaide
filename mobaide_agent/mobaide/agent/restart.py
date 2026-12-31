@@ -1,10 +1,9 @@
 """Ask the running agent process to exit with the restart exit code.
 
-The supervisors bring the agent back only for specific exit codes: the
-Windows supervisor (``deploy/windows_launcher.py``) respawns only on
-``EXIT_RESTART_REQUESTED``, and Task Scheduler never restarts a task that
-exited on its own, whatever the code. A bare ``sys.exit(75)`` does not reach
-them from every context the updater runs in:
+``EXIT_RESTART_REQUESTED`` asks the supervisor for a restart at once. Other
+non-zero codes count as a crash (on Windows ``mobaide.launcher`` waits before
+the restart), and 0 is a stop on Linux and Windows. A bare ``sys.exit(75)``
+does not reach the supervisor from every context the updater runs in:
 
 * during lifespan startup, uvicorn catches the ``SystemExit`` and exits with
   its own ``STARTUP_FAILURE`` code (3) instead;

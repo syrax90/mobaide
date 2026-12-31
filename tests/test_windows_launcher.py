@@ -9,8 +9,10 @@ test except the Job Object one runs on any OS.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -375,8 +377,9 @@ class TestSupervise:
         tmp_path: Path,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        """Exit 75 follows a pair or a staged update; the respawn must re-read
-        ``current_version`` so it boots the newly staged release."""
+        """Exit 75 follows a pair, a staged update or an agent crash; the respawn
+        must re-read ``current_version`` so it boots the release that an update
+        or the launcher's rollback wrote there."""
         restart = windows_launcher._EXIT_RESTART_REQUESTED
         spawn_log, resolve_log = _install_supervise_stubs(
             monkeypatch, exit_codes=[restart, restart, 0]
@@ -385,14 +388,14 @@ class TestSupervise:
         assert windows_launcher._supervise(tmp_path) == 0
         assert len(spawn_log) == 3
         assert len(resolve_log) == 3
-        assert "restart requested" in capsys.readouterr().err
+        assert capsys.readouterr().err.count("respawning") == 2
 
     @pytest.mark.parametrize("code", [0, 70, 137])
     def test_any_other_exit_code_is_returned_without_a_respawn(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, code: int
     ) -> None:
-        """Task Scheduler never restarts a task on its exit code, so only the
-        agent's explicit 75 may loop; everything else propagates verbatim."""
+        """Only 75 may loop: 0 is a deliberate stop, and a launcher that an
+        installer or the CLI killed must stay stopped."""
         spawn_log, _ = _install_supervise_stubs(monkeypatch, exit_codes=[code])
         assert windows_launcher._supervise(tmp_path) == code
         assert len(spawn_log) == 1
@@ -426,8 +429,8 @@ class TestSupervise:
     def test_keyboard_interrupt_terminates_the_launcher_and_exits_0(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """Stop-ScheduledTask: exit 0 so the task is not restarted, and the
-        in-flight launcher must be terminated, not orphaned."""
+        """Ctrl+C in a console run: the in-flight launcher must be terminated,
+        not orphaned."""
         terminated: list[object] = []
 
         class _Interrupted(_StubProc):
@@ -582,6 +585,26 @@ class TestBindDescendantsToSupervisor:
             supervisor.kill()
             if child is not None and child.is_running():
                 child.kill()
+
+
+def test_agent_wheel_ships_this_supervisor_file(tmp_path: Path) -> None:
+    """``mobaide.launcher`` updates an installed supervisor from the copy in its
+    wheel, and reads ``SUPERVISOR_VERSION`` as text. Without the copy or the
+    line a supervisor fix never reaches an existing install."""
+    build = subprocess.run(
+        [sys.executable, "-m", "hatchling", "build", "-t", "wheel", "-d", str(tmp_path)],
+        cwd=_REPO_ROOT / "mobaide_agent",
+        capture_output=True,
+        text=True,
+    )
+    assert build.returncode == 0, build.stderr
+    (wheel,) = tmp_path.glob("*.whl")
+    with zipfile.ZipFile(wheel) as archive:
+        shipped = archive.read("mobaide/launcher/windows_launcher.py")
+
+    assert shipped == (_REPO_ROOT / "deploy" / "windows_launcher.py").read_bytes()
+    lines = re.findall(rb"^SUPERVISOR_VERSION = (\d+)\s*$", shipped, re.MULTILINE)
+    assert [int(n) for n in lines] == [windows_launcher.SUPERVISOR_VERSION]
 
 
 def test_exit_restart_requested_matches_the_agent_updater() -> None:
