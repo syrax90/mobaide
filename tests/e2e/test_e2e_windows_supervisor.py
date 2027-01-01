@@ -2,7 +2,7 @@
 
 The supervisor script and ``mobaide.launcher`` come from a wheel built from this
 checkout, on a temporary prefix whose releases hold a stub agent. The restart
-delays are real, so the rollback test takes about 15 s.
+delays are real, so the rollback test takes about 20 s.
 
 A launcher without ``MOBAIDE_AGENT_PREFIX`` works on
 ``%ProgramFiles%\\MobaideAgent``, a real install on a developer PC: it writes
@@ -98,6 +98,9 @@ class Install:
         except FileNotFoundError:
             return ""
 
+    def failed_starts(self) -> int:
+        return json.loads(self.read("run/release_state.json"))["failed_starts"]
+
     def wait_for(self, condition: Callable[[], bool], what: str) -> None:
         deadline = time.monotonic() + 60
         while not condition():
@@ -105,7 +108,10 @@ class Install:
             time.sleep(0.1)
 
     def report(self) -> str:
-        names = ("runs.log", "refused.log", ".boot_journal", "logs/agent.err.log", "logs/launcher.err.log")
+        names = (
+            "runs.log", "refused.log", ".boot_journal", "run/release_state.json",
+            "logs/agent.err.log", "logs/launcher.err.log",
+        )
         return "\n".join(f"--- {name}\n{self.read(name)}" for name in names)
 
     def processes_in_prefix(self) -> list[psutil.Process]:
@@ -204,12 +210,11 @@ def test_bad_release_restarts_and_rolls_back(make_install) -> None:
     )
 
     runs = install.runs()
-    assert [version for _, version, _ in runs] == ["1.0.1", "1.0.1", "1.0.0"], install.report()
+    assert [version for _, version, _ in runs] == ["1.0.1"] * 3 + ["1.0.0"], install.report()
     assert all(later[0] - earlier[0] >= 5 for earlier, later in zip(runs, runs[1:]))
-    assert runs[-1][0] - runs[0][0] < 60
     assert install.read("current_version").strip() == "1.0.0"
     assert install.read("rolled_back_from").strip() == "1.0.1"
-    assert install.read("logs/agent.err.log").count("(exit code 1); restarting it in 5s") == 2
+    assert install.read("logs/agent.err.log").count("(exit code 1); restarting it in 5s") == 3
 
     _terminate_and_expect_nothing_left(install, supervisor)
 
@@ -220,6 +225,7 @@ def test_terminating_the_supervisor_during_a_restart_delay_ends_the_tree(make_in
     install.wait_for(lambda: "exit code 3" in install.read("logs/agent.err.log"), "crash")
 
     _terminate_and_expect_nothing_left(install, supervisor)
+    assert install.failed_starts() == 0, install.report()
 
 
 def test_exit_75_restarts_at_once_and_exit_0_stays_stopped(make_install, wheel_files) -> None:
@@ -241,6 +247,7 @@ def test_exit_75_restarts_at_once_and_exit_0_stays_stopped(make_install, wheel_f
 
     assert install.start().wait(timeout=60) == 0, install.report()
     assert len(install.runs()) == 3, install.report()
+    assert install.failed_starts() == 0, install.report()
 
 
 def test_killing_agent_and_launcher_by_path_stays_stopped(make_install) -> None:
@@ -266,3 +273,4 @@ def test_killing_agent_and_launcher_by_path_stays_stopped(make_install) -> None:
     _, alive = psutil.wait_procs(tree, timeout=15)
     assert not alive, install.report()
     assert len(install.runs()) == 1, install.report()
+    assert install.failed_starts() == 0, install.report()

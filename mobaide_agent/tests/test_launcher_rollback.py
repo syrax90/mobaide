@@ -1,4 +1,4 @@
-"""Cover the launcher's crash-loop rollback heuristic.
+"""Cover the launcher's rollback of a release that fails its trial.
 
 The launcher is intentionally self-contained and import-light (it runs
 across release directories and must survive a partially-staged release),
@@ -15,12 +15,16 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from collections.abc import Callable
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
 
-from mobaide.agent.updater import EXIT_RESTART_REQUESTED
+from mobaide.agent.release_state import ReleaseState, ReleaseStateFile
+from mobaide.agent.updater import EXIT_RESTART_REQUESTED, InstallLayout
 from mobaide.launcher import __main__ as launcher
+from tests import conftest
 from tests.conftest import make_release, release_names
 
 
@@ -36,16 +40,10 @@ def _seed_journal(prefix: Path, entries: list[tuple[float, str]]) -> None:
     )
 
 
-def test_crash_count_only_counts_matching_version_in_window():
-    now = 1000.0
-    entries = [
-        (now - 200, "0.2.0"),  # outside window
-        (now - 30, "0.1.0"),   # different version
-        (now - 20, "0.2.0"),   # in window
-        (now - 5, "0.2.0"),    # in window
-    ]
-    assert launcher._crash_count(entries, "0.2.0", now) == 2
-    assert launcher._crash_count(entries, "0.1.0", now) == 1
+def _seed_failed_starts(prefix: Path, version: str, failed_starts: int = 3) -> None:
+    launcher._write_release_state(
+        prefix, launcher._ReleaseState(version, failed_starts=failed_starts)
+    )
 
 
 def test_find_rollback_target_picks_highest_sibling(tmp_path):
@@ -92,39 +90,14 @@ def test_find_rollback_target_accepts_legacy_release_without_sentinel(tmp_path):
     assert launcher._find_rollback_target(prefix, "0.2.0") == "0.1.0"
 
 
-def test_find_rollback_target_skips_candidate_in_crash_loop(tmp_path):
-    """A sibling release that itself has crossed the crash threshold
-    in the same window must NOT be picked as a rollback target — that
-    is the anti-oscillation guard."""
-    prefix = tmp_path
-    make_release(prefix, "0.1.0")
-    make_release(prefix, "0.1.5")
-    make_release(prefix, "0.2.0")
-    now = 1000.0
-    # 0.1.5 is also crash-looping in the window — must be excluded even
-    # though it is the highest sibling. Falls through to 0.1.0.
-    entries = [
-        (now - 50, "0.1.5"),
-        (now - 30, "0.1.5"),
-        (now - 10, "0.1.5"),
-    ]
-    target = launcher._find_rollback_target(prefix, "0.2.0", entries, now)
-    assert target == "0.1.0"
+def test_old_rollback_record_does_not_exclude_a_newer_release(tmp_path):
+    """Only the updater deletes the record. The installers keep it, so after two
+    installer runs it names a release that is older than every healthy one."""
+    for version in ("0.2.0", "0.3.0", "0.4.0"):
+        make_release(tmp_path, version)
+    launcher._write_rolled_back_from(tmp_path, "0.2.0")
 
-
-def test_find_rollback_target_returns_none_when_all_candidates_loop(tmp_path):
-    prefix = tmp_path
-    make_release(prefix, "0.1.0")
-    make_release(prefix, "0.2.0")
-    now = 1000.0
-    # Both sibling releases are crash-looping — no viable rollback exists.
-    entries = [
-        (now - 50, "0.1.0"),
-        (now - 30, "0.1.0"),
-        (now - 10, "0.1.0"),
-    ]
-    target = launcher._find_rollback_target(prefix, "0.2.0", entries, now)
-    assert target is None
+    assert launcher._find_rollback_target(tmp_path, "0.4.0") == "0.3.0"
 
 
 def _install_fake_run_release(monkeypatch, captured: dict[str, list]) -> None:
@@ -141,34 +114,6 @@ def _install_fake_run_release(monkeypatch, captured: dict[str, list]) -> None:
         raise SystemExit(0)
 
     monkeypatch.setattr(launcher, "_run_release", fake_run_release)
-
-
-def test_main_rolls_back_after_three_crashes(tmp_path, monkeypatch):
-    prefix = tmp_path
-    make_release(prefix, "0.1.0")
-    failing_release = make_release(prefix, "0.2.0")
-    _set_current_version(prefix, "0.2.0")
-    # Two stale journal entries — main() will write the third and trip
-    # the threshold.
-    import time as _time
-
-    now = _time.time()
-    _seed_journal(prefix, [(now - 30, "0.2.0"), (now - 10, "0.2.0")])
-
-    monkeypatch.setenv("MOBAIDE_AGENT_PREFIX", str(prefix))
-
-    captured: dict[str, list] = {"argv": []}
-    _install_fake_run_release(monkeypatch, captured)
-    monkeypatch.setattr(sys, "argv", [str(failing_release / "venv" / "bin" / "python")])
-
-    with pytest.raises(SystemExit) as excinfo:
-        launcher.main()
-    assert excinfo.value.code == 0
-
-    assert (prefix / "current_version").read_text(encoding="utf-8").strip() == "0.1.0"
-    assert captured["argv"], "launcher must exec into the rolled-back release"
-    exec_path, _ = captured["argv"][-1]
-    assert "0.1.0" in exec_path
 
 
 def test_main_passes_through_when_no_crash_loop(tmp_path, monkeypatch):
@@ -213,19 +158,16 @@ def test_main_prunes_old_releases_on_normal_boot(tmp_path, monkeypatch):
     assert names == {"0.2.0", "0.1.5"}
 
 
-def test_main_prune_keeps_rolled_back_release(tmp_path, monkeypatch):
-    """After a crash-loop rollback, prune runs against the post-rollback
+def test_main_prune_keeps_a_rollback_target_after_a_rollback(tmp_path, monkeypatch):
+    """After a rollback, prune runs against the post-rollback
     version: it must keep the release just rolled back to (now current) plus
-    the rollback target, and drop only the stale older release."""
+    the next rollback target, and drop the bad release."""
     prefix = tmp_path
     make_release(prefix, "0.1.0")
     make_release(prefix, "0.1.5")
     make_release(prefix, "0.2.0")
     _set_current_version(prefix, "0.2.0")
-    import time as _time
-
-    now = _time.time()
-    _seed_journal(prefix, [(now - 30, "0.2.0"), (now - 10, "0.2.0")])
+    _seed_failed_starts(prefix, "0.2.0")
 
     monkeypatch.setenv("MOBAIDE_AGENT_PREFIX", str(prefix))
     captured: dict[str, list] = {"argv": []}
@@ -239,7 +181,7 @@ def test_main_prune_keeps_rolled_back_release(tmp_path, monkeypatch):
     exec_path, _ = captured["argv"][-1]
     assert "0.1.5" in exec_path
     names = release_names(prefix)
-    assert names == {"0.1.5", "0.2.0"}
+    assert names == {"0.1.0", "0.1.5"}
 
 
 def test_main_no_rollback_target_falls_through(tmp_path, monkeypatch):
@@ -249,10 +191,7 @@ def test_main_no_rollback_target_falls_through(tmp_path, monkeypatch):
     prefix = tmp_path
     failing_release = make_release(prefix, "0.2.0")
     _set_current_version(prefix, "0.2.0")
-    import time as _time
-
-    now = _time.time()
-    _seed_journal(prefix, [(now - 30, "0.2.0"), (now - 10, "0.2.0")])
+    _seed_failed_starts(prefix, "0.2.0")
 
     monkeypatch.setenv("MOBAIDE_AGENT_PREFIX", str(prefix))
     captured: dict[str, list] = {"argv": []}
@@ -272,16 +211,13 @@ def test_main_no_rollback_target_falls_through(tmp_path, monkeypatch):
 def test_main_records_the_release_it_rolled_back_from(
     tmp_path, monkeypatch, capsys, record_writable: bool
 ):
-    """The updater reads this record to stop re-installing the crash-looping
+    """The updater reads this record to stop re-installing the failing
     release. A record that cannot be written must not block the rollback."""
     prefix = tmp_path
     make_release(prefix, "0.1.0")
     make_release(prefix, "0.2.0")
     _set_current_version(prefix, "0.2.0")
-    import time as _time
-
-    now = _time.time()
-    _seed_journal(prefix, [(now - 30, "0.2.0"), (now - 10, "0.2.0")])
+    _seed_failed_starts(prefix, "0.2.0")
     if not record_writable:
         def unwritable(prefix: Path, version: str) -> None:
             raise PermissionError("prefix is read-only")
@@ -748,6 +684,7 @@ def test_ctrl_c_stops_the_agent_and_is_not_a_crash(tmp_path, monkeypatch, during
     """The launcher ends and reaps the agent, and does not exit 75. On Windows
     Ctrl+C cannot end a wait without a timeout, so the fake refuses one while
     the agent runs."""
+    _seed_failed_starts(tmp_path, "0.2.0", 0)
     calls: list[tuple[str, tuple]] = []
     monkeypatch.setenv("MOBAIDE_AGENT_PREFIX", str(tmp_path))
     _install_full_kernel32_fake(monkeypatch, calls)
@@ -784,6 +721,7 @@ def test_ctrl_c_stops_the_agent_and_is_not_a_crash(tmp_path, monkeypatch, during
     assert excinfo.value.code == 130
     assert calls[-1][0] == "reaped"
     assert ("sleep" in [name for name, _ in calls]) is (during == "delay")
+    assert launcher._read_release_state(tmp_path).failed_starts == 0
 
 
 def test_exit_restart_requested_matches_the_agent_updater():
@@ -791,9 +729,19 @@ def test_exit_restart_requested_matches_the_agent_updater():
     assert launcher.EXIT_RESTART_REQUESTED == EXIT_RESTART_REQUESTED
 
 
+def test_release_state_matches_the_agent(tmp_path):
+    """The launcher is import-isolated, so it repeats the file name and the
+    fields. With a drift the agent's marks are lost, and healthy releases are
+    rolled back."""
+    assert tmp_path / launcher.RELEASE_STATE_FILE == InstallLayout(tmp_path).release_state_file
+    assert [(f.name, f.type, f.default) for f in fields(launcher._ReleaseState)] == [
+        (f.name, f.type, f.default) for f in fields(ReleaseState)
+    ]
+
+
 def test_crash_delay_grows_and_a_stable_run_resets_it(tmp_path):
     """Each boot is a new process, so the delays follow from the journal alone.
-    The first restarts stay fast enough for 3 boots in 60 s."""
+    The restarts up to a rollback stay fast."""
     clock = _FakeClock()
 
     def boot(run_seconds: float) -> float:
@@ -810,67 +758,203 @@ def test_crash_delay_grows_and_a_stable_run_resets_it(tmp_path):
     assert [boot(1.0) for _ in range(4)] == [5, 5, 5, 10]
 
 
-@pytest.fixture
-def boot_crashing_agent(tmp_path, monkeypatch):
-    """One supervisor round on the fake clock: a real ``main()``, then an agent
-    that crashes after 1 s. Returns the boot time, the release and the delay."""
-    clock = _FakeClock()
-    clock.now = 100_000.0
-    started: list[str] = []
-    monkeypatch.setenv("MOBAIDE_AGENT_PREFIX", str(tmp_path))
-    monkeypatch.setattr(launcher, "time", clock)
-    monkeypatch.setattr(
-        launcher, "_exec_release", lambda prefix, version: started.append(version)
+class _Computer:
+    """An install whose supervisor starts the real launcher again and again, on a
+    fake clock. Windows and POSIX differ in who sees the end of the agent, so
+    ``run`` takes the real hand-off of the platform; only the agent is a stub,
+    with the real agent half of the release state."""
+
+    _EXIT_CODES = {"crash": 1, "restart": EXIT_RESTART_REQUESTED, "stop": 0}
+
+    def __init__(self, prefix: Path, platform: str, monkeypatch) -> None:
+        self.prefix = prefix
+        self.clock = _FakeClock()
+        self.clock.now = 100_000.0
+        self.started: list[tuple[float, str]] = []
+        self._agent: Callable[[list[str]], int]
+        monkeypatch.setenv("MOBAIDE_AGENT_PREFIX", str(prefix))
+        monkeypatch.setattr(sys, "argv", ["launcher"])
+        monkeypatch.setattr(sys, "platform", platform)
+        monkeypatch.setattr(conftest, "IS_WINDOWS", platform == "win32")
+        monkeypatch.setattr(launcher, "time", self.clock)
+        _install_full_kernel32_fake(monkeypatch, [])
+        computer = self
+
+        class _Agent:
+            pid = 4242
+
+            def __init__(self, args, **kwargs) -> None:
+                self._rc = computer._agent(args)
+
+            def wait(self, timeout=None) -> int:
+                return self._rc
+
+        def execv(path: str, args: list[str]) -> None:
+            computer._agent(args)
+            computer.clock.now += 5
+            raise SystemExit
+
+        monkeypatch.setattr(launcher.subprocess, "Popen", _Agent)
+        monkeypatch.setattr(launcher.os, "execv", execv)
+
+    def install(self, *versions: str) -> None:
+        """Lay out the releases; the last one is current."""
+        for version in versions:
+            make_release(self.prefix, version)
+        _set_current_version(self.prefix, versions[-1])
+
+    def run(self, end: str, *, seconds: float = 1.0, proven: bool = False) -> str:
+        """One start until the supervisor is ready for the next one. Returns the
+        release that ran."""
+
+        def agent(args: list[str]) -> int:
+            version = Path(args[0]).parents[2].name
+            self.started.append((self.clock.now, version))
+            self.clock.now += seconds
+            state = ReleaseStateFile(InstallLayout(self.prefix).release_state_file, version)
+            if proven:
+                assert state.mark_proven()
+            if end != "crash":
+                state.clear_pending()
+            return self._EXIT_CODES[end]
+
+        self._agent = agent
+        with pytest.raises(SystemExit):
+            launcher.main()
+        return self.started[-1][1]
+
+    def rolled_back_from(self) -> str | None:
+        return launcher._read_rolled_back_from(self.prefix)
+
+
+@pytest.fixture(params=["win32", "linux"])
+def computer(request, tmp_path, monkeypatch) -> _Computer:
+    return _Computer(tmp_path, request.param, monkeypatch)
+
+
+@pytest.mark.parametrize("seconds", [1.0, 120.0], ids=["at-start", "after-2-minutes"])
+def test_new_release_rolls_back_after_three_failed_starts(computer, seconds):
+    """The requested restart and the clean stop in between neither count nor
+    start the count again."""
+    computer.install("0.1.0", "0.2.0")
+
+    ends = ["crash", "restart", "crash", "stop", "crash"]
+    assert [computer.run(end, seconds=seconds) for end in ends] == ["0.2.0"] * 5
+    assert computer.rolled_back_from() is None
+
+    assert computer.run("restart") == "0.1.0"
+    assert launcher._read_current_version(computer.prefix) == "0.1.0"
+    assert computer.rolled_back_from() == "0.2.0"
+
+
+def test_restarts_and_the_clock_do_not_roll_back(computer):
+    """Quick staged updates are not failures, and neither are journal lines from
+    before the clock was set back. The launchers of older releases still count the
+    boots in the journal, so it keeps its format."""
+    computer.install("0.1.0", "0.2.0")
+    ahead = [(computer.clock.now + 3600 * n, "0.2.0") for n in (1, 2, 3)]
+    _seed_journal(computer.prefix, ahead)
+
+    assert [computer.run("restart") for _ in range(5)] == ["0.2.0"] * 5
+
+    assert computer.clock.now - computer.started[0][0] < 60
+    assert launcher._read_release_state(computer.prefix).failed_starts == 0
+    journal = (computer.prefix / launcher.JOURNAL_NAME).read_text(encoding="utf-8")
+    assert journal == "".join(f"{at:.3f} {v}\n" for at, v in [*ahead, *computer.started])
+
+
+def test_proven_release_is_not_rolled_back(computer):
+    """A later failure is the computer's, such as a busy port. A rollback would
+    not help, and it would block the newest release."""
+    computer.install("0.1.0", "0.2.0")
+    computer.run("crash")
+    computer.run("crash")
+    computer.run("crash", seconds=600, proven=True)
+
+    assert [computer.run("crash") for _ in range(10)] == ["0.2.0"] * 10
+    assert computer.rolled_back_from() is None
+
+
+def test_bad_release_gets_a_new_trial_when_it_is_installed_again(computer):
+    """The rollback target can be older than the state file and leave it as it is,
+    so the failed starts must be gone at the rollback itself."""
+    computer.install("0.1.0", "0.2.0")
+    _seed_failed_starts(computer.prefix, "0.2.0")
+    assert computer.run("crash") == "0.1.0"
+
+    # "Install now", as StagedBinaryUpdater does it.
+    _set_current_version(computer.prefix, "0.2.0")
+    (computer.prefix / launcher.ROLLED_BACK_FROM_NAME).unlink()
+
+    assert [computer.run("crash") for _ in range(4)] == ["0.2.0"] * 3 + ["0.1.0"]
+
+
+def test_rollbacks_only_go_down(computer, monkeypatch):
+    """With a fault that hits every release, the releases must not replace each
+    other forever."""
+    monkeypatch.setenv(launcher.KEEP_RELEASES_ENV, "3")
+    computer.install("0.1.0", "0.2.0", "0.3.0")
+
+    assert [computer.run("crash") for _ in range(12)] == (
+        ["0.3.0"] * 3 + ["0.2.0"] * 3 + ["0.1.0"] * 6
     )
 
-    def boot() -> tuple[float, str, float]:
-        at = clock.now
-        launcher.main()
-        clock.now += 1.0
-        delay = launcher._crash_restart_delay(tmp_path, 1.0)
-        clock.sleep(delay)
-        return at, started[-1], delay
 
-    return clock, boot
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"",
+        b'{"version": "0.2.0", "failed_st',
+        b"[3]",
+        b'{"version": "0.2.0", "failed_starts": "3"}',
+        b"\xff\xfe",
+    ],
+    ids=["empty", "cut-off", "no-object", "wrong-type", "not-utf-8"],
+)
+def test_damaged_release_state_starts_a_new_trial(computer, content):
+    computer.install("0.1.0", "0.2.0")
+    state_file = computer.prefix / launcher.RELEASE_STATE_FILE
+    state_file.parent.mkdir()
+    state_file.write_bytes(content)
+
+    assert [computer.run("crash") for _ in range(4)] == ["0.2.0"] * 3 + ["0.1.0"]
 
 
-def test_bad_update_rolls_back_in_time_after_many_boots_of_the_old_release(
-    tmp_path, boot_crashing_agent
-):
-    """Boots of the old release must not lengthen the delay of the new one: it
-    would never reach 3 boots in 60 s."""
-    clock, boot = boot_crashing_agent
-    make_release(tmp_path, "0.1.0")
-    make_release(tmp_path, "0.2.0")
-    _set_current_version(tmp_path, "0.2.0")
-    _seed_journal(tmp_path, [(clock.now - 60 * n, "0.1.0") for n in range(10, 0, -1)])
+def test_release_state_that_cannot_be_written_does_not_stop_the_boot(computer):
+    computer.install("0.1.0", "0.2.0")
+    (computer.prefix / "run").write_text("in the way", encoding="utf-8")
 
-    boots = [boot() for _ in range(3)]
+    assert [computer.run("crash") for _ in range(4)] == ["0.2.0"] * 4
 
-    assert [(version, delay) for _, version, delay in boots] == [
-        ("0.2.0", 5), ("0.2.0", 5), ("0.1.0", 5),
+
+@pytest.mark.parametrize("computer", ["win32"], indirect=True)
+def test_bad_update_rolls_back_in_time_after_many_boots_of_the_old_release(computer):
+    """Boots of the old release must not lengthen the restart delays of the new
+    one, or its rollback would come late."""
+    computer.install("0.1.0", "0.2.0")
+    now = computer.clock.now
+    _seed_journal(computer.prefix, [(now - 60 * n, "0.1.0") for n in range(10, 0, -1)])
+
+    for _ in range(4):
+        computer.run("crash")
+
+    assert computer.started == [
+        (now, "0.2.0"), (now + 6, "0.2.0"), (now + 12, "0.2.0"), (now + 18, "0.1.0"),
     ]
-    assert boots[-1][0] - boots[0][0] < 60
-    assert (tmp_path / launcher.ROLLED_BACK_FROM_NAME).read_text().strip() == "0.2.0"
 
 
-def test_two_bad_releases_do_not_alternate_forever_with_short_delays(
-    tmp_path, boot_crashing_agent
-):
-    """Each rollback starts a new streak, so the limit must hold across them:
-    at most 15 starts per hour once the delay had time to grow."""
-    clock, boot = boot_crashing_agent
-    make_release(tmp_path, "0.1.0")
-    make_release(tmp_path, "0.2.0")
-    _set_current_version(tmp_path, "0.2.0")
-    start = clock.now
+@pytest.mark.parametrize("computer", ["win32"], indirect=True)
+def test_two_bad_releases_do_not_restart_forever_with_short_delays(computer):
+    """A rollback starts a new streak, so the limit must hold across it: at most
+    15 starts per hour once the delay had time to grow."""
+    computer.install("0.1.0", "0.2.0")
+    start = computer.clock.now
 
-    boots = []
-    while clock.now < start + 3 * 3600:
-        boots.append(boot())
+    while computer.clock.now < start + 3 * 3600:
+        computer.run("crash")
 
-    last_hour = [b for b in boots if b[0] >= start + 2 * 3600]
-    assert len(last_hour) <= 15, boots[:24]
+    last_hour = [at for at, _ in computer.started if at >= start + 2 * 3600]
+    assert len(last_hour) <= 15, computer.started[:24]
 
 
 @pytest.mark.parametrize(

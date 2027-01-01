@@ -2,7 +2,7 @@
 
 Only exit code 75 asks the supervisors for a restart at once. Any other non-zero
 code counts as a crash: on Windows ``mobaide.launcher`` waits before it restarts
-the agent, and 3 boots in 60 s roll the release back. A bare ``sys.exit(75)``
+the agent, and 3 failed starts roll a new release back. A bare ``sys.exit(75)``
 from the updater does not produce 75 everywhere: during lifespan
 startup uvicorn turns it into its own exit code 3, and from a FastAPI
 background task uvicorn swallows it and keeps serving. The real-uvicorn tests
@@ -11,6 +11,7 @@ below pin that both paths now end the process with 75.
 from __future__ import annotations
 
 import asyncio
+import signal
 import socket
 import sys
 from contextlib import asynccontextmanager
@@ -23,7 +24,9 @@ from fastapi import BackgroundTasks, FastAPI
 import mobaide.__main__ as _main
 import mobaide.agent.app as _app_mod
 from mobaide.agent import restart
-from mobaide.agent.updater import EXIT_RESTART_REQUESTED
+from mobaide.agent.release_state import ReleaseStateFile
+from mobaide.agent.updater import EXIT_RESTART_REQUESTED, InstallLayout
+from mobaide.launcher import __main__ as launcher
 
 
 class _FakeTimer:
@@ -195,3 +198,58 @@ def test_run_agent_returns_normally_without_a_restart(
     _main._run_agent()
 
     assert restart.requested_exit_code() is None
+
+
+@pytest.mark.parametrize(
+    ("end", "exit_code", "counts_as_failed"),
+    [
+        ("restart", EXIT_RESTART_REQUESTED, False),
+        ("stop-signal", 0, False),
+        ("busy-port", _main.uvicorn.config.STARTUP_FAILURE, True),
+    ],
+)
+def test_only_an_end_that_was_asked_for_clears_the_pending_start(
+    monkeypatch, tmp_path, end, exit_code, counts_as_failed,
+) -> None:
+    """On Linux and macOS the next boot counts a start that is still pending as
+    failed. The mark must go at the request, because the supervisor or the
+    watchdog can cut the shutdown short. It must stay after a failed bind,
+    although uvicorn runs the lifespan shutdown then too."""
+    launcher._write_release_state(tmp_path, launcher._ReleaseState("0.2.0", pending=True))
+    pending: list[bool] = []
+
+    def note_pending() -> None:
+        pending.append(launcher._read_release_state(tmp_path).pending)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        if end == "restart":
+            restart.request_restart()
+        elif end == "stop-signal":
+            signal.raise_signal(signal.SIGTERM)
+        note_pending()
+        yield
+        note_pending()
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other_agent:
+        other_agent.bind(("127.0.0.1", 0))
+        other_agent.listen()
+        busy_port = other_agent.getsockname()[1]
+        app = _stub_app(busy_port if end == "busy-port" else _free_port(), lifespan)
+        app.state.session_manager = SimpleNamespace(hold_chats=lambda: None)
+        app.state.release_state = ReleaseStateFile(
+            InstallLayout(tmp_path).release_state_file, "0.2.0"
+        )
+        monkeypatch.setattr(_app_mod, "create_app", lambda: app)
+        # uvicorn raises the signal again once the server has stopped.
+        previous = signal.signal(signal.SIGTERM, lambda *_: None)
+        try:
+            _main._run_agent()
+            code = 0
+        except SystemExit as exc:
+            code = exc.code
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+    assert code == exit_code
+    assert pending == [counts_as_failed, counts_as_failed]
