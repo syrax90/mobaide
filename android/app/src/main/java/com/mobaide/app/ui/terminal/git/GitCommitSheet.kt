@@ -13,11 +13,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,10 +35,10 @@ import androidx.compose.ui.unit.dp
 import com.mobaide.app.data.network.dto.GitCommitAuthor
 import com.mobaide.app.data.network.dto.GitCommitHead
 import com.mobaide.app.ui.common.pixel.PixelBlinkCursor
-import com.mobaide.app.ui.common.pixel.PixelBottomSheet
 import com.mobaide.app.ui.common.pixel.PixelButton
 import com.mobaide.app.ui.common.pixel.PixelButtonStyle
 import com.mobaide.app.ui.common.pixel.PixelCheckbox
+import com.mobaide.app.ui.common.pixel.PixelFormSheet
 import com.mobaide.app.ui.common.pixel.PixelTextFieldDefaults
 import com.mobaide.app.ui.theme.ChromeFontFamily
 import com.mobaide.app.ui.theme.MobaideTheme
@@ -60,7 +58,6 @@ const val GIT_COMMIT_ERROR_TAG = "git_commit_error"
  * prefilled, and Skip hooks. Field text is local, as in `SaveTemplateDialog`;
  * the ViewModel only sees the submit.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GitCommitSheet(
     state: CommitSheetState,
@@ -69,7 +66,11 @@ internal fun GitCommitSheet(
     onCommit: (summary: String, description: String, amend: Boolean, noVerify: Boolean) -> Unit,
 ) {
     val focusRequester = remember { FocusRequester() }
-    CommitSheetShell(onDismiss = onDismiss, busy = state.committing) {
+    PixelFormSheet(
+        busy = state.committing,
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag(GIT_COMMIT_SHEET_TAG),
+    ) {
         GitCommitForm(
             state = state,
             stagedCount = stagedCount,
@@ -77,26 +78,8 @@ internal fun GitCommitSheet(
             onDismiss = onDismiss,
             onCommit = onCommit,
         )
-    }
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun CommitSheetShell(
-    onDismiss: () -> Unit,
-    busy: Boolean,
-    content: @Composable () -> Unit,
-) {
-    PixelBottomSheet(
-        onDismissRequest = { if (!busy) onDismiss() },
-        sheetState = rememberModalBottomSheetState(
-            skipPartiallyExpanded = true,
-            confirmValueChange = { !busy },
-        ),
-        modifier = Modifier.testTag(GIT_COMMIT_SHEET_TAG),
-    ) {
-        content()
+        // Inside the subcomposition, so the field's focusRequester is attached first.
+        LaunchedEffect(Unit) { focusRequester.requestFocus() }
     }
 }
 
@@ -244,8 +227,9 @@ internal fun GitCommitForm(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .padding(8.dp)
-                            .heightIn(max = 160.dp),
+                            .heightIn(max = 160.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(8.dp),
                     )
                 }
             }
