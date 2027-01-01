@@ -1398,7 +1398,10 @@ The Android client has four distinct update paths that work together:
   every `Activity.onResume`, except within 60 s of a Play in-app review card
   launch (see [in-app-review.md](in-app-review.md)). When Play Core reports an
   update and the build allows the flexible flow, the user gets a non-blocking
-  download/install prompt. Failures are silent.
+  download prompt, once per version and app process, and again after a failed
+  download. Play does not install the download by itself: when it is complete,
+  and on each return of the app to the foreground after that, a snackbar offers
+  "Restart", which installs it. Failures are silent.
 * **Immediate Play in-app update** — `InAppUpdateManager.requestImmediateUpdate()`
   is reserved for recovery from `IncompatibleServerScreen` and runs
   automatically on screen entry. Sideloaded builds silently no-op and the user

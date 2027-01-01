@@ -1,15 +1,20 @@
 package com.mobaide.app.data.repository
 
 import com.mobaide.app.data.local.PreferencesStore
+import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.dto.LinearLabelDto
 import com.mobaide.app.data.network.dto.LinearStateDto
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
 /**
- * Result wrapper for stale-while-revalidate metadata loads. The repository
- * emits these in sequence so the UI can render cached chips immediately,
- * then update once the fresh fetch lands (or surface an error banner if
- * the refresh fails while keeping the stale cache visible).
+ * Result of one metadata read. [loadMetadata] reads in sequence so the UI can
+ * render cached chips immediately, then update once the fresh fetch lands (or
+ * surface an error banner if the refresh fails while keeping the stale cache
+ * visible).
  */
 sealed interface MetadataResult<T> {
     data class Cached<T>(val items: List<T>) : MetadataResult<T>
@@ -19,6 +24,15 @@ sealed interface MetadataResult<T> {
         val cached: List<T> = emptyList(),
     ) : MetadataResult<T>
 }
+
+/** The Linear lists of one workspace, as the Auto Scan filter editor shows them. */
+data class LinearMetadata(
+    val labels: List<LinearLabelDto>,
+    val states: List<LinearStateDto>,
+    /** Cached lists are shown, and the answer of the computer follows. */
+    val refreshing: Boolean,
+    val error: String?,
+)
 
 /**
  * Per-workspace Linear discovery: labels and workflow states. SWR-cached in
@@ -49,7 +63,7 @@ class LinearMetadataRepository(
             MetadataResult.Fresh(fresh)
         } catch (e: Exception) {
             MetadataResult.Error(
-                message = e.message ?: "Failed to fetch Linear labels",
+                message = failureMessage(e, "Failed to fetch Linear labels"),
                 cached = cached,
             )
         }
@@ -73,7 +87,7 @@ class LinearMetadataRepository(
             MetadataResult.Fresh(fresh)
         } catch (e: Exception) {
             MetadataResult.Error(
-                message = e.message ?: "Failed to fetch Linear workflow states",
+                message = failureMessage(e, "Failed to fetch Linear workflow states"),
                 cached = cached,
             )
         }
@@ -92,3 +106,44 @@ class LinearMetadataRepository(
         workspaceName: String,
     ): MetadataResult<LinearStateDto> = getStates(workspaceName, forceRefresh = true)
 }
+
+/**
+ * The cached lists at once, when there are any, then the computer's: labels and
+ * states change in Linear without an event. [forceRefresh] skips the cache.
+ */
+fun LinearMetadataRepository.loadMetadata(
+    workspaceName: String,
+    forceRefresh: Boolean,
+): Flow<LinearMetadata> = flow {
+    val first = readMetadata(workspaceName, forceRefresh)
+    emit(first)
+    if (first.refreshing) emit(readMetadata(workspaceName, forceRefresh = true))
+}
+
+private suspend fun LinearMetadataRepository.readMetadata(
+    workspaceName: String,
+    forceRefresh: Boolean,
+): LinearMetadata = coroutineScope {
+    val labelsRead = async { getLabels(workspaceName, forceRefresh) }
+    val statesRead = async { getStates(workspaceName, forceRefresh) }
+    val labels = labelsRead.await()
+    val states = statesRead.await()
+    val error = (labels as? MetadataResult.Error)?.message ?: (states as? MetadataResult.Error)?.message
+    LinearMetadata(
+        labels = labels.itemsOrCached(),
+        states = states.itemsOrCached(),
+        refreshing = !forceRefresh && error == null &&
+            (labels is MetadataResult.Cached || states is MetadataResult.Cached),
+        error = error,
+    )
+}
+
+private fun <T> MetadataResult<T>.itemsOrCached(): List<T> = when (this) {
+    is MetadataResult.Cached -> items
+    is MetadataResult.Fresh -> items
+    is MetadataResult.Error -> cached
+}
+
+/** The reason in the body, not the raw "HTTP 502: {json}". */
+private fun failureMessage(e: Exception, fallback: String): String =
+    (e as? ApiException)?.let { apiErrorDetail(it.errorBody) } ?: e.message ?: fallback
