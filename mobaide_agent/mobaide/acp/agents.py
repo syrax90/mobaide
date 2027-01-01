@@ -55,6 +55,9 @@ from mobaide.core.cli_launcher import (
 from mobaide.core.workspaces_config import WorkspaceConfig
 
 from . import codex_bridge, pi_bridge
+from .cards import forms as card_forms
+from .cards.leftovers import remove_card_folder, remove_stale_card_folders
+from .cards.lend import copilot_allow_args
 from .claude_transcript import claude_projects_dir, keep_fork_code_mode
 from . import normalize as nz
 from .install import INSTALL_POOL, PROBE_POOL, AdapterInstaller, NpmAdapter
@@ -384,6 +387,15 @@ class ChatLaunchPlan:
     # create time (``SessionConfig.rich_answers``), for an agent whose spec
     # has ``rich_answers``.
     rich_answers: bool = False
+    # How the agent reports a ``show_card`` call and asks to run one; None
+    # for an agent whose calls are not known.
+    card_form: card_forms.CardForm | None = None
+    # Start arguments that let the agent run the lent tool without asking, for
+    # the name of its server.
+    card_args: Callable[[str], list[str]] | None = None
+    # Blocking; removes what the agent keeps on disk of the lent server, by
+    # the server's name, once the chat closed.
+    card_cleanup: Callable[[str], None] | None = field(default=None, repr=False)
     # The agent takes the Agent SDK's ``allowedTools`` (claude-agent-acp): a
     # tool that Mobaide lends is named there, so the agent runs it without
     # asking. A deny or ask rule in the user's own settings still wins.
@@ -421,6 +433,11 @@ class ChatAgentSpec(Protocol):
 
     async def catalog_plan(self) -> ChatLaunchPlan:
         """A launch for listing stored sessions: no workspace, no options."""
+        ...
+
+    def sweep_leftovers(self) -> None:
+        """Remove what chats of an earlier run left in the agent's own folders.
+        Called once, before the PC agent starts a chat. Blocking."""
         ...
 
 
@@ -925,6 +942,9 @@ class _ChatSpecBase:
     def check_ready(self) -> None:
         return None
 
+    def sweep_leftovers(self) -> None:
+        return None
+
 
 class _AdapterSpec(_ChatSpecBase):
     """An agent whose ACP adapter is an npm package (see :mod:`.install`).
@@ -1145,6 +1165,7 @@ class ClaudeChatSpec(_AdapterSpec):
             ),
             subagents=True,
             fork_at_answer=True,
+            card_form=card_forms.CLAUDE,
             sdk_allowed_tools=True,
         )
 
@@ -1263,6 +1284,7 @@ class CodexChatSpec(_AdapterSpec):
             subagents=True,
             fork_at_answer=True,
             fork_aside=True,
+            card_form=card_forms.CODEX,
             error_hints=CODEX_ERROR_HINTS,
         )
 
@@ -1334,6 +1356,7 @@ class AntigravityChatSpec(_ChatSpecBase):
     kind = "antigravity"
     display_name = "Antigravity"
     lists_all_folders = True
+    rich_answers = True
     command_env = ANTIGRAVITY_ACP_COMMAND_ENV
     fake_flavor = "antigravity"
 
@@ -1483,7 +1506,15 @@ class AntigravityChatSpec(_ChatSpecBase):
             key_env_fallback=use != "auto_scan",
             wakes_after_turn=True,
             steer_by_prompt=True,
+            card_form=card_forms.ANTIGRAVITY,
+            card_cleanup=(
+                None if fake else functools.partial(remove_card_folder, self._app_data_dir)
+            ),
         )
+
+    def sweep_leftovers(self) -> None:
+        if self._fixed_command() != fake_agent_argv(self.fake_flavor):
+            remove_stale_card_folders(self._app_data_dir)
 
     def _agy_identity_path(self) -> str | None:
         identity = self._agy_identity()
@@ -1570,6 +1601,7 @@ class CopilotChatSpec(_ChatSpecBase):
 
     kind = "copilot"
     display_name = "GitHub Copilot"
+    rich_answers = True
     command_env = COPILOT_ACP_COMMAND_ENV
     fake_flavor = "copilot"
 
@@ -1619,7 +1651,9 @@ class CopilotChatSpec(_ChatSpecBase):
         fake = argv == fake_agent_argv(self.fake_flavor)
         env = self._launcher.build_env(target)
         error_text_hints: dict[str, str] = {}
-        if self._fixed_command() is None:
+        # A command the operator set gets no flags of ours.
+        own = self._fixed_command() is None
+        if own:
             if options.sandbox:
                 # Copilot 1.0.103+ honours it in ACP, also on session/load. The
                 # sandbox grants the session/new folder, not the process cwd.
@@ -1652,6 +1686,8 @@ class CopilotChatSpec(_ChatSpecBase):
             ),
             client_meta=COPILOT_CLIENT_META if options.auto_scan else COPILOT_USER_CLIENT_META,
             wakes_after_turn=True,
+            card_form=card_forms.COPILOT,
+            card_args=copilot_allow_args if own or fake else None,
             error_text_hints=error_text_hints,
         )
 
@@ -1671,6 +1707,7 @@ class CursorChatSpec(_ChatSpecBase):
 
     kind = "cursor"
     display_name = "Cursor"
+    rich_answers = True
     command_env = CURSOR_ACP_COMMAND_ENV
     fake_flavor = "cursor"
 
@@ -1744,6 +1781,7 @@ class CursorChatSpec(_ChatSpecBase):
             auto_approve=options.force and fixed,
             client_meta=CURSOR_CLIENT_META,
             markdown_titles=True,
+            card_form=card_forms.CURSOR,
             # Cursor reads the top-level key too; with it a prompt waits for
             # its background subagents.
             subagents=True,

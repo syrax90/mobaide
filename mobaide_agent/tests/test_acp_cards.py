@@ -4,7 +4,8 @@ their start values, and what a card may never hold: URLs, function calls,
 control characters), what the coding agent reads about the tool (the
 description and the input schema), the MCP server in process and as the
 session lends it (a real subprocess, started in a folder that holds files
-with the names of its own modules), and the server name of a session."""
+with the names of its own modules), the server name of a session, and the
+folders that Antigravity leaves for it."""
 from __future__ import annotations
 
 import copy
@@ -15,6 +16,7 @@ import re
 import site
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Literal, get_args, get_origin
 
@@ -22,8 +24,9 @@ import pytest
 
 import mobaide
 from mobaide.acp.cards import catalog as cat
-from mobaide.acp.cards import guide, lend, models, server
+from mobaide.acp.cards import guide, leftovers, lend, models, server
 from mobaide.acp.cards.checker import check_show_card
+from tests.conftest import skip_if_not_linux
 
 pytestmark = pytest.mark.timeout(60)
 
@@ -1148,6 +1151,20 @@ class TestServer:
         assert reply["result"]["capabilities"] == {"tools": {}}
         assert reply["result"]["serverInfo"]["name"]
 
+    @pytest.mark.parametrize(
+        ("client", "told"), [("antigravity-client", False), ("claude-code", True), (None, True)]
+    )
+    def test_only_antigravity_gets_no_instructions(self, client, told):
+        """Its model reads them from a file before the first card: one more step
+        in the chat."""
+        params = {**INITIALIZE_PARAMS, "clientInfo": {"name": client}}
+
+        reply = server.handle(_request(1, "initialize", params))
+
+        assert reply is not None
+        assert ("instructions" in reply["result"]) is told
+        assert reply["result"]["protocolVersion"] == "2025-06-18"
+
     def test_tools_list_offers_the_one_tool_as_read_only_and_always_loaded(self):
         reply = server.handle(_request("list-1", "tools/list"))
 
@@ -1163,7 +1180,7 @@ class TestServer:
             "idempotentHint": True,
             "openWorldHint": False,
         }
-        assert tool["_meta"] == {"anthropic/alwaysLoad": True}
+        assert tool["_meta"] == {"anthropic/alwaysLoad": True, "antigravity/alwaysLoad": True}
 
     def test_a_valid_card_is_accepted(self):
         reply = server.handle(_tool_call(7, _call()))
@@ -1396,3 +1413,77 @@ class TestLend:
         assert args[:2] == ("-I", "-c")
         assert Path(args[-1]).resolve() == root
         assert "mobaide.acp.cards.server" in args[2]
+
+
+class TestAntigravityFolders:
+    """``agy`` keeps a folder per MCP server in the user's own data: only the
+    real folders of card servers may go."""
+
+    OWN = "mobaide_cards_0a1b2c"
+    # No card server has these names.
+    OTHERS = ("figma", "mobaide_cards_0a1b2", "mobaide_cards_0a1b2cd", "mobaide_cards_ABCDEF", "my_mobaide_cards_0a1b2c")
+
+    @staticmethod
+    def _folder(app_data: Path, name: str, *, days_old: float = 0) -> Path:
+        folder = app_data / "mcp" / name
+        folder.mkdir(parents=True)
+        (folder / "show_card.json").write_text("{}", encoding="utf-8")
+        TestAntigravityFolders._age(folder, days_old)
+        return folder
+
+    @staticmethod
+    def _age(path: Path, days: float) -> None:
+        changed = time.time() - days * 24 * 3600
+        os.utime(path, (changed, changed), follow_symlinks=False)
+
+    def test_the_end_of_a_chat_removes_its_own_folder_alone(self, tmp_path):
+        own = self._folder(tmp_path, self.OWN)
+        kept = [self._folder(tmp_path, name) for name in ("mobaide_cards_ffffff", *self.OTHERS)]
+
+        leftovers.remove_card_folder(tmp_path, self.OWN)
+        for name in (*self.OTHERS, "", "..", f"../mcp/{self.OTHERS[0]}"):
+            leftovers.remove_card_folder(tmp_path, name)
+
+        assert not own.exists()
+        assert all((folder / "show_card.json").is_file() for folder in kept)
+
+    def test_the_sweep_removes_card_folders_older_than_seven_days_alone(self, tmp_path):
+        old = self._folder(tmp_path, self.OWN, days_old=7.1)
+        kept = [
+            self._folder(tmp_path, "mobaide_cards_ffffff", days_old=6.9),
+            *(self._folder(tmp_path, name, days_old=30) for name in self.OTHERS),
+        ]
+        file = tmp_path / "mcp" / "mobaide_cards_eeeeee"
+        file.write_text("not a folder", encoding="utf-8")
+        self._age(file, 30)
+
+        leftovers.remove_stale_card_folders(tmp_path)
+
+        assert not old.exists()
+        assert all((folder / "show_card.json").is_file() for folder in kept)
+        assert file.is_file()
+
+    @skip_if_not_linux
+    def test_a_symbolic_link_is_never_followed(self, tmp_path):
+        """A link with the name of a card server, and one inside a real folder."""
+        documents = tmp_path / "documents"
+        documents.mkdir()
+        (documents / "letter.txt").write_text("Dear", encoding="utf-8")
+        own = self._folder(tmp_path, self.OWN)
+        (own / "link").symlink_to(documents, target_is_directory=True)
+        link = tmp_path / "mcp" / "mobaide_cards_ffffff"
+        link.symlink_to(documents, target_is_directory=True)
+        for path in (documents, own, link):
+            self._age(path, 30)
+
+        leftovers.remove_card_folder(tmp_path, link.name)
+        leftovers.remove_stale_card_folders(tmp_path)
+
+        assert not own.exists()
+        assert (documents / "letter.txt").read_text(encoding="utf-8") == "Dear"
+
+    def test_a_pc_without_antigravity_has_nothing_to_remove(self, tmp_path):
+        leftovers.remove_card_folder(tmp_path, self.OWN)
+        leftovers.remove_stale_card_folders(tmp_path)
+
+        assert list(tmp_path.iterdir()) == []

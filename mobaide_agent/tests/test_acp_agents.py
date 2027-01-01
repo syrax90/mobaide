@@ -1417,6 +1417,28 @@ class TestAntigravityPrepare:
         assert plan.presence is None
         assert [m.argv for m in plan.sign_in] == [fake_login_argv("antigravity")]
 
+    async def test_the_card_folders_are_cleaned_where_agy_writes_them(self, agy_bin, tmp_path):
+        """In the data folder of this agy, and never for the fake agent, which
+        writes none: its folders are those of the user's own agy."""
+        folder = tmp_path / "agy-data" / "mcp" / "mobaide_cards_0a1b2c"
+        folder.mkdir(parents=True)
+        target = AdHocLaunch(cwd=str(tmp_path))
+        fake = _agy_spec(agy_bin, tmp_path, test_mode=True)
+        real = _agy_spec(agy_bin, tmp_path, command_override="agy acp")
+        os.utime(folder, (0, 0))
+
+        fake.sweep_leftovers()
+        assert (await fake.prepare(target, AntigravityOptions())).card_cleanup is None
+        assert folder.is_dir()
+
+        real.sweep_leftovers()
+        assert not folder.exists()
+        folder.mkdir()
+        cleanup = (await real.prepare(target, AntigravityOptions())).card_cleanup
+        assert cleanup is not None
+        cleanup(folder.name)
+        assert not folder.exists()
+
     async def test_plan_signs_in_with_the_agy_it_found(self, agy_bin, tmp_path):
         spec = _agy_spec(agy_bin, tmp_path, command_override="agy acp")
 
@@ -1731,6 +1753,23 @@ class TestCopilotPrepare:
         )
 
         assert plan.argv == fixed
+
+    async def test_the_rule_for_the_card_tool_names_it_alone_and_not_for_an_operators_command(
+        self, tmp_path
+    ):
+        """Copilot then runs that one tool without asking. The plan only holds
+        the rule: the chat adds it when it lends the tool."""
+        target = AdHocLaunch(cwd=str(tmp_path))
+
+        own = await CopilotChatSpec(FakeCopilotLauncher()).prepare(target, CopilotOptions())
+        operators = await CopilotChatSpec(
+            FakeCopilotLauncher(), command_override="copilot-dev --acp"
+        ).prepare(target, CopilotOptions())
+
+        assert own.argv == ["/opt/copilot/bin/copilot", "--acp"]
+        assert own.card_args is not None
+        assert own.card_args("mobaide_cards_0a1b2c") == ["--allow-tool=mobaide_cards_0a1b2c(show_card)"]
+        assert operators.card_args is None
 
     async def test_catalog_plan_finds_the_node_next_to_an_npm_copilot(self, bin_dir):
         """An npm install of Copilot is a Node script whose ``node`` sits next

@@ -89,15 +89,18 @@ prompt text picks the scenario:
   ``clientCapabilities.session.promptSuggestions``, sends a predicted next
   prompt (``prompt_suggestions_update``) a moment after the reply. The next
   prompt withdraws it (an empty list) before its turn starts;
-* ``card`` — the Claude and Codex flavors call ``show_card`` of the card
-  server lent in ``mcpServers``, each in its adapter's form (Claude: ``name``
-  and ``_meta.claudeCode.toolName`` ``mcp__<server>__show_card``; Codex:
-  ``rawInput`` ``{server, tool, arguments}`` and the result in
-  ``rawOutput.result``), with the tool server's own answer: two valid cards
+* ``card`` — every flavor but OpenCode, Junie and Pi calls ``show_card`` of
+  the card server lent in ``mcpServers``, in the form of its agent (see
+  :mod:`.cards.forms`), with the tool server's own answer: two valid cards
   that use all 19 blocks, a card the tool refuses (an unknown block), and a
-  form whose input comes partial first, then whole. With ``permission`` in
-  the prompt, the agent asks to run the form's call first, as an ask rule
-  of the user would make it. Without a lent card server it says so;
+  form, whose input the Claude and Codex flavors send partial first, then
+  whole. With ``permission`` in the prompt, those two and Copilot ask to run
+  the form's call first, as a rule of the user would make them. Cursor and
+  Antigravity ask for every call, and so does Copilot when it was not started
+  with ``--allow-tool`` for the tool. With ``deferred`` in the prompt the
+  Antigravity flavor reads the tool's description from a file and uses
+  ``call_mcp_tool``, as for a tool it did not load at the start. Without a
+  lent card server the agent says so;
 * ``fail`` — the turn fails (the Codex flavor first streams the provider's
   reason as text, then fails the prompt, as codex-acp ≥ 2.16);
 * ``crash`` — the process exits;
@@ -1489,8 +1492,8 @@ class FakeAgent:
             raise _RpcError(-32002, "No models are currently available for submission", {"reason": "model_not_available"})
         ok = True
         words = {word.strip(".,:;!?") for word in lower.split()}
-        if words & {"card", "cards"} and (self.codex or not (self.agy or self.opencode or self.copilot or self.cursor or self.junie or self.pi)):
-            ok = await self.cards(sid, ask="permission" in lower)
+        if words & {"card", "cards"} and not (self.opencode or self.junie or self.pi):
+            ok = await self.cards(sid, ask="permission" in lower, deferred="deferred" in words)
         elif "subagent" in lower and self.cursor:
             ok = await self.cursor_subagents(sid)
         elif "subagent" in lower:
@@ -1673,22 +1676,148 @@ class FakeAgent:
             if isinstance(name, str) and name.startswith(CARD_SERVER_PREFIX):
                 self.sessions[sid]["card_server"] = name
 
-    async def cards(self, sid: str, *, ask: bool) -> bool:
+    async def cards(self, sid: str, *, ask: bool, deferred: bool) -> bool:
         server = self.sessions[sid].get("card_server")
         if server is None:
             return await self.stream(sid, "This chat has no card tool.")
         if not await self.stream(sid, "Here is the release check."):
             return False
+        if self.copilot:
+            await self.copilot_finds_card_tool(sid, server)
+        if self.agy and deferred:
+            self.agy_reads_card_tool(sid, server)
         for arguments in (CARD_ALL_BLOCKS, CARD_MORE_BLOCKS, CARD_UNKNOWN_BLOCK, CARD_FORM):
             partial = arguments is CARD_FORM
-            if not await self.card_call(sid, server, arguments, partial=partial, ask=ask and partial):
+            if self.cursor:
+                ok = await self.cursor_card_call(sid, server, arguments)
+            elif self.agy:
+                ok = await self.agy_card_call(sid, server, arguments, deferred=deferred)
+            elif self.copilot:
+                ok = await self.copilot_card_call(sid, server, arguments, ask=ask and partial)
+            else:
+                ok = await self.card_call(sid, server, arguments, partial=partial, ask=ask and partial)
+            if not ok:
                 return False
         return await self.stream(sid, "Pick a planet in the card.")
 
-    async def card_call(self, sid: str, server: str, arguments: dict[str, Any], *, partial: bool, ask: bool) -> bool:
-        """One ``show_card`` call, answered by the tool server's own code."""
+    @staticmethod
+    def card_result(arguments: dict[str, Any]) -> dict[str, Any]:
+        """The answer of the tool server's own code."""
         from mobaide.acp.cards.server import handle
 
+        reply = handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": "show_card", "arguments": arguments}})
+        return (reply or {}).get("result") or {}
+
+    async def allowed(self, sid: str, params: dict[str, Any]) -> bool:
+        """Ask for permission; whether the client picked an allow option."""
+        result = await self.call("session/request_permission", {"sessionId": sid, **params})
+        outcome = (result or {}).get("outcome") or {}
+        allow = {option["optionId"] for option in params["options"] if option["kind"].startswith("allow_")}
+        return outcome.get("outcome") == "selected" and outcome.get("optionId") in allow
+
+    async def cursor_card_call(self, sid: str, server: str, arguments: dict[str, Any]) -> bool:
+        """Cursor names the tool first, then its input, asks for every MCP
+        call, and never reports the tool's answer or the user's."""
+        tool = self.tool_id("card")
+        self.update(sid, {"sessionUpdate": "tool_call", "toolCallId": tool, "title": "MCP: tool", "kind": "other", "status": "pending", "rawInput": {}})
+        self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tool, "title": f"{server}: show_card",
+                          "rawInput": {"providerIdentifier": server, "toolName": "show_card", "args": arguments}})
+        self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "in_progress"})
+        text = f"```json\n{json.dumps(arguments, indent=2)}\n```"
+        await self.allowed(sid, {
+            "toolCall": {"toolCallId": tool, "title": f"{server}-show_card: show_card", "kind": "other", "status": "pending",
+                         "content": [{"type": "content", "content": {"type": "text", "text": text}}]},
+            "options": [{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "allow-always", "name": "Allow always", "kind": "allow_always"},
+                        {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"}],
+        })
+        await asyncio.sleep(0.1)
+        self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "completed", "rawOutput": {"success": True}})
+        return not self.stopped(sid)
+
+    def agy_reads_card_tool(self, sid: str, server: str) -> None:
+        """What agy does first for a tool that it did not load at the start."""
+        path = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli", "mcp", server, "show_card.json")
+        self.update(sid, {"sessionUpdate": "tool_call", "toolCallId": self.tool_id("read"), "name": "read_file", "args": {"Path": path},
+                          "status": "completed", "kind": "read", "title": f"File {path}", "rawInput": {"Path": path}})
+
+    async def agy_card_call(self, sid: str, server: str, arguments: dict[str, Any], *, deferred: bool) -> bool:
+        """agy repeats the name and the input in every update, adds a field
+        of its own to the input, checks the input itself, and asks for every
+        MCP call. ``deferred``: a tool that agy did not load at the start."""
+        tool = self.tool_id("card")
+        if deferred:
+            raw = {"ServerName": server, "ToolName": "show_card", "Arguments": arguments}
+            call = {"toolCallId": tool, "name": "call_mcp_tool", "args": raw, "rawInput": raw, "kind": "execute", "title": "MCP Tool show_card"}
+        else:
+            name = f"mcp_{server}_show_card"
+            raw = {**arguments, "toolSummary": "Show a card"}
+            call = {"toolCallId": tool, "name": name, "args": raw, "rawInput": raw, "kind": "other", "title": f"Run {name}"}
+
+        def done(status: str, text: str) -> dict[str, Any]:
+            return {**call, "status": status, "rawOutput": text,
+                    "content": [{"type": "content", "content": {"type": "text", "text": text}}]}
+
+        result = self.card_result(arguments)
+        text = result["content"][0]["text"]
+        if result.get("isError"):
+            self.update(sid, {"sessionUpdate": "tool_call", **done("failed", f"invalid arguments:\n{text}")})
+            return not self.stopped(sid)
+        self.update(sid, {"sessionUpdate": "tool_call", **call, "status": "in_progress"})
+        self.update(sid, {"sessionUpdate": "tool_call_update", **call, "status": "pending"})
+        allowed = await self.allowed(sid, {
+            "toolCall": {"sessionUpdate": "tool_call", **call, "status": "pending"},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "deny", "name": "Deny", "kind": "reject_once"}],
+        })
+        if allowed:
+            self.update(sid, {"sessionUpdate": "tool_call_update", **call, "status": "in_progress"})
+            await asyncio.sleep(0.1)
+        end = done("completed", text) if allowed else done("failed", "The user denied the call.")
+        self.update(sid, {"sessionUpdate": "tool_call_update", **end})
+        return not self.stopped(sid)
+
+    async def copilot_finds_card_tool(self, sid: str, server: str) -> None:
+        """Copilot loads a tool of a server it does not know with a search."""
+        tool = self.tool_id("search")
+        self.update(sid, {"sessionUpdate": "tool_call", "toolCallId": tool, "title": "tool_search_tool", "kind": "search",
+                          "status": "pending", "rawInput": {"query": "show_card"}})
+        await asyncio.sleep(0.1)
+        text = f"Loaded 1 matching tool(s) for the next step:\n- {server}-show_card"
+        self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "completed",
+                          "content": [{"type": "content", "content": {"type": "text", "text": text}}], "rawOutput": {"content": text}})
+
+    async def copilot_card_call(self, sid: str, server: str, arguments: dict[str, Any], *, ask: bool) -> bool:
+        """Copilot names the tool in the title alone, and asks unless the
+        process was started with a rule that allows the tool."""
+        tool = self.tool_id("card")
+        self.update(sid, {"sessionUpdate": "tool_call", "toolCallId": tool, "title": f"{server}-show_card", "kind": "other",
+                          "status": "pending", "rawInput": arguments})
+        await asyncio.sleep(0.1)
+        if ask or f"--allow-tool={server}(show_card)" not in sys.argv:
+            allowed = await self.allowed(sid, {
+                "toolCall": {"toolCallId": tool, "title": "Show a card", "kind": "other", "status": "pending", "rawInput": arguments},
+                "options": [{"optionId": "allow_once", "kind": "allow_once", "name": "Allow once"},
+                            {"optionId": "allow_always", "kind": "allow_always", "name": "Always allow"},
+                            {"optionId": "reject_once", "kind": "reject_once", "name": "Deny"}],
+            })
+            if not allowed:
+                self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "failed",
+                                  "rawOutput": {"message": "The user rejected this tool call.", "code": "rejected"}})
+                return not self.stopped(sid)
+        result = self.card_result(arguments)
+        text = result["content"][0]["text"]
+        if result.get("isError"):
+            end: dict[str, Any] = {"status": "failed", "rawOutput": {"message": f"MCP server '{server}': {text}", "code": "failure"}}
+        else:
+            end = {"status": "completed", "content": [{"type": "content", "content": block} for block in result["content"]],
+                   "rawOutput": {"content": text, "detailedContent": text, "contents": result["content"]}}
+        self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tool, **end})
+        return not self.stopped(sid)
+
+    async def card_call(self, sid: str, server: str, arguments: dict[str, Any], *, partial: bool, ask: bool) -> bool:
+        """One ``show_card`` call of the Claude or the Codex flavor."""
         tool = self.tool_id("card")
         title = f"{server}: show_card"
         name = f"mcp__{server}__show_card"
@@ -1712,9 +1841,7 @@ class FakeAgent:
                               "rawOutput": "The user refused the card"})
             return not self.stopped(sid)
         self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "in_progress"})
-        reply = handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                        "params": {"name": "show_card", "arguments": arguments}})
-        result = (reply or {}).get("result") or {}
+        result = self.card_result(arguments)
         status = "failed" if result.get("isError") else "completed"
         if self.codex:
             done: dict[str, Any] = {"rawOutput": {"result": result}}
@@ -1727,7 +1854,6 @@ class FakeAgent:
         """Ask to run a card call, as each adapter asks for an MCP tool."""
         if self.codex:
             params: dict[str, Any] = {
-                "sessionId": sid,
                 "toolCall": {"toolCallId": tool, "kind": "execute", "status": "pending"},
                 "_meta": {"is_mcp_tool_approval": True},
                 "options": [{"optionId": "approve_once", "name": "Allow", "kind": "allow_once"},
@@ -1735,15 +1861,12 @@ class FakeAgent:
             }
         else:
             params = {
-                "sessionId": sid,
                 "toolCall": {"toolCallId": tool, "title": title, "kind": "other", "rawInput": arguments,
                              "_meta": {"claudeCode": {"toolName": name, "mcpServer": {"name": server, "source": "dynamic"}}}},
                 "options": [{"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
                             {"optionId": "reject", "name": "Reject", "kind": "reject_once"}],
             }
-        result = await self.call("session/request_permission", params)
-        outcome = (result or {}).get("outcome") or {}
-        return outcome.get("outcome") == "selected" and outcome.get("optionId") in ("allow", "approve_once")
+        return await self.allowed(sid, params)
 
     async def tools(self, sid: str) -> bool:
         read, edit, run, search = (self.tool_id(n) for n in ("read", "edit", "exec", "search"))

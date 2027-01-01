@@ -284,5 +284,7 @@ def tool_definition() -> dict[str, Any]:
         },
         # Claude Code defers MCP tools to its tool search unless the tool
         # says this; a deferred tool is one the model rarely thinks to use.
-        "_meta": {"anthropic/alwaysLoad": True},
+        # Without its own key, Antigravity's model first reads the description
+        # from a file: one more step in the chat.
+        "_meta": {"anthropic/alwaysLoad": True, "antigravity/alwaysLoad": True},
     }
