@@ -203,6 +203,29 @@ class TestAtomicWrite:
         assert leftovers == []
 
 
+def test_a_refused_write_of_a_read_only_file_leaves_no_copy(tmp_path, monkeypatch):
+    """Windows neither replaces nor deletes a read-only file: each Claude start
+    left a copy of the project's ``.mcp.json``, with the Linear key in it."""
+    target = tmp_path / ".mcp.json"
+    target.write_text("{}", encoding="utf-8")
+    unlink = os.unlink
+
+    def refuse(_src, _dst):
+        raise OSError(5, "Access is denied")
+
+    def windows_unlink(path, *args, **kwargs):
+        if not os.stat(path).st_mode & 0o200:
+            raise PermissionError(13, "Access is denied", str(path))
+        unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", refuse)
+    monkeypatch.setattr(os, "unlink", windows_unlink)
+    with pytest.raises(OSError, match="Access is denied"):
+        atomic_write(target, "secret", mode=0o444)
+
+    assert os.listdir(tmp_path) == [".mcp.json"]
+
+
 def test_atomic_write_gives_up_at_once_in_a_folder_it_cannot_write_to(tmp_path, monkeypatch):
     """On Windows ``tempfile.mkstemp`` retried this refusal without end, so
     ``mobaide-agent previews allow`` from a normal terminal hung with the
