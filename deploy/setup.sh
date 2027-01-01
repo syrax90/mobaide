@@ -116,6 +116,9 @@ resolve_run_as_user
 info "Setting up ${INSTALL_DIR}..."
 mkdir -p "${INSTALL_DIR}/mobaide_agent"
 cp -r "${REPO_ROOT}/mobaide_agent/." "${INSTALL_DIR}/mobaide_agent/"
+# The wheel build takes this file from ../deploy (mobaide_agent/pyproject.toml).
+mkdir -p "${INSTALL_DIR}/deploy"
+cp "${REPO_ROOT}/deploy/windows_launcher.py" "${INSTALL_DIR}/deploy/"
 
 # --- Virtual environment ---
 

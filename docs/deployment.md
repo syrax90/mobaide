@@ -916,6 +916,8 @@ The `svc\runtime` venv keeps the task's `Execute` path stable while the auto-upd
 
 `mobaide_launcher.py` is fetched from `https://get.mobaide.com/windows_launcher.py` during install and is co-versioned with `install.ps1`. For self-hosted distributions, override the URL via `MOBAIDE_AGENT_WINDOWS_LAUNCHER_URL`.
 
+Each agent release also brings its own copy. `mobaide.launcher` replaces the installed file when the shipped `SUPERVISOR_VERSION` is higher (see [Windows supervisor updates](versioning-and-updates.md#windows-supervisor-updates)). A self-hosted supervisor without that line counts as version 0 and is replaced; give it a higher version to keep it.
+
 ##### What happens on every task start
 
 On every task start, the supervisor (`mobaide_launcher.py`) is launched by `pythonw.exe` — the GUI-subsystem variant of CPython, which allocates no console window.
@@ -932,11 +934,27 @@ The agent's stderr is captured to `<prefix>\logs\agent.err.log` and its stdout (
 
 ##### Restart behaviour
 
-When the launcher subprocess exits with code 75 (`_EXIT_RESTART_REQUESTED` — emitted on successful pair or staged update), the supervisor re-resolves `current_version` and respawns immediately.
+The in-release launcher (`mobaide.launcher`) decides from the agent's exit code:
 
-- With any other code, the supervisor exits too. The agent then stays stopped until the next logon or a manual `Start-ScheduledTask`.
-- Task Scheduler's `-RestartCount` / `-RestartInterval` (1-minute floor) applies only when the task fails to start. It does not restart a supervisor that exited by itself, whatever the exit code.
-- So every restart request from the agent must end the process with exactly 75. The agent does this through `mobaide.agent.restart`.
+| Agent exit code | Meaning | What happens |
+|---|---|---|
+| `0` | Deliberate stop (self-uninstall) | The launcher and the supervisor exit `0`. Nothing restarts. |
+| `75` | Restart requested (pair, staged update) | The launcher exits `75` at once. |
+| Any other code | Crash | The launcher writes one line with the exit code and the delay to `logs\agent.err.log`, waits, then exits `75`. |
+
+The supervisor starts the launcher again only on exit `75` (`_EXIT_RESTART_REQUESTED`), and reads `current_version` again first. On any other code it exits, and the agent stays stopped until the next logon or a manual `Start-ScheduledTask`.
+
+**Restart delay.**
+
+- 5 s for the first 3 crashes in a row, then 10, 20, 40, … up to 300 s. The launcher never gives up.
+- An agent run of 10 minutes or longer sets the delay back to 5 s.
+- The launcher counts the boots of the same version in `<prefix>\.boot_journal` since the last gap of 10 minutes or more between two boots. A boot after logon or after a requested restart counts too, so a release that was restarted several times just before a crash can start with a longer delay. A new release starts with the 5 s delay.
+- Each restart is a full launcher boot, so a release that crashes at start reaches the 3 boots in 60 s of the rollback above. If the agent needs more than about 25 s to reach the crash, 3 boots do not fit in 60 s, and it only restarts with the growing delay.
+- A crash that the release did not cause, such as a busy port 8000, also counts for the rollback, as on Linux and macOS.
+
+**Stopping the agent.** Use `Stop-ScheduledTask`. It ends the supervisor, and its Job Object ends the launcher and the agent, also during a restart delay. If you kill only the agent process, it starts again after the delay.
+
+Task Scheduler's `-RestartCount` / `-RestartInterval` (1-minute floor) is only a backstop for a task that fails to start. It does not restart a supervisor that exited by itself, whatever the exit code.
 
 Task Scheduler settings:
 
@@ -967,7 +985,7 @@ Get-Content "$Prefix\logs\agent.err.log" -Tail 50
 Get-Content "$Prefix\logs\agent.out.log" -Tail 100
 ```
 
-A supervisor installed before the kill-on-close job leaves the launcher and agent running after `Stop-ScheduledTask`. Re-run the installer to replace it; it stops every process running from the prefix first. The `mobaide-agent` verbs that restart the agent (`re-pair`, `pair`, `pair-qr --wait`) also stop such leftovers, but skip the restart when run from inside one of the agent's own terminal sessions.
+A supervisor installed before the kill-on-close job leaves the launcher and agent running after `Stop-ScheduledTask`. A `Start-ScheduledTask` then starts a second agent, which crashes on the busy port, restarts in a loop and rolls the release back while the first agent keeps serving. An agent release that ships a newer supervisor replaces the file at its first start, and the new file runs from the next task start, so this can happen once more after that update. Re-run the installer to replace the supervisor at once; it stops every process running from the prefix first. The `mobaide-agent` verbs that restart the agent (`re-pair`, `pair`, `pair-qr --wait`) also stop such leftovers, but skip the restart when run from inside one of the agent's own terminal sessions.
 
 The task runs as the installing user (one task per user); no Group Managed Service Account / virtual account configuration is needed or supported.
 
@@ -1255,10 +1273,9 @@ VERSION="0.1.0"      # replace with the actual agent version being installed
 RUN_USER="$(id -un)" # the user whose code the agent will manage
 
 sudo mkdir -p /opt/mobaide/releases/${VERSION}
-sudo cp -r mobaide_agent/. /opt/mobaide/releases/${VERSION}/
-
 sudo python3 -m venv /opt/mobaide/releases/${VERSION}/venv
-sudo /opt/mobaide/releases/${VERSION}/venv/bin/pip install /opt/mobaide/releases/${VERSION}
+# From the repo root: the build also needs deploy/windows_launcher.py.
+sudo /opt/mobaide/releases/${VERSION}/venv/bin/pip install ./mobaide_agent
 
 echo "${VERSION}" | sudo tee /opt/mobaide/current_version
 

@@ -1820,6 +1820,14 @@ def agent_source_tarball(root: Path) -> bytes:
     return buf.getvalue()
 
 
+def supervisor_tarball() -> bytes:
+    """``deploy/windows_launcher.py`` alone, as an uncompressed tar."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        tar.add(REPO_ROOT / "deploy" / "windows_launcher.py", arcname="windows_launcher.py")
+    return buf.getvalue()
+
+
 def prepare_wsl_agent(cfg: SimpleNamespace, *, reinstall: bool, fresh: bool) -> str:
     """Copy this checkout's agent into the distro and ready its venv.
 
@@ -1859,6 +1867,11 @@ def prepare_wsl_agent(cfg: SimpleNamespace, *, reinstall: bool, fresh: bool) -> 
         cfg, _WSL_SYNC_SOURCE_SCRIPT, f"{work}/src/mobaide_agent",
         stdin=agent_source_tarball(REPO_ROOT / "mobaide_agent"),
     ), "copying the agent source")
+    # The agent build takes the Windows supervisor from ../deploy.
+    _wsl_check(run_wsl(
+        cfg, _WSL_SYNC_SOURCE_SCRIPT, f"{work}/src/deploy",
+        stdin=supervisor_tarball(),
+    ), "copying the Windows supervisor")
     deps = hashlib.sha256(
         (REPO_ROOT / "mobaide_agent" / "pyproject.toml").read_bytes()
     ).hexdigest()

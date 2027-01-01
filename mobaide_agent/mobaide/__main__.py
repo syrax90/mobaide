@@ -447,8 +447,8 @@ def _run_agent() -> None:
     server = _Server(config)
     # A staged update stops this server through ``request_restart`` and the
     # process then exits with the requested code. uvicorn turns a raw
-    # ``sys.exit(75)`` during startup into its own exit code 3, which the
-    # Windows supervisor does not respawn.
+    # ``sys.exit(75)`` during startup into its own exit code 3, which counts
+    # as a crash.
     bind_server(server)
     try:
         _serve(server)
@@ -1522,7 +1522,7 @@ def _restart_windows_scheduled_task(name: str, prefix: Path | None = None) -> in
     ``/End`` terminates only the supervisor. One that predates its
     kill-on-close Job Object leaves the launcher and agent running with
     the port and the relay credentials they booted with, and the new
-    instance then exits on the port clash while the stale agent keeps
+    instance then crash-loops on the port clash while the stale agent keeps
     serving — so a re-pair renders a QR that no agent is waiting on. Any
     process still running from the install is therefore stopped before
     ``/Run``.

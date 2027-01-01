@@ -9,11 +9,19 @@ The supervisor reads ``<prefix>/current_version``, resolves the active
 release's ``python.exe`` and spawns ``<release_python> -m mobaide.launcher``
 as a subprocess; its stdout / stderr are redirected to rotated log files
 under ``<prefix>/logs/``. If the launcher subprocess exits with code
-``75`` (``_EXIT_RESTART_REQUESTED`` — emitted on successful pair or staged
-update) the supervisor re-resolves ``current_version`` and respawns
-in-place. This in-process loop is the only restart path: Task Scheduler's
-``-RestartCount`` / ``-RestartInterval`` apply only when the task fails to
-start, never to a supervisor that exited by itself, whatever the code.
+``75`` (``_EXIT_RESTART_REQUESTED``) the supervisor re-resolves
+``current_version`` and respawns in-place. The launcher exits 75 at once for
+a requested restart (a successful pair, a staged update) and after a delay
+for an agent crash. Any other code ends the supervisor. This in-process loop
+is the only restart path: Task Scheduler's ``-RestartCount`` /
+``-RestartInterval`` apply only when the task fails to start, never to a
+supervisor that exited by itself, whatever the code.
+
+The agent wheel ships a copy of this file. ``mobaide.launcher`` replaces the
+installed one when the shipped ``SUPERVISOR_VERSION`` is higher, and never
+goes back, so this file must work with the launcher of every release that can
+be on disk (start ``-m mobaide.launcher`` with ``MOBAIDE_AGENT_PREFIX`` set,
+start it again only on exit 75) and on every Python from 3.12 on.
 
 Pure stdlib — never imports ``mobaide`` and never imports ``pywin32``. The
 Scheduled Task action invokes it with whichever Python ``install.ps1``
@@ -39,6 +47,11 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
+
+# Raise by one with each change of what this file does, and check that release
+# on a Windows PC first: a supervisor that fails at start has no rollback.
+# mobaide.launcher reads this line as text, so keep its form.
+SUPERVISOR_VERSION = 1
 
 _DEFAULT_PROGRAM_FILES = "C:\\Program Files"
 _DEFAULT_INSTALL_DIR_NAME = "MobaideAgent"
@@ -67,9 +80,9 @@ _CREATE_NO_WINDOW = 0x08000000
 # Canonical in ``mobaide.agent.updater.EXIT_RESTART_REQUESTED``. Duplicated
 # here because this supervisor is a standalone stdlib script — importing
 # ``mobaide`` would defeat the "survives a half-staged or rolled-back
-# release" guarantee. Drift between the two breaks the post-pairing
-# restart: agent exits 75, this side fails to recognise it, supervisor
-# exits to Task Scheduler instead of respawning immediately.
+# release" guarantee. Drift between the two breaks every restart: the
+# launcher exits 75, this side fails to recognise it, and the supervisor
+# exits, which leaves the agent stopped until the next logon.
 _EXIT_RESTART_REQUESTED = 75
 
 # Same values as ``mobaide.launcher._spawn_and_wait_windows``.
@@ -84,8 +97,7 @@ _descendant_job = None
 # Cap on self-heal recoveries within a single supervisor process. A missing
 # current-release interpreter rolls forward to a sibling (below); the cap
 # bounds oscillation if recovery targets keep disappearing — once hit, the
-# supervisor exits 70 and Task Scheduler's restart (1-minute floor) provides
-# the outer reset.
+# supervisor exits 70 and stays stopped until the next logon.
 _MAX_RECOVERY_ATTEMPTS = 5
 
 # Marker the updater/installers drop into a release dir once pip + the wheel
@@ -346,13 +358,15 @@ def _supervise(prefix: Path) -> int:
         ``RestartForceExitStatus=75`` — the agent emits 75 after a
         successful pair (so the next boot reads the just-written
         ``RELAY_AGENT_ID``/``RELAY_AGENT_TOKEN``) and after a staged
-        auto-update.
-      * Any other exit code: return it. Task Scheduler does not restart a
-        task that exited by itself, so the agent stays down until the next
-        logon — the agent must request every restart with exactly 75.
+        auto-update, and the launcher emits it after an agent crash, once its
+        restart delay is over.
+      * Any other exit code: return it. 0 is a deliberate stop (the agent
+        uninstalled itself); a killed launcher ends with another code. Task
+        Scheduler does not restart a task that exited by itself, so the agent
+        stays down until the next logon.
 
-    ``KeyboardInterrupt`` (CTRL_C / CTRL_BREAK from Task Scheduler's
-    ``Stop-ScheduledTask``) terminates the subprocess and exits 0.
+    ``KeyboardInterrupt`` (CTRL_C / CTRL_BREAK in a console run; the
+    Scheduled Task has no console) terminates the subprocess and exits 0.
     """
     proc: subprocess.Popen[bytes] | None = None
     recovered: set[str] = set()
@@ -400,8 +414,8 @@ def _supervise(prefix: Path) -> int:
                 return rc
             sys.stderr.write(
                 f"mobaide_launcher: launcher exited with "
-                f"{_EXIT_RESTART_REQUESTED} (restart requested — typically a "
-                "successful pair or staged update); respawning.\n"
+                f"{_EXIT_RESTART_REQUESTED} (a pair, a staged update, or an "
+                "agent crash — see agent.err.log); respawning.\n"
             )
     except KeyboardInterrupt:
         _terminate_subprocess(proc)
@@ -452,11 +466,10 @@ def _redirect_supervisor_stderr(prefix: Path) -> None:
 def _install_signal_handlers() -> None:
     """Translate Windows console-control signals into ``KeyboardInterrupt``.
 
-    ``Stop-ScheduledTask`` delivers ``CTRL_BREAK_EVENT`` / process
-    termination to the action's process tree. CTRL_C is already the
-    Python default; we additionally install a SIGBREAK handler on
-    Windows so a polite stop unwinds through the ``_supervise`` loop's
-    ``KeyboardInterrupt`` branch.
+    For a console run only: ``Stop-ScheduledTask`` terminates the process,
+    and ``pythonw.exe`` gets no console control event. CTRL_C is already the
+    Python default; the SIGBREAK handler makes CTRL_BREAK unwind through the
+    ``_supervise`` loop's ``KeyboardInterrupt`` branch too.
     """
     if sys.platform != "win32":
         return

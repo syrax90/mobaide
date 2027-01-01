@@ -1,8 +1,9 @@
 """Cover ``mobaide.agent.restart`` and its ``_run_agent`` exit-code contract.
 
-The Windows supervisor respawns the agent only on exit code 75, and Task
-Scheduler never restarts a task that exited by itself. A bare ``sys.exit(75)``
-from the updater does not produce that code everywhere: during lifespan
+Only exit code 75 asks the supervisors for a restart at once. Any other non-zero
+code counts as a crash: on Windows ``mobaide.launcher`` waits before it restarts
+the agent, and 3 boots in 60 s roll the release back. A bare ``sys.exit(75)``
+from the updater does not produce 75 everywhere: during lifespan
 startup uvicorn turns it into its own exit code 3, and from a FastAPI
 background task uvicorn swallows it and keeps serving. The real-uvicorn tests
 below pin that both paths now end the process with 75.

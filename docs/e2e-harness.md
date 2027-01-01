@@ -89,6 +89,8 @@ drops or reroutes frames, between the device and the relay.
 MOBAIDE_E2E_PREVIEW=1 python -m pytest tests/e2e/test_e2e_preview.py -v
 ```
 
+`tests/e2e/test_e2e_windows_supervisor.py` (Windows only) uses no relay and no real agent. It builds the agent wheel, takes the supervisor and `mobaide.launcher` from it, and runs them on a temporary prefix whose releases are `venv --without-pip` folders with a stub agent. It covers crash → restart → rollback, exit `75` and `0`, the replacement of an older supervisor file, the end of the supervisor (also during a restart delay), and the kill by image path. The restart delays are real, so it takes about 20 s. Each process gets `MOBAIDE_AGENT_PREFIX`, because a launcher without it works on `%ProgramFiles%\MobaideAgent`, which can be a real install. The wheel build needs `hatchling`, which the `[dev]` extra installs.
+
 ## Prerequisites
 
 - Python 3.12+, with **both** packages installed editable from the repo root:
