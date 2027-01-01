@@ -7,12 +7,14 @@ A card server of any session counts: a forked or continued chat replays its
 calls under the server name they had then. Only a permission request must name
 the server that this session lent.
 
-Only the standard library: the session imports this module, never the checker.
+Only the standard library at the top: the session imports this module, and the
+checker loads pydantic.
 """
 from __future__ import annotations
 
+import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +26,9 @@ _CLAUDE_TOOL = re.compile(rf"mcp__({lend.SERVER_NAME_PATTERN})__{TOOL_NAME}")
 _ANTIGRAVITY_TOOL = re.compile(rf"mcp_({lend.SERVER_NAME_PATTERN})_{TOOL_NAME}")
 _COPILOT_TITLE = re.compile(rf"({lend.SERVER_NAME_PATTERN})-{TOOL_NAME}")
 _OPENCODE_TOOL = re.compile(rf"({lend.SERVER_NAME_PATTERN})_{TOOL_NAME}")
+_JUNIE_TOOL = re.compile(rf"({lend.SERVER_NAME_PATTERN})/{TOOL_NAME}")
+# The title of the tool call that is a subagent of Junie.
+_JUNIE_SUBAGENT = re.compile(r"Subagent \S")
 # Antigravity's own tool for the MCP tools that it does not load at the start.
 _ANTIGRAVITY_MCP_TOOL = "call_mcp_tool"
 
@@ -55,6 +60,12 @@ class CardForm:
 
     def nested(self, update: Mapping[str, Any]) -> bool:
         """Whether the update marks the call as a subagent's."""
+        return False
+
+    def subagent_works(self, running: Iterable[Mapping[str, Any]]) -> bool:
+        """Whether one of the tool items that run now is a subagent whose
+        calls come unmarked in the same stream: a card call that starts
+        meanwhile is then the subagent's."""
         return False
 
     def allows(self, params: Mapping[str, Any], server: str, known: CardCall | None) -> bool:
@@ -206,6 +217,39 @@ class OpenCodeForm(CardForm):
         return _server_in(_OPENCODE_TOOL, call.get("name")) == server and not self.nested(call)
 
 
+class JunieForm(CardForm):
+    """Junie: the title ``<server>/show_card`` of a call that
+    ``_meta.is_mcp_tool_call`` marks, in every update and in the request. The
+    input is JSON text in ``content``, which a short summary replaces at the
+    end. A replay holds the summary alone (see :mod:`..junie_transcript`)."""
+
+    def server(self, update: Mapping[str, Any]) -> str | None:
+        if _mapping(update.get("_meta")).get("is_mcp_tool_call") is not True:
+            return None
+        return junie_card_server(update.get("title"))
+
+    def arguments(self, update: Mapping[str, Any]) -> Any:
+        if update.get("status") in ("completed", "failed"):
+            return None
+        content = update.get("content")
+        first = content[0] if isinstance(content, list) and content else None
+        return junie_input(_mapping(_mapping(first).get("content")).get("text"))
+
+    def subagent_works(self, running: Iterable[Mapping[str, Any]]) -> bool:
+        return any(
+            item.get("kind") == "think" and _JUNIE_SUBAGENT.match(str(item.get("title")))
+            for item in running
+        )
+
+    def allows(self, params: Mapping[str, Any], server: str, known: CardCall | None) -> bool:
+        call = _mapping(params.get("toolCall"))
+        if self.server(call) != server or known is None or known.server != server or known.nested:
+            return False
+        from .checker import check_show_card
+
+        return check_show_card(self.arguments(call)).ok
+
+
 CLAUDE = ClaudeForm()
 CODEX = CodexForm()
 CURSOR = CursorForm()
@@ -213,6 +257,24 @@ ANTIGRAVITY = AntigravityForm()
 COPILOT = CopilotForm()
 PI = PiForm()
 OPENCODE = OpenCodeForm()
+JUNIE = JunieForm()
+
+
+def junie_card_server(tool: Any) -> str | None:
+    """The card server in a tool name as Junie writes it."""
+    return _server_in(_JUNIE_TOOL, tool)
+
+
+def junie_input(text: Any) -> dict[str, Any] | None:
+    """The tool input in Junie's JSON text; None for text that is cut or is
+    not a JSON object."""
+    if not isinstance(text, str):
+        return None
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:

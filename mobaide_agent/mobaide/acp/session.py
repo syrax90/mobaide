@@ -1288,6 +1288,8 @@ class ChatSession:
                     raise AcpProcessError("This agent cannot open earlier sessions")
                 tl.patch_state(status="loading")
                 self._acp_session_id = load_id
+                if self._plan.stored_cards is not None:
+                    self._card_calls = await asyncio.to_thread(self._plan.stored_cards, load_id)
                 self._replaying = True
                 try:
                     result = await conn.request(
@@ -4092,7 +4094,12 @@ class ChatSession:
         is_new = item is None
         if item is None:
             item = nz.new_tool_item(tool_id)
-        card = card_calls.card_call(self._plan.card_form, update, self._card_calls.get(tool_id))
+        known_card = self._card_calls.get(tool_id)
+        card = card_calls.card_call(self._plan.card_form, update, known_card)
+        if card is not None and known_card is None and self._unmarked_subagent_works():
+            card.nested = True
+            # Such an agent does not report the end of the call either.
+            self._asked_tools.setdefault(tool_id, "completed")
         script = None
         if card is None:
             script = nz.code_mode_script(update) or self._scripts.get(tool_id)
@@ -4328,6 +4335,14 @@ class ChatSession:
         if not keep_named or self._last_thought_message_id is None:
             self._current_thought_item = self._last_thought_message_id = None
 
+    def _unmarked_subagent_works(self) -> bool:
+        form = self._plan.card_form
+        return form is not None and form.subagent_works(
+            item
+            for item in self._timeline.items()
+            if item.get("type") == "tool" and item.get("status") in ("pending", "in_progress")
+        )
+
     def _mark_running_tools(self, status: str, *, subagents: bool = True) -> None:
         """``subagents=False`` spares the subagents' tool calls: a subagent
         reports its own end (``_end_subagent_work``)."""
@@ -4443,7 +4458,9 @@ class ChatSession:
             tool_call = {**tool_call, "toolCallId": tool_id}
         known_card = self._card_calls.get(tool_id) if tool_id else None
         if tool_id and not decision_tool:
-            if subagent is None and self._timeline.get(tool_id) is None:
+            if subagent is None and (
+                self._timeline.get(tool_id) is None or tool_id in self._asked_tools
+            ):
                 self._asked_tools[tool_id] = "failed"
             self._apply_tool_update(dict(tool_call), create=False, subagent=subagent)
         if not options:
@@ -4464,6 +4481,10 @@ class ChatSession:
                 nz.show_script(item, script)
             if subagent is not None:
                 sa.label_tool(item, subagent)
+        content = item["content"][:3]
+        card = self._card_calls.get(tool_id) if tool_id else None
+        if card is not None:
+            content = card_calls.request_content(card)
         public = {
             "kind": "permission",
             "tool_call_id": tool_id,
@@ -4472,7 +4493,7 @@ class ChatSession:
             "subtitle": item.get("subtitle"),
             # A decision has its text in the conversation; the tool call
             # holds only the agent's progress notes.
-            "content": [] if decision else item["content"][:3],
+            "content": [] if decision else content,
             "options": options,
         }
         # Only a plain tool permission: not the user's own decision (a plan,
@@ -4495,10 +4516,15 @@ class ChatSession:
     def _close_asked_tools(self) -> None:
         """At the end of a turn. Cursor reports a subagent's tool call by its
         permission request alone, and its turn waits for its subagents: without
-        this the row would stay "pending" for good."""
+        this the row would stay "pending" for good. Junie leaves a subagent's
+        card call "in_progress"."""
         for tool_id, status in self._asked_tools.items():
             item = self._timeline.get(tool_id)
-            if item is not None and item["status"] == "pending":
+            if item is None:
+                continue
+            if item["status"] == "pending" or (
+                item["status"] == "in_progress" and tool_id in self._card_calls
+            ):
                 item["status"] = status
                 self._show_ended_card(item)
                 self._timeline.touch(tool_id)

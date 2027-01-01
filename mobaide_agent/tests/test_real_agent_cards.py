@@ -1,5 +1,5 @@
 """The ``show_card`` tool with the real agents: Claude Code, Codex, Cursor,
-Antigravity, GitHub Copilot, OpenCode and Pi.
+Antigravity, GitHub Copilot, OpenCode, Pi and Junie.
 
 Opt-in: skipped unless ``MOBAIDE_REAL_AGENT_TESTS=1``. The run uses the
 logins of this PC and spends a few small model requests:
@@ -33,10 +33,15 @@ What keeps the run harmless:
 * Claude Code runs without its tools that write, run or fetch, with a low
   turn limit and its cheapest model; Codex runs in its read-only mode; Pi,
   which never asks, runs without its tools that write or run anything; the
-  others ask before they do (OpenCode gets rules for that);
+  others ask before they do (OpenCode gets rules for that; Junie does not ask
+  while the Brave mode that the user saved is on);
 * the test answers each permission request itself: it allows what a chat
   session allows without the user, ``show_card`` of its own server, and
-  refuses the rest. Any other request or tool call fails the test.
+  refuses the rest. Any other request or tool call fails the test. Junie also
+  asks before a card that the tool will refuse: the test allows it once, as
+  the user can.
+
+Junie needs an account or a key that offers it a model over ACP.
 """
 from __future__ import annotations
 
@@ -245,6 +250,8 @@ class RealAgent:
     finder: str | None = None
     # A card must come without being asked for; else the report only says so.
     adds_cards: bool = False
+    # A chat asks the user before a card call that the tool will refuse.
+    asks_before_refused_card: bool = False
 
 
 AGENTS = {
@@ -333,6 +340,25 @@ AGENTS = {
             settings=(".pi/agent/settings.json", ".pi/agent/mcp.json"),
             # Pi checks the input against the tool's schema itself.
             rejected=("Validation failed for tool", REJECTED_TEXT),
+        ),
+        RealAgent(
+            "junie",
+            forms.JUNIE,
+            "junie",
+            # Its option of the category "mode" is Brave mode, which Junie
+            # would save for every session of the user.
+            "",
+            args=("--acp=true",),
+            settings=(
+                ".junie/config.json",
+                ".junie/settings.json",
+                ".junie/allowlist.json",
+                ".junie/mcp/mcp.json",
+            ),
+            # It ends each call with a summary, also a refused one.
+            accepted=None,
+            rejected=None,
+            asks_before_refused_card=True,
         ),
     )
 }
@@ -535,6 +561,13 @@ class RealChat:
         options = params.get("options") or []
         if self.agent.form.allows(params, self.server_name, known):
             self._turn.card_requests.append(tool_id)
+            wanted = "allow_once"
+        elif (
+            self.agent.asks_before_refused_card
+            and known is not None
+            and known.server == self.server_name
+            and not check_show_card(known.arguments).ok
+        ):
             wanted = "allow_once"
         else:
             self._turn.refused.append(f"permission: {tool_call.get('title')!r}")

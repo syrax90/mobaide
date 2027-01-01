@@ -1040,6 +1040,15 @@ class TestGuide:
     def test_the_description_fits_the_cap_of_a_tool_that_loads_at_the_start(self):
         assert len(guide.DESCRIPTION) <= 4096
 
+    def test_the_description_for_junie_adds_one_paragraph_after_the_first(self):
+        """Junie's tool filter sees only the start of a description, so that
+        start stays the same."""
+        whole = guide.DESCRIPTION.split("\n\n")
+        first, added, *rest = guide.JUNIE_DESCRIPTION.split("\n\n")
+
+        assert [first, *rest] == whole
+        assert "Call it yourself" in added
+
     def test_the_guide_names_every_block_field_and_fixed_value(self):
         """The model has no other guide to the catalog: the description names
         the blocks and their fields, the schema the fixed values of a field."""
@@ -1181,6 +1190,30 @@ class TestServer:
             "openWorldHint": False,
         }
         assert tool["_meta"] == {"anthropic/alwaysLoad": True, "antigravity/alwaysLoad": True}
+
+    @pytest.mark.parametrize(
+        ("client", "description"),
+        [
+            ("junie-client", guide.JUNIE_DESCRIPTION),
+            ("claude-code", guide.DESCRIPTION),
+            ("antigravity-client", guide.DESCRIPTION),
+            (None, guide.DESCRIPTION),
+        ],
+        ids=["junie", "claude", "antigravity", "no name"],
+    )
+    def test_only_junie_reads_a_description_of_its_own(self, client, description):
+        """A new text for every agent would need a new measurement with each."""
+        params = {**INITIALIZE_PARAMS, "clientInfo": {"name": client}}
+        output = io.BytesIO()
+
+        server.serve(
+            io.BytesIO(_lines(_request(1, "initialize", params), _request(2, "tools/list"))), output
+        )
+
+        _, listed = [json.loads(line) for line in output.getvalue().splitlines()]
+        [tool] = listed["result"]["tools"]
+        assert tool["description"] == description
+        assert {**tool, "description": ""} == {**guide.tool_definition(), "description": ""}
 
     def test_a_valid_card_is_accepted(self):
         reply = server.handle(_tool_call(7, _call()))
