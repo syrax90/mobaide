@@ -49,11 +49,13 @@ from mobaide.relay.envelope import (
 from mobaide.acp.session import RequestGoneError
 from mobaide.agent.app import create_app
 from mobaide.agent.events.bus import AgentEvent
+from mobaide.agent.git.changes_models import GitCommitResponse
 from mobaide.agent.git.changes_service import (
     GitBadRequestError,
     GitNotFoundError,
     GitRefusedError,
 )
+from mobaide.agent.git.models import GitBranchResponse
 from mobaide.core import (
     ClaudeBinaryNotFoundError,
     CodexAuthRequiredError,
@@ -5500,6 +5502,76 @@ class TestSessionStopRunsAside:
         await asyncio.gather(*client._session_stop_tasks, return_exceptions=True)
 
         assert (stops.cancelled, stops.finished) == (0, ["s1"])
+
+
+class TestGitRoutesRunAside:
+    """A commit waits for the hooks of the repository. Awaited on the tunnel
+    reader, a hook of 20 s stopped the input and the requests of every
+    session for 20 s."""
+
+    @pytest.mark.parametrize(
+        ("handler", "path", "body", "answer"),
+        [
+            (
+                "commit_session",
+                "/api/sessions/s1/git/commit",
+                {"message": "Add x"},
+                GitCommitResponse(oid="a" * 40, short_oid="aaaaaaa", subject="Add x"),
+            ),
+            (
+                "checkout_ref",
+                "/api/projects/proj/git/checkout",
+                {"ref": "main"},
+                GitBranchResponse(branch="main", checked_out=True, created=False),
+            ),
+        ],
+        ids=["session-route", "workspace-route"],
+    )
+    async def test_a_slow_git_request_does_not_hold_up_the_tunnel_reader(
+        self, client, mock_app_state, mock_session_manager, tmp_path, monkeypatch,
+        handler, path, body, answer,
+    ):
+        started, gate = asyncio.Event(), asyncio.Event()
+
+        async def slow_git(*_args, **_kwargs):
+            started.set()
+            await gate.wait()
+            return answer
+
+        monkeypatch.setattr(f"mobaide.relay.client.{handler}", slow_git)
+        session = MagicMock()
+        session.to_info.return_value = _session_info("s1", None)
+        mock_session_manager.get_session.return_value = session
+        mock_session_manager.list_sessions = MagicMock(return_value=[])
+        (tmp_path / ".git").mkdir()
+        workspace = MagicMock(path=str(tmp_path))
+        mock_app_state.workspaces_store = MagicMock()
+        mock_app_state.workspaces_store.get.return_value = workspace
+        mock_app_state.worktree_manager = MagicMock()
+        ws = AsyncMock()
+        client._ws = ws
+        slow_frame = json.dumps({
+            "type": "proxy_request", "request_id": "r-git",
+            "method": "POST", "path": path, "body": body,
+        }).encode()
+        try:
+            await asyncio.wait_for(client._handle_control(slow_frame, ws), 1)
+            await asyncio.wait_for(started.wait(), 1)
+            list_frame = _proxy_request("r-list", "GET", "/api/sessions")
+            await asyncio.wait_for(client._handle_control(list_frame, ws), 1)
+            assert [(r["request_id"], r["status"]) for r in _control_replies(ws)] == [
+                ("r-list", 200),
+            ]
+
+            gate.set()
+            await _wait_until(lambda: len(_control_replies(ws)) == 2)
+        finally:
+            gate.set()
+            await client.stop()
+
+        reply = _control_replies(ws)[1]
+        assert (reply["request_id"], reply["status"]) == ("r-git", 200)
+        assert reply["body"] == answer.model_dump(mode="json")
 
 
 class _SlowWarmup:

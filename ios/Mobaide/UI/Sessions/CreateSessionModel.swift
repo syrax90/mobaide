@@ -878,13 +878,11 @@ final class CreateSessionModel {
         _ = await autoScanRepository.refresh()
         for await scans in autoScanRepository.scans() {
             activeScans = scans
-            // The agent-wide default prompt rides in on the same payload, from
-            // the REST seed above *and* from every `autoscan.list.changed`
-            // push — so re-seed here rather than only after the refresh, which
-            // silently returns the unchanged cache when the agent is briefly
-            // unreachable. Idempotent: the empty check keeps an in-flight edit
-            // untouched, and `seedAutoScanPrompt` is a no-op once latched.
-            if autoScanInitialPrompt.isEmpty { seedAutoScanPrompt() }
+            // Every list push carries the agent-wide default prompt, so a seed
+            // that found none is tried again here. Only on the step itself:
+            // before it the version probe may not have answered, and the seed
+            // would latch Linear's default.
+            if step == .config, mode == .autoScan, autoScanInitialPrompt.isEmpty { seedAutoScanPrompt() }
         }
     }
 

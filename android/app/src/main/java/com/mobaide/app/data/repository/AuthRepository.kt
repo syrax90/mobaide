@@ -405,6 +405,7 @@ class AuthRepository(
         body: DeleteAccountRequest,
     ): DeleteAccountResult {
         secureChannelKeys?.rememberAccountForDeletion()
+        sessionManager.ownDeletionInFlight = true
         var accepted = false
         return try {
             centralApi.requestAccountDeletion(userToken, body)
@@ -418,7 +419,10 @@ class AuthRepository(
             }
         } finally {
             // A request that the server did not accept deletes nothing.
-            if (!accepted) secureChannelKeys?.takeAccountForDeletion()
+            if (!accepted) {
+                secureChannelKeys?.takeAccountForDeletion()
+                sessionManager.ownDeletionInFlight = false
+            }
         }
     }
 

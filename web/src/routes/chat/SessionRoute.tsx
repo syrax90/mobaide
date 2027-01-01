@@ -15,6 +15,7 @@ import {
 import { agentEventsChannelName } from '../../realtime/channels';
 import { useVisibleSessionStore } from '../../stores/visibleSessionStore';
 import { AgentBlockNotice, useAgentBlock, useApprovalDialog } from '../agents/AgentEncryption';
+import { claimAutoResumeAttempt } from '../sessions/autoResume';
 import { OnlineAgentChannels } from '../terminal/OnlineAgentChannels';
 import { useSessionRow } from '../terminal/useSessionRow';
 
@@ -114,6 +115,12 @@ function SessionUiSwitch({
       clearVisibleSession(sessionId);
     };
   }, [sessionId]);
+
+  // The user is already in a session of this computer: its one auto-resume
+  // would bounce them from the list back into a session.
+  useEffect(() => {
+    claimAutoResumeAttempt(agentId);
+  }, [agentId]);
 
   let ui: SessionUi | null = latched?.route === route ? latched.ui : null;
   if (ui === null && row !== undefined) ui = isChatSession(row) ? 'chat' : 'terminal';

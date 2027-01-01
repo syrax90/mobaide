@@ -34,6 +34,8 @@ actor UserEventBus {
     private let attentionBroadcaster = Broadcaster<AttentionUserEvent>()
 
     private var core: WebSocketCore?
+    /// `suspend()` closed the socket and nothing stopped the bus since.
+    private var suspended = false
     private var consumeTask: Task<Void, Never>?
     private var lifecycleTask: Task<Void, Never>?
 
@@ -82,6 +84,23 @@ actor UserEventBus {
         await startConnection()
     }
 
+    /// Closes the socket before iOS suspends the app. The relay sends no push
+    /// to a device that holds this socket, and it would count a suspended
+    /// app's socket as live until its own ping times out.
+    func suspend() async {
+        guard core != nil else { return }
+        await stopConnection()
+        suspended = true
+    }
+
+    /// Opens the socket that `suspend()` closed. A bus that was already
+    /// stopped (signed out, incompatible server) stays stopped.
+    func resume() async {
+        guard suspended else { return }
+        suspended = false
+        await startConnection()
+    }
+
     private func bindLifecycleIfNeeded() {
         guard lifecycleTask == nil else { return }
         let stream = sessionManager.authStateChanges()
@@ -110,7 +129,7 @@ actor UserEventBus {
     }
 
     private func startConnection() async {
-        guard core == nil else { return }
+        guard core == nil, !suspended else { return }
         guard userIdentityStore.isUserLoggedIn() else {
             connectionBroadcaster.emit(.disconnected)
             return
@@ -136,6 +155,7 @@ actor UserEventBus {
     }
 
     private func stopConnection() async {
+        suspended = false
         consumeTask?.cancel()
         consumeTask = nil
         if let core {

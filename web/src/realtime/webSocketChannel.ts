@@ -184,8 +184,8 @@ const PRE_OPEN_FAILURES_BEFORE_REMINT = 3;
  * retrying is right — but `agentChannelTarget` turns every failed mint into
  * null, including the permanent `403 Not the owner of this agent` that follows
  * a 4003 close. Without a bound that becomes one `/token` POST per backoff
- * interval forever. `connectAgentEvents` re-arms a stopped channel, so this is
- * a pause, not a dead end.
+ * interval forever. `connectAgentEvents` re-arms a stopped channel, and so does
+ * every open of the user-events channel, so this is a pause, not a dead end.
  */
 const MAX_UNBUILDABLE_URL_ATTEMPTS = 5;
 
@@ -258,6 +258,15 @@ export class WebSocketChannel {
       return;
     }
     void this.doConnect();
+  }
+
+  /**
+   * The server answers again: `connect()` with a fresh mint budget, also when a
+   * mint that began during the outage is still pending and will fail.
+   */
+  rearm(): void {
+    this.unbuildableUrlAttempts = 0;
+    this.connect();
   }
 
   /** Stop for good. The channel can be started again with `connect()`. */

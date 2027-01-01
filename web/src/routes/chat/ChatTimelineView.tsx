@@ -140,25 +140,32 @@ export function ChatTimelineView({
     else if (lastItem !== undefined) setUnseen(true);
   }, [items.length, lastItem, scrollToEnd]);
 
-  // Rows grow without a new item: a streamed token, an expanded card, a font
-  // swap. Following means staying pinned through all of them.
+  // The end moves without a new item. Rows grow: a streamed token, an expanded
+  // card, a font swap. And the view shrinks when the dock below it grows: a
+  // permission card, a queued message. Following means staying pinned through
+  // all of them.
   useEffect(() => {
     const content = contentRef.current;
-    if (content === null || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
+    const scroller = scrollRef.current;
+    if (content === null || scroller === null || typeof ResizeObserver === 'undefined') return;
+    const contentObserver = new ResizeObserver(() => {
       if (interacting.current !== null) {
-        const scroller = scrollRef.current;
-        if (scroller !== null) {
-          following.current =
-            scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= BOTTOM_SLACK;
-        }
+        following.current =
+          scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= BOTTOM_SLACK;
         return;
       }
       if (following.current) scrollToEnd();
     });
-    observer.observe(content);
+    contentObserver.observe(content);
+    // Not the callback above: a dock that grows just after a press in the list
+    // must not end the follow.
+    const viewObserver = new ResizeObserver(() => {
+      if (following.current) scrollToEnd();
+    });
+    viewObserver.observe(scroller);
     return () => {
-      observer.disconnect();
+      contentObserver.disconnect();
+      viewObserver.disconnect();
       if (interacting.current !== null) clearTimeout(interacting.current);
     };
   }, [scrollToEnd]);

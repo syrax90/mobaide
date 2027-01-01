@@ -98,6 +98,24 @@ const cases: Case[] = [
     context: context({ hasSelection: true }),
     expected: 'terminal',
   },
+  {
+    name: 'Ctrl+C with a selection copies on a Cyrillic layout',
+    chord: chord('\u0441', { ctrlKey: true, keyCode: 67 }),
+    context: context({ hasSelection: true }),
+    expected: 'copy',
+  },
+  {
+    name: 'Ctrl+V pastes on a Cyrillic layout',
+    chord: chord('\u043c', { ctrlKey: true, keyCode: 86 }),
+    context: context(),
+    expected: 'browserPaste',
+  },
+  {
+    name: 'the letter of a Latin layout wins over the key position',
+    chord: chord('j', { ctrlKey: true, keyCode: 67 }),
+    context: context({ hasSelection: true }),
+    expected: 'terminal',
+  },
 ];
 
 describe('resolveKeyAction', () => {

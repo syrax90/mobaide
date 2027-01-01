@@ -9,19 +9,17 @@ import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AutoScanRepository
 import com.mobaide.app.data.repository.LinearMetadataRepository
-import com.mobaide.app.data.repository.MetadataResult
 import com.mobaide.app.data.repository.PathSuggestionRepository
 import com.mobaide.app.data.repository.WorkspaceConflictException
 import com.mobaide.app.data.repository.WorkspacesRepository
 import com.mobaide.app.data.repository.apiErrorDetail
+import com.mobaide.app.data.repository.loadMetadata
 import com.mobaide.app.data.securechannel.isEncryptionRefusal
 import com.mobaide.app.ui.common.PathSuggestionsController
 import com.mobaide.app.ui.common.PathSuggestionsUi
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -163,11 +161,6 @@ class WorkspacesViewModel @Inject constructor(
         _uiState.update { it.copy(form = WorkspaceFormState.forEdit(workspace)) }
         pathSuggestions.probe()
         probeAutoScanFilterPlace()
-        if (workspace.has_linear_key) {
-            // Workspace has an API key — fetch fresh labels/states. SWR: cached
-            // values render immediately if present, fresh ones overwrite.
-            loadFilterMetadata(workspace.name, forceRefresh = false)
-        }
     }
 
     /**
@@ -185,6 +178,10 @@ class WorkspacesViewModel @Inject constructor(
                 false
             }
             updateForm { it.copy(autoScanFilterInWizard = inWizard) }
+            // Only the form of an older agent shows the filter, and with it the
+            // labels and states: cached ones at once, fresh ones overwrite.
+            val workspace = _uiState.value.form?.editing ?: return@launch
+            if (!inWizard && workspace.has_linear_key) loadFilterMetadata(workspace.name, forceRefresh = false)
         }
     }
 
@@ -335,36 +332,17 @@ class WorkspacesViewModel @Inject constructor(
     private fun loadFilterMetadata(workspaceName: String, forceRefresh: Boolean) {
         viewModelScope.launch {
             updateForm { it.copy(filterMetadataLoading = true, filterMetadataError = null) }
-
-            // Run the two network calls in parallel — they're independent,
-            // so total latency is max(labels, states) rather than the sum.
-            val (labelsResult, statesResult) = coroutineScope {
-                val labels = async { linearMetadataRepository.getLabels(workspaceName, forceRefresh) }
-                val states = async { linearMetadataRepository.getStates(workspaceName, forceRefresh) }
-                labels.await() to states.await()
-            }
-
-            updateForm { state ->
-                val labels = when (labelsResult) {
-                    is MetadataResult.Cached -> labelsResult.items
-                    is MetadataResult.Fresh -> labelsResult.items
-                    is MetadataResult.Error -> labelsResult.cached
+            linearMetadataRepository.loadMetadata(workspaceName, forceRefresh).collect { metadata ->
+                updateForm { state ->
+                    // The user can open the form of another workspace before the answer.
+                    if (state.editing?.name != workspaceName) return@updateForm state
+                    state.copy(
+                        availableLabels = metadata.labels,
+                        availableStates = metadata.states,
+                        filterMetadataLoading = metadata.refreshing,
+                        filterMetadataError = metadata.error,
+                    )
                 }
-                val states = when (statesResult) {
-                    is MetadataResult.Cached -> statesResult.items
-                    is MetadataResult.Fresh -> statesResult.items
-                    is MetadataResult.Error -> statesResult.cached
-                }
-                val errMsg = listOfNotNull(
-                    (labelsResult as? MetadataResult.Error)?.message,
-                    (statesResult as? MetadataResult.Error)?.message,
-                ).firstOrNull()
-                state.copy(
-                    availableLabels = labels,
-                    availableStates = states,
-                    filterMetadataLoading = false,
-                    filterMetadataError = errMsg,
-                )
             }
         }
     }

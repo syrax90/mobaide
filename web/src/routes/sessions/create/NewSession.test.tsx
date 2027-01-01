@@ -705,6 +705,23 @@ describe('NewSession worktree options', () => {
   });
 });
 
+describe('NewSession launch error', () => {
+  it('stays with the agent that failed: picking another one clears it', async () => {
+    api.create = () => Promise.reject(new Error('Maximum session limit (10) reached'));
+    await renderWizard('?step=config&mode=claude&workspace=alpha');
+    fireEvent.click(screen.getByRole('button', { name: 'Create session' }));
+    expect(await screen.findByText(/Maximum session limit/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await screen.findByRole('heading', { name: 'What should it run?' });
+    fireEvent.click(screen.getByRole('button', { name: /^OpenCode/ }));
+
+    expect(await screen.findByRole('button', { name: 'Create session' })).toBeInTheDocument();
+    expect(currentPath()).toContain('mode=opencode');
+    expect(screen.queryByText(/Maximum session limit/)).not.toBeInTheDocument();
+  });
+});
+
 describe('NewSession OpenCode provider sign-in', () => {
   const SIGN_IN: CreateSessionRequest = {
     project_name: 'alpha',

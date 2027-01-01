@@ -1075,6 +1075,7 @@ export function NewSession() {
         <ModeStep
           cards={orderedCards}
           onSelect={(mode) => {
+            setError(null);
             go({ step: 'config', mode });
           }}
           onAddCustomType={() => {

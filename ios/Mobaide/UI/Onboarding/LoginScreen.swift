@@ -199,6 +199,7 @@ final class LoginModel {
     private let authRepository: AuthRepository
     private let sessionManager: SessionManager
     private let signInService: SignInService
+    private var announcedInvalidation = false
     private let navBroadcaster = Broadcaster<AuthNavEvent>(replay: .none)
     private let messageBroadcaster = Broadcaster<String>(replay: .none)
 
@@ -216,11 +217,14 @@ final class LoginModel {
 
     func messages() -> AsyncStream<String> { messageBroadcaster.subscribe() }
 
-    /// Driven from the view's `.task` so the subscription lives exactly as
-    /// long as the screen. `sessionEvents()` replays the last invalidation,
-    /// so an expiry that fired before this screen appeared still surfaces.
+    /// Driven from the view's `.task`, so a return from a pushed screen
+    /// subscribes again. `sessionEvents()` replays the last invalidation, so an
+    /// expiry that fired before this screen appeared still surfaces; the model
+    /// announces it only once.
     func observeSessionEvents() async {
-        for await reason in sessionManager.sessionEvents() {
+        for await reason in sessionManager.sessionEvents() where !announcedInvalidation {
+            // A cancelled task must not use up the one announcement.
+            guard !Task.isCancelled else { return }
             switch reason {
             case .tokenRejected:
                 messageBroadcaster.emit("Your session has expired. Please sign in again.")
@@ -229,8 +233,9 @@ final class LoginModel {
                     "Your account was removed by an administrator. Sign up to start again or contact support."
                 )
             case .manual:
-                break
+                continue
             }
+            announcedInvalidation = true
         }
     }
 
@@ -256,7 +261,7 @@ final class LoginModel {
                 emitError("Login failed: \(apiError.description)")
             }
         } catch {
-            emitError("Login failed: \(String(describing: error))")
+            emitError("Login failed: \(ErrorText.message(for: error))")
         }
     }
 

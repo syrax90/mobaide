@@ -328,6 +328,10 @@ MAX_GIT_PROXY_TASKS = 4
 # its own set: four long delete batches must not turn the picker into a 503.
 _GIT_WORKTREE_BASES_ROUTE = re.compile(r"^/api/projects/[^/]+/git/worktree-bases$")
 MAX_WORKTREE_BASES_TASKS = 4
+# Every other git route runs aside as well: a commit waits for the hooks of
+# the repository, and a rebase, status or diff can take as long on a large one.
+_GIT_ROUTE = re.compile(r"^/api/(?:sessions|projects)/[^/]+/git/")
+MAX_GIT_ROUTE_TASKS = 16
 # The composer's @ suggestions list a session's folder: git or a walk can
 # take seconds on a large tree, so they run aside too.
 _SESSION_FILES_ROUTE = re.compile(r"^/api/sessions/([^/]+)/files$")
@@ -821,6 +825,8 @@ class RelayClient:
         # In-flight ``POST /api/projects/{name}/git/items:delete`` batches.
         self._git_proxy_tasks: set[asyncio.Task] = set()
         self._worktree_bases_tasks: set[asyncio.Task] = set()
+        # In-flight requests to the other git routes.
+        self._git_route_tasks: set[asyncio.Task] = set()
         # In-flight ``GET /api/sessions/{id}/files`` listings.
         self._files_proxy_tasks: set[asyncio.Task] = set()
         # In-flight ``GET /api/version`` probes (may wait on a model refresh).
@@ -953,6 +959,7 @@ class RelayClient:
             *self._autoscan_proxy_tasks,
             *self._git_proxy_tasks,
             *self._worktree_bases_tasks,
+            *self._git_route_tasks,
             *self._files_proxy_tasks,
             *self._version_proxy_tasks,
             *self._update_proxy_tasks,
@@ -1671,6 +1678,14 @@ class RelayClient:
                 MAX_WORKTREE_BASES_TASKS,
                 self._run_git_proxy,
                 "relay-worktree-bases",
+            )
+        elif _GIT_ROUTE.match(path):
+            self._spawn_aside(
+                ctrl,
+                self._git_route_tasks,
+                MAX_GIT_ROUTE_TASKS,
+                lambda c: self._run_proxy_aside(c, ws),
+                "relay-git-route",
             )
         elif _SESSION_FILES_ROUTE.match(path):
             self._spawn_files_proxy(ctrl)

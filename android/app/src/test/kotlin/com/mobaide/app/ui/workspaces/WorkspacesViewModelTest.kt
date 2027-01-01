@@ -6,6 +6,7 @@ import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.dto.AgentSummaryResponse
+import com.mobaide.app.data.network.dto.AutoScanCapability
 import com.mobaide.app.data.network.dto.AutoScanInstanceDto
 import com.mobaide.app.data.network.dto.FsDirsResponse
 import com.mobaide.app.data.network.dto.WorkspaceInfo
@@ -30,6 +31,7 @@ import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.slot
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceTimeBy
@@ -904,6 +906,7 @@ class WorkspacesViewModelTest {
     fun openEditSheet_withLinearKey_loadsMetadataIntoForm() = runTest {
         val f = newFixture()
         advanceUntilIdle()
+        coEvery { f.autoScanRepo.capability() } returns null
         coEvery { f.metadataRepo.getLabels("alpha", false) } returns
             MetadataResult.Fresh(
                 listOf(LinearLabelDto("AutoPipeline", "#ff0000"), LinearLabelDto("AI-ready", "#00ff00")),
@@ -925,9 +928,59 @@ class WorkspacesViewModelTest {
     }
 
     @Test
+    fun openEditSheet_onAnAgentWithTheFilterInTheWizard_readsNothingFromLinear() = runTest {
+        val f = newFixture()
+        advanceUntilIdle()
+        coEvery { f.autoScanRepo.capability() } returns
+            AutoScanCapability(sources = listOf("linear"), clis = listOf("claude"), githubSetup = false)
+
+        f.vm.openEditSheet(workspace("alpha", has_linear_key = true))
+        advanceUntilIdle()
+
+        assertEquals(true, f.vm.uiState.value.form!!.autoScanFilterInWizard)
+        coVerify(exactly = 0) { f.metadataRepo.getLabels(any(), any()) }
+        coVerify(exactly = 0) { f.metadataRepo.getStates(any(), any()) }
+    }
+
+    @Test
+    fun openEditSheet_showsCachedLists_thenTheComputersAnswer_onlyInItsOwnForm() = runTest {
+        val f = newFixture()
+        advanceUntilIdle()
+        coEvery { f.autoScanRepo.capability() } returns null
+        val old = listOf(LinearLabelDto("Renamed since"))
+        val new = listOf(LinearLabelDto("AI-ready"))
+        coEvery { f.metadataRepo.getLabels("alpha", false) } returns MetadataResult.Cached(old)
+        var answer = CompletableDeferred<Unit>()
+        coEvery { f.metadataRepo.getLabels("alpha", true) } coAnswers {
+            answer.await()
+            MetadataResult.Fresh(new)
+        }
+
+        f.vm.openEditSheet(workspace("alpha", has_linear_key = true))
+        advanceUntilIdle()
+        assertEquals(old, f.vm.uiState.value.form!!.availableLabels)
+        assertTrue(f.vm.uiState.value.form!!.filterMetadataLoading)
+
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(new, f.vm.uiState.value.form!!.availableLabels)
+        assertFalse(f.vm.uiState.value.form!!.filterMetadataLoading)
+
+        answer = CompletableDeferred()
+        f.vm.openEditSheet(workspace("alpha", has_linear_key = true))
+        advanceUntilIdle()
+        f.vm.openEditSheet(workspace("beta"))
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("beta", f.vm.uiState.value.form!!.editing!!.name)
+        assertEquals(emptyList<LinearLabelDto>(), f.vm.uiState.value.form!!.availableLabels)
+    }
+
+    @Test
     fun loadFilterMetadata_errorPath_keepsCachedAndSurfacesMessage() = runTest {
         val f = newFixture()
         advanceUntilIdle()
+        coEvery { f.autoScanRepo.capability() } returns null
         coEvery { f.metadataRepo.getLabels("alpha", false) } returns
             MetadataResult.Error("net down", cached = listOf(LinearLabelDto("AutoPipeline")))
         coEvery { f.metadataRepo.getStates("alpha", false) } returns
@@ -1031,10 +1084,12 @@ class WorkspacesViewModelTest {
     fun refreshFilterMetadata_inEditMode_forcesNetworkRefresh() = runTest {
         val f = newFixture()
         advanceUntilIdle()
+        coEvery { f.autoScanRepo.capability() } returns null
+        // Nothing cached: the open itself makes no forced call.
         coEvery { f.metadataRepo.getLabels("alpha", any()) } returns
-            MetadataResult.Cached(emptyList())
+            MetadataResult.Fresh(emptyList())
         coEvery { f.metadataRepo.getStates("alpha", any()) } returns
-            MetadataResult.Cached(emptyList())
+            MetadataResult.Fresh(emptyList())
 
         f.vm.openEditSheet(workspace("alpha", has_linear_key = true))
         advanceUntilIdle()
@@ -1042,8 +1097,8 @@ class WorkspacesViewModelTest {
         advanceUntilIdle()
 
         // The second call (refreshFilterMetadata) must pass forceRefresh=true.
-        coVerify(atLeast = 1) { f.metadataRepo.getLabels("alpha", true) }
-        coVerify(atLeast = 1) { f.metadataRepo.getStates("alpha", true) }
+        coVerify(exactly = 1) { f.metadataRepo.getLabels("alpha", true) }
+        coVerify(exactly = 1) { f.metadataRepo.getStates("alpha", true) }
     }
 
     // --- edit save: full body shaping ---

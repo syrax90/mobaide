@@ -10,6 +10,7 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.delay
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.time.format.DateTimeParseException
 
 /**
@@ -26,7 +27,9 @@ fun CountdownText(
     val target: Instant? = remember(nextScanAtIso) {
         if (nextScanAtIso.isNullOrBlank()) null
         else try {
-            Instant.parse(nextScanAtIso)
+            // Not Instant.parse: up to Android 13 it takes only a literal "Z",
+            // and the agent sends "+00:00".
+            OffsetDateTime.parse(nextScanAtIso).toInstant()
         } catch (_: DateTimeParseException) {
             null
         }

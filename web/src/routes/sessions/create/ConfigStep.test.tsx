@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WorktreeBases } from '../../../api/gitRepository';
 import type { WorkspaceSummary } from '../../../api/workspaceRepository';
 import { agentVersionSchema, type AgentVersionInfo } from '../../../protocol/dto/agentVersion';
@@ -68,6 +68,7 @@ function expectTerminalHeld(): void {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
 });
 
 /** Focus view exists only for a session that opens in the terminal. */
@@ -496,11 +497,15 @@ describe('ConfigStep — worktree base branch', () => {
     capabilities?: AgentVersionInfo;
     view?: Partial<WorktreeBasesView>;
     mode?: WizardMode;
-  }): { actions: WizardAction[]; retries: number[] } {
+  }): {
+    actions: WizardAction[];
+    retries: number[];
+    rerender: (bases?: WorktreeBases) => void;
+  } {
     const actions: WizardAction[] = [];
     const retries: number[] = [];
     const state = options.state ?? WORKTREE;
-    render(
+    const step = (bases = BASES) => (
       <ConfigStep
         mode={options.mode ?? 'claude'}
         state={state}
@@ -510,7 +515,7 @@ describe('ConfigStep — worktree base branch', () => {
         customTypes={[]}
         worktreeBases={{
           status: 'ready',
-          bases: BASES,
+          bases,
           refreshing: false,
           refreshFailed: false,
           retry: () => {
@@ -526,9 +531,16 @@ describe('ConfigStep — worktree base branch', () => {
         }}
         onSubmit={() => undefined}
         onBack={() => undefined}
-      />,
+      />
     );
-    return { actions, retries };
+    const { rerender } = render(step());
+    return {
+      actions,
+      retries,
+      rerender: (bases) => {
+        rerender(step(bases));
+      },
+    };
   }
 
   const options = (): HTMLElement[] =>
@@ -617,6 +629,43 @@ describe('ConfigStep — worktree base branch', () => {
     });
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
     expect(trigger()).toHaveFocus();
+  });
+
+  it('scrolls the highlighted row into view, and leaves the list alone on a parent render', () => {
+    const revealed: (string | null)[] = [];
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+      revealed.push(this.textContent);
+    });
+    const { rerender } = renderPicker({ capabilities: CAPABLE });
+
+    fireEvent.click(trigger());
+    expect(revealed).toEqual(['✓origin/develop']);
+
+    // Up past the first row wraps to the last one.
+    const filter = screen.getByRole('combobox', { name: 'Filter branches' });
+    revealed.length = 0;
+    fireEvent.keyDown(filter, { key: 'ArrowUp' });
+    fireEvent.keyDown(filter, { key: 'ArrowUp' });
+    fireEvent.keyDown(filter, { key: 'ArrowUp' });
+    expect(revealed).toEqual(['origin/maindefault', 'Default branch', 'wiplocal']);
+
+    // The second query keeps the first row active: the list still returns to it.
+    revealed.length = 0;
+    fireEvent.change(filter, { target: { value: 'o' } });
+    fireEvent.change(filter, { target: { value: 'or' } });
+    expect(revealed).toEqual(['origin/maindefault', 'origin/maindefault']);
+
+    // A list the user scrolled with the mouse is not pulled back.
+    revealed.length = 0;
+    rerender();
+    expect(revealed).toEqual([]);
+
+    // A Refresh that adds a branch above puts another one under the highlight.
+    rerender({
+      ...BASES,
+      refs: [{ ref: 'origin/alpha', kind: 'remote', subject: null, committed_at: null }, ...BASES.refs],
+    });
+    expect(revealed).toEqual(['origin/alpha']);
   });
 
   it('picks Default branch as null and closes on Escape', () => {

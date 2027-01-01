@@ -1,6 +1,7 @@
 package com.mobaide.app.ui.terminal.git
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -8,6 +9,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.mobaide.app.data.network.dto.GitHeadInfo
 import com.mobaide.app.data.network.dto.GitJobResponse
 import com.mobaide.app.data.network.dto.GitRepoInfo
@@ -15,11 +17,13 @@ import com.mobaide.app.data.network.dto.GitUpstreamInfo
 import com.mobaide.app.data.repository.GitCapabilities
 import com.mobaide.app.ui.theme.MobaideTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * Renders [GitSyncForm] (the sheet's content, without the sheet window) and
@@ -37,9 +41,10 @@ class GitSyncFormTest {
 
     private fun repo(
         upstream: GitUpstreamInfo? = GitUpstreamInfo("origin/main", ahead = 1, behind = 2),
+        branch: String = "main",
     ) = GitRepoInfo(
         toplevel = "/repo", git_dir = "/repo/.git", common_dir = "/repo/.git",
-        head = GitHeadInfo(oid = "abc1234def", short_oid = "abc1234", branch = "main"),
+        head = GitHeadInfo(oid = "abc1234def", short_oid = "abc1234", branch = branch),
         upstream = upstream,
     )
 
@@ -174,6 +179,49 @@ class GitSyncFormTest {
         composeRule.onNodeWithTag(gitSyncFollowUpTag(SyncFollowUp.ForcePush)).assertIsEnabled().performClick()
 
         assertEquals(listOf(SyncFollowUp.ForcePush), followUps)
+    }
+
+    /** NATIVE graphics: LEGACY measures text too narrow to overflow a row. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aPushBehindTheRemote_onAPhoneWidth_keepsTheUpstreamAndEveryFollowUpReachable() {
+        val branch = "feature/a-branch-name-that-fills-the-whole-line-of-the-sheet"
+        val followUps = mutableListOf<SyncFollowUp>()
+        setContent(
+            repo = repo(GitUpstreamInfo("origin/$branch", ahead = 1, behind = 2), branch),
+            banner = GitJobBanner(
+                "j1",
+                job(
+                    status = GitJobResponse.STATUS_DONE, ok = false,
+                    errorCode = GitJobResponse.CODE_NOT_FAST_FORWARD,
+                ),
+            ),
+            onFollowUp = { followUps += it },
+        )
+
+        composeRule.onNodeWithText("↑1 ↓2 · origin/$branch").assertIsDisplayed()
+        SyncFollowUp.entries.forEach { followUp ->
+            composeRule.onNodeWithTag(gitSyncFollowUpTag(followUp))
+                .performScrollTo()
+                .assertIsDisplayed()
+                .performClick()
+        }
+        assertEquals(SyncFollowUp.entries.toList(), followUps)
+    }
+
+    @Test
+    fun longGitOutput_scrollsInItsOwnBox() {
+        val output = (1..60).joinToString("\n") { "remote: hook line $it" }
+        setContent(
+            banner = GitJobBanner(
+                "j1",
+                job(status = GitJobResponse.STATUS_DONE, ok = false, errorCode = "rejected", message = output),
+            ),
+        )
+
+        val scroll = composeRule.onNodeWithText(output).fetchSemanticsNode()
+            .config[SemanticsProperties.VerticalScrollAxisRange]
+        assertTrue("nothing to scroll to", scroll.maxValue() > 0f)
     }
 
     @Test

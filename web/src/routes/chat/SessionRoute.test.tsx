@@ -30,6 +30,7 @@ const { ENCRYPTION_COPY } = await import('../../securechannel/encryptionCopy');
 const { useSecureChannelStore } = await import('../../securechannel/runtime');
 const { useConnectionStore } = await import('../../realtime');
 const { agentEventsChannelName } = await import('../../realtime/channels');
+const { claimAutoResumeAttempt, resetAutoResumeAttempts } = await import('../sessions/autoResume');
 const { SessionRoute } = await import('./SessionRoute');
 
 const agent = (agentId: string): Agent => ({
@@ -66,6 +67,7 @@ function stopAgentChannel() {
 
 afterEach(() => {
   cleanup();
+  resetAutoResumeAttempts();
   useSecureChannelStore.setState(useSecureChannelStore.getInitialState(), true);
   useConnectionStore.setState({ channels: {} });
   seams.reconnected.length = 0;
@@ -114,5 +116,13 @@ describe('SessionRoute', () => {
 
     expect(await screen.findByText('This computer is not in your account.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
+  });
+
+  // After a reload on a session, an attempt left unspent would make the first
+  // visit to the session list bounce the user back into a session.
+  it('spends the auto-resume attempt of its computer', () => {
+    renderSessionRoute();
+
+    expect(claimAutoResumeAttempt('a1')).toBe(false);
   });
 });

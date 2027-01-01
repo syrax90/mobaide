@@ -128,8 +128,11 @@ class TerminalViewModel @Inject constructor(
     private var unwatchedBytes = 0L
     private var streamSuspended = false
 
-    /** Consumed by the ON_START nudge so a resume is not reconnected twice. */
-    private var resumedFromSuspend = false
+    /**
+     * The open or a resume has just started a connection attempt. Consumed by
+     * the ON_START nudge, so it does not replace that attempt with a second one.
+     */
+    private var freshAttempt = true
 
     val displayConfig: StateFlow<TerminalDisplayConfig> = combine(
         preferencesStore.terminalDisplayMode,
@@ -468,6 +471,7 @@ class TerminalViewModel @Inject constructor(
                     is WsEvent.Disconnected -> {
                         _isConnected.value = false
                         if (!streamSuspended) {
+                            freshAttempt = false
                             _connectionState.value = ConnectionState.Reconnecting
                         }
                     }
@@ -478,6 +482,7 @@ class TerminalViewModel @Inject constructor(
                         // emits Error. Left ungated it would replace "Paused"
                         // with a reconnect the governor is not performing.
                         if (!streamSuspended) {
+                            freshAttempt = false
                             _connectionState.value = ConnectionState.Reconnecting
                         }
                     }
@@ -733,9 +738,9 @@ class TerminalViewModel @Inject constructor(
     /** Single entry point into [ConnectionState.Live]. */
     private fun enterLiveState(reassertSize: Boolean = true) {
         _connectionState.value = ConnectionState.Live
-        // Reaching live retires the latch: an ON_START that never arrived
-        // must not suppress a later, genuine screen-on nudge.
-        resumedFromSuspend = false
+        // Reaching live retires the latch, as a drop does: an ON_START that
+        // never arrived must not suppress a later, genuine screen-on nudge.
+        freshAttempt = false
         if (reassertSize) resendCachedSize()
     }
 
@@ -1125,7 +1130,7 @@ class TerminalViewModel @Inject constructor(
     private fun resumeStream() {
         if (!streamSuspended) return
         streamSuspended = false
-        resumedFromSuspend = true
+        freshAttempt = true
         unwatchedBytes = 0
         // Explicitly false, not just left alone: the send gates read this flag
         // on its own, and it has to stay shut across the whole reconnect and
@@ -1154,15 +1159,12 @@ class TerminalViewModel @Inject constructor(
         // `forceReconnect` would no-op anyway: `pause()` cleared
         // `shouldReconnect`.
         if (streamSuspended) return
-        // Foregrounding fires both paths: the tracker's collector resumes the
-        // stream, and the activity's ON_START lands here. By then the resume
-        // has cleared `streamSuspended`, so without this latch the nudge would
-        // force-reconnect the socket that resume just opened — a second
-        // handshake and a second full ring replay, fanned out to every other
-        // client attached to the session, on the one path this exists to make
-        // cheap.
-        if (resumedFromSuspend) {
-            resumedFromSuspend = false
+        // The open (`init`) or a resume (the tracker's collector runs before
+        // the activity's ON_START) has just connected. Without this latch the
+        // nudge would replace that socket: a second handshake and a second full
+        // ring replay, fanned out to every other client of the session.
+        if (freshAttempt) {
+            freshAttempt = false
             return
         }
         if (_connectionState.value == ConnectionState.Live) {

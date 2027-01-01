@@ -220,7 +220,8 @@ invisible and never rotated. Three consecutive failures to open an agent
 channel therefore drop the cached token so the next attempt re-mints. A null
 URL is treated differently per axis: on the user axis it means signed out and
 the channel stops; on the agent axis it usually means the mint just failed, so
-the channel keeps backing off.
+the channel keeps backing off. It stops after five such failures in a row, and
+the next open of the user-events channel starts it again.
 
 **Known browser limitation:** the server sends 4001/4010 *before*
 `websocket.accept()`, ASGI turns that into an HTTP 403 handshake rejection,
@@ -307,7 +308,9 @@ once `useSessionsSynced` confirms the connected agent has pushed a fresh
 Two web-specific changes go beyond the port:
 
 - The once-per-attempt flag lives at module scope keyed by agent id, because a
-  web route unmounts on navigate and remounts on Back.
+  web route unmounts on navigate and remounts on Back. Opening a session route
+  spends the attempt too, so after a reload on a session the "Sessions" link
+  shows the list.
 - The id is recorded **on open as well as on create** (`mobaide-sessions`, keyed
   per agent), because mobile's create-only recording would leave the feature
   dormant for anyone who starts sessions from their phone.
@@ -1247,6 +1250,8 @@ selection surface — the browser already owns the selection and the context men
   `clipboard.readText()` is prompt-gated in Firefox and Safari.
 - A persisted "pass Ctrl+V to terminal" toggle sends `0x16` instead, for Claude
   Code's image paste.
+- The chords also work on a non-Latin layout (Cyrillic, Greek, Hebrew, Arabic):
+  when `event.key` is not a Latin letter, the policy reads `keyCode`, as xterm does.
 
 The `paste` event is intercepted in the **capture** phase, ahead of xterm's own
 handler, which does the newline rewrite and bracket wrap but no ESC/C1 strip.
@@ -1897,7 +1902,9 @@ SVG-only `sizes: "any"` set.
 **Errors, two tiers** — the router's `errorElement` (`RouteError`)
 renders loader/render errors and doubles as the 404 page;
 `AppErrorBoundary` (class component) wraps the providers as a last
-resort.
+resort. When a lazy chunk does not load, which is what a tab opened before a
+release meets, `RouteError` reloads the page once instead, at most once a minute
+(`sessionStorage` key `mobaide-chunk-reload`).
 
 **Toasts** — Zustand store + two presentational components, no
 dependency; `ToastViewport` mounts as a sibling of `RouterProvider` so

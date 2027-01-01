@@ -521,12 +521,19 @@ final class AppContainer {
             coordinator: attentionCoordinator,
             agentEventBus: agentEventBus,
             terminalSessionStore: terminalSessionStore,
+            onSuspend: { await userEventBus.suspend() },
             // A request channel that was open when the app was suspended is
-            // dead: the next call opens a new one. So can be another agent's
-            // events socket, which the bus's `forceReconnect()` does not cover.
-            onResume: { [secureRequests, secureTransports, otherAgentChannels = self.otherAgentChannels] in
+            // dead; one that stayed awake still runs calls. Another agent's
+            // events socket can be dead too, and `forceReconnect()` does not
+            // cover it.
+            onResume: { [
+                secureRequests, secureTransports, otherAgentChannels = self.otherAgentChannels,
+            ] mayHaveBeenSuspended in
                 secureTransports.enforceConfirmLimits()
-                await secureRequests.closeAll()
+                if mayHaveBeenSuspended {
+                    await secureRequests.closeAll()
+                }
+                await userEventBus.resume()
                 await otherAgentChannels.reconnectAll()
             }
         )

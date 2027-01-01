@@ -3254,6 +3254,8 @@ Errors are identical on the direct and relay transports:
 
 Old agents answer ``404`` for both routes → clients render an "update your agent" state; the capability key lets them gate proactively.
 
+Over the relay, the git routes of sessions and workspaces run aside from the tunnel reader, so a slow commit or status holds up no other request. At most 16 run at once, and one more gets ``503`` with a plain-text ``detail``. ``items:delete`` and ``worktree-bases`` have limits of their own.
+
 #### Changes capability key
 
 ``GET /api/version`` gains ``capabilities.git = {"changes": true}`` (emitted by both transports, next to ``capabilities.cli``).
