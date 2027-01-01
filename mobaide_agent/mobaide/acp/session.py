@@ -300,6 +300,8 @@ class ChatSession:
         self._cards_allowed = cards_allowed or (lambda: True)
         # The name of the card server lent to the agent's current process, or None.
         self._card_server: str | None = None
+        # Whether ``mcpServers`` names it (``CardStart.named``).
+        self._card_server_named = True
         self._records = records
         self._continue_allowed = continue_allowed
         self._attention_dedupe = attention_dedupe
@@ -846,9 +848,12 @@ class ChatSession:
         """Spawn the agent; the ACP handshake continues in the background.
 
         An adapter that is not installed yet is installed and spawned in the
-        background too, so its errors show in the chat with Restart.
+        background too, so its errors show in the chat with Restart. So is an
+        agent whose version must be read for the card tool: this runs under the
+        lock of the session manager.
         """
-        if self._plan.ensure_argv is None:
+        reads_version = self._plan.rich_answers and self._plan.card_start is not None
+        if self._plan.ensure_argv is None and not reads_version:
             await self._spawn()
         self._state = SessionState.RUNNING
         self._put_event(SessionEvent("started", self.session_id))
@@ -1117,19 +1122,30 @@ class ChatSession:
             if current():
                 self._on_exit(returncode)
 
-        # Decided once for the process: an agent can need a start argument for
-        # the card tool, and that must go with the tool itself.
+        # Decided once for the process: an agent can need a start argument or a
+        # variable for the card tool, and that must go with the tool itself.
         plan = self._plan
         self._card_server = None
         argv = plan.argv
+        env = self._process_env()
         if plan.rich_answers and self._cards_allowed():
-            self._card_server = card_lend.server_name(self.session_id)
-            if plan.card_args is not None:
-                argv = [*argv, *plan.card_args(self._card_server)]
+            start: card_lend.CardStart | None = card_lend.CardStart(env)
+            if plan.card_start is not None:
+                start = await asyncio.get_running_loop().run_in_executor(
+                    PROBE_POOL, plan.card_start, card_lend.stdio_server(self.session_id), env
+                )
+            if start is None:
+                logger.info("chat.cards_unavailable session=%s", self.session_id)
+            else:
+                env = start.env
+                self._card_server = card_lend.server_name(self.session_id)
+                self._card_server_named = start.named
+                if plan.card_args is not None:
+                    argv = [*argv, *plan.card_args(self._card_server)]
         conn = AcpConnection(
             argv,
             cwd=plan.process_cwd or os.path.expanduser("~"),
-            env=self._process_env(),
+            env=env,
             on_notification=on_notification,
             on_request=on_request,
             on_exit=on_exit,
@@ -1395,7 +1411,8 @@ class ChatSession:
         if self._card_server is not None:
             # The agent starts the tool server itself, for this session only.
             server = card_lend.stdio_server(self.session_id)
-            params["mcpServers"] = [server]
+            if self._card_server_named:
+                params["mcpServers"] = [server]
             if plan.sdk_allowed_tools:
                 sdk_options["allowedTools"] = [
                     *sdk_options.get("allowedTools", ()),

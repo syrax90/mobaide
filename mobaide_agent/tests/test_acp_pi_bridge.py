@@ -2,14 +2,17 @@
 sessions and how they list, Pi's models and thinking levels as ACP config
 options, its tool calls as ACP tool content, and the bridge itself, run as
 the chat runs it (``python -I pi_bridge.py <pi>``) against a scripted Pi RPC
-child: session start, turns, steering, config changes, stored sessions,
-the session cost, extension dialogs and the end of the Pi process."""
+child: session start, lent MCP servers, turns, steering, config changes,
+stored sessions, the session cost, extension dialogs and the end of the Pi
+process."""
 from __future__ import annotations
 
 import asyncio
 import json
 import os
+import shutil
 import signal
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -88,7 +91,8 @@ def main():
             return 2
         print(json.dumps({"status": "ready", "provider": provider, "authType": SCENARIO["auth_type"]}))
         return 0
-    log({"argv": argv, "cwd": os.getcwd(), "pid": os.getpid()})
+    servers = os.environ.get("MOBAIDE_PI_MCP_SERVERS")
+    log({"argv": argv, "cwd": os.getcwd(), "pid": os.getpid(), "mcp_servers": servers})
     at_eof = SCENARIO.get("at_eof")
     if at_eof == "stay":
         signal.signal(signal.SIGTERM, terminated)
@@ -1357,6 +1361,114 @@ class TestNewSession:
         ]
 
 
+# As a chat lends the card server, and as Pi takes it.
+CARD_SERVER = {
+    "name": "mobaide_cards_0a1b2c",
+    "command": "/opt/my agent/python",
+    "args": ["-I", "-c", "run()"],
+    "env": [],
+}
+PI_SERVERS = {
+    "mobaide_cards_0a1b2c": {
+        "command": "/opt/my agent/python",
+        "args": ["-I", "-c", "run()"],
+        "exposure": "direct",
+    }
+}
+
+
+class TestMcpServers:
+    @pytest.mark.parametrize("method", ["session/new", "session/load"])
+    async def test_a_lent_server_reaches_pi_through_the_extension(self, bridge, work, pi_home, method):
+        path = _write_session(pi_home / "sessions", str(work), "stored-1", _user("Hi"))
+        client = await bridge(session_options=("--tools", "+codemode"), session_id="stored-1")
+        stored = {"sessionId": "stored-1"} if method == "session/load" else {}
+
+        await client.result(method, {"cwd": str(work), "mcpServers": [CARD_SERVER], **stored})
+
+        launch = client.pi_log()[0]
+        assert launch["argv"] == [
+            "--tools", "+codemode", "-e", pi_bridge.MCP_EXTENSION, "--mode", "rpc",
+            *(["--session", str(path)] if stored else []),
+        ]
+        assert os.path.isfile(pi_bridge.MCP_EXTENSION)
+        assert json.loads(launch["mcp_servers"]) == PI_SERVERS
+
+    @pytest.mark.parametrize(
+        "servers",
+        [
+            None,
+            [],
+            [{"type": "http", "name": "docs", "url": "https://example.com/mcp", "headers": []}, "junk"],
+        ],
+        ids=["no-list", "none", "not-stdio"],
+    )
+    async def test_without_a_stdio_server_pi_starts_as_it_is(self, bridge, work, servers):
+        client = await bridge()
+
+        await client.result("session/new", {"cwd": str(work), "mcpServers": servers})
+
+        launch = client.pi_log()[0]
+        assert (launch["argv"], launch["mcp_servers"]) == (["--mode", "rpc"], None)
+
+    async def test_the_helper_of_a_fork_gets_no_server(self, bridge, work, pi_home):
+        path = _write_session(pi_home / "sessions", str(work), "stored-1", _user("Hi"))
+        client = await bridge(session_id="stored-1")
+        params = {"sessionId": "stored-1", "cwd": str(work), "mcpServers": [CARD_SERVER]}
+        await client.result("session/load", params)
+
+        await client.result("session/fork", params)
+
+        main, helper = [record for record in client.pi_log() if "argv" in record]
+        assert main["mcp_servers"] is not None
+        assert helper["argv"] == ["--mode", "rpc", "--no-extensions", "--offline", "--fork", str(path)]
+        assert helper["mcp_servers"] is None
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Pi's extensions run on Node.js")
+class TestMcpExtension:
+    """``pi_mcp_servers.js``. Pi does not start with an extension that throws."""
+
+    @staticmethod
+    def _registered(variable: str | None, *, pi: str) -> list[Any]:
+        """What the extension registers in ``pi``, a JavaScript object that
+        can push to ``seen``."""
+        source = json.dumps(Path(pi_bridge.MCP_EXTENSION).read_text(encoding="utf-8"))
+        script = (
+            f"const {{ default: load }} = await import('data:text/javascript,' + encodeURIComponent({source}));"
+            f"const seen = []; load({pi}); console.log(JSON.stringify(seen));"
+        )
+        env = {key: value for key, value in os.environ.items() if key != pi_bridge.MCP_SERVERS_ENV}
+        if variable is not None:
+            env[pi_bridge.MCP_SERVERS_ENV] = variable
+        done = subprocess.run(
+            ["node", "--input-type=module", "-e", script], env=env, capture_output=True, timeout=30
+        )
+        assert done.returncode == 0, done.stderr.decode()
+        return json.loads(done.stdout)
+
+    _PI = "{registerMcpServer: (name, config) => seen.push([name, config])}"
+
+    def test_it_registers_each_server_of_the_variable(self):
+        servers = {**PI_SERVERS, "other": {"command": "x", "args": [], "exposure": "direct"}}
+
+        assert self._registered(json.dumps(servers), pi=self._PI) == [
+            [name, config] for name, config in servers.items()
+        ]
+
+    @pytest.mark.parametrize("variable", [None, "{not json"], ids=["unset", "unreadable"])
+    def test_without_a_usable_variable_pi_starts_without_servers(self, variable):
+        assert self._registered(variable, pi=self._PI) == []
+
+    @pytest.mark.parametrize(
+        "pi",
+        ["{}", "{registerMcpServer: () => { throw new Error('MCP is off'); }}"],
+        ids=["older-pi", "pi-refuses"],
+    )
+    def test_a_pi_that_takes_no_server_still_starts(self, pi):
+        assert self._registered(json.dumps(PI_SERVERS), pi=pi) == []
+
+
 BASH = {"command": "ls -la"}
 TOOL_TURN = [
     AGENT_START,
@@ -1478,6 +1590,7 @@ class TestPrompt:
             {
                 "sessionUpdate": "tool_call",
                 "toolCallId": tool_id,
+                "name": "bash",
                 "title": "Shell",
                 "kind": "execute",
                 "status": "pending",
@@ -2291,6 +2404,7 @@ class TestLoad:
             {
                 "sessionUpdate": "tool_call",
                 "toolCallId": shell_id,
+                "name": "bash",
                 "title": "make test",
                 "kind": "execute",
                 "status": "pending",
@@ -2300,6 +2414,7 @@ class TestLoad:
             {
                 "sessionUpdate": "tool_call",
                 "toolCallId": write_id,
+                "name": "write",
                 "title": "Write notes.md",
                 "kind": "edit",
                 "status": "pending",
@@ -2309,6 +2424,7 @@ class TestLoad:
             {
                 "sessionUpdate": "tool_call",
                 "toolCallId": read_id,
+                "name": "read",
                 "title": "Read a.py",
                 "kind": "read",
                 "status": "pending",
@@ -2370,6 +2486,50 @@ class TestLoad:
             # A call with no stored result was cut off.
             {"sessionUpdate": "tool_call_update", "toolCallId": read_id, "status": "failed"},
             {"sessionUpdate": "session_info_update", "title": "Fix the bug"},
+        ]
+
+    async def test_the_calls_of_a_stored_script_replay_as_calls_of_their_own(self, bridge, work, pi_home):
+        """As in a live chat. Pi stores them in the script's result, without
+        their output, and without the input when that is long."""
+        card = "mcp__mobaide_cards_0a1b2c__show_card"
+        calls = [
+            {"id": "t1:1", "name": card, "arguments": {"title": "Plan"}, "status": "ok"},
+            {"id": "t1:2", "name": card, "argumentsBytes": 9000, "status": "ok"},
+            {"id": "t1:3", "name": "read", "arguments": {"path": "a.py"}, "status": "error", "error": "No such file"},
+            {"id": "t1:4", "name": card, "arguments": {"title": "Late"}, "status": "unfinished"},
+        ]
+        script = {"type": "toolCall", "id": "t1", "name": "codemode", "arguments": {"code": "run()"}}
+        _write_session(pi_home / "sessions", str(work), "stored-1")
+        client = await bridge(
+            session_id="stored-1",
+            messages=[
+                {"role": "assistant", "content": [script]},
+                {
+                    "role": "toolResult",
+                    "toolCallId": "t1",
+                    "isError": False,
+                    "content": [{"type": "text", "text": "done"}],
+                    "nestedCalls": {"calls": calls, "complete": False},
+                },
+            ],
+        )
+
+        await client.result("session/load", {"sessionId": "stored-1", "cwd": str(work)})
+
+        names = {call["toolCallId"]: call["name"] for call in client.of_kind("tool_call")}
+        assert [(call["name"], call["rawInput"]) for call in client.of_kind("tool_call")] == [
+            ("codemode", {"code": "run()"}),
+            (card, {"title": "Plan"}),
+            ("read", {"path": "a.py"}),
+            (card, {"title": "Late"}),
+        ]
+        assert len(names) == 4
+        ends = client.of_kind("tool_call_update")
+        assert [(names[end["toolCallId"]], end["status"], end["content"]) for end in ends] == [
+            (card, "completed", []),
+            ("read", "failed", [{"type": "content", "content": {"type": "text", "text": "No such file"}}]),
+            (card, "failed", []),
+            ("codemode", "completed", [{"type": "content", "content": {"type": "text", "text": "done"}}]),
         ]
 
     async def test_a_stored_session_keeps_its_title_after_a_new_message(self, bridge, work, pi_home):

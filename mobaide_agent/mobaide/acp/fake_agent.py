@@ -89,18 +89,20 @@ prompt text picks the scenario:
   ``clientCapabilities.session.promptSuggestions``, sends a predicted next
   prompt (``prompt_suggestions_update``) a moment after the reply. The next
   prompt withdraws it (an empty list) before its turn starts;
-* ``card`` — every flavor but OpenCode, Junie and Pi calls ``show_card`` of
-  the card server lent in ``mcpServers``, in the form of its agent (see
-  :mod:`.cards.forms`), with the tool server's own answer: two valid cards
-  that use all 19 blocks, a card the tool refuses (an unknown block), and a
-  form, whose input the Claude and Codex flavors send partial first, then
-  whole. With ``permission`` in the prompt, those two and Copilot ask to run
-  the form's call first, as a rule of the user would make them. Cursor and
-  Antigravity ask for every call, and so does Copilot when it was not started
-  with ``--allow-tool`` for the tool. With ``deferred`` in the prompt the
-  Antigravity flavor reads the tool's description from a file and uses
-  ``call_mcp_tool``, as for a tool it did not load at the start. Without a
-  lent card server the agent says so;
+* ``card`` — every flavor but Junie calls ``show_card`` of the card server
+  lent in ``mcpServers`` (the OpenCode flavor: in its inline config), in the
+  form of its agent (see :mod:`.cards.forms`), with the tool server's own
+  answer: two valid cards that use all 19 blocks, a card the tool refuses (an
+  unknown block), and a form, whose input the Claude and Codex flavors send
+  partial first, then whole. With ``permission`` in the prompt, those two,
+  Copilot and OpenCode ask to run the form's call first, as a rule of the user
+  would make them. Cursor and Antigravity ask for every call, and so does
+  Copilot when it was not started with ``--allow-tool`` for the tool. With
+  ``deferred`` in the prompt the Antigravity flavor reads the tool's
+  description from a file and uses ``call_mcp_tool``, as for a tool it did not
+  load at the start. With ``subagent`` in the prompt a child session of the
+  OpenCode flavor shows the first card. Without a lent card server the agent
+  says so;
 * ``fail`` — the turn fails (the Codex flavor first streams the provider's
   reason as text, then fails the prompt, as codex-acp ≥ 2.16);
 * ``crash`` — the process exits;
@@ -1492,8 +1494,10 @@ class FakeAgent:
             raise _RpcError(-32002, "No models are currently available for submission", {"reason": "model_not_available"})
         ok = True
         words = {word.strip(".,:;!?") for word in lower.split()}
-        if words & {"card", "cards"} and not (self.opencode or self.junie or self.pi):
-            ok = await self.cards(sid, ask="permission" in lower, deferred="deferred" in words)
+        if words & {"card", "cards"} and not self.junie:
+            ok = await self.cards(
+                sid, ask="permission" in lower, deferred="deferred" in words, subagent="subagent" in lower
+            )
         elif "subagent" in lower and self.cursor:
             ok = await self.cursor_subagents(sid)
         elif "subagent" in lower:
@@ -1670,13 +1674,22 @@ class FakeAgent:
         return f"{name}-{self.tool_seq}"
 
     def note_card_server(self, sid: str, params: dict[str, Any]) -> None:
-        """The card server that the client lent in ``mcpServers``, if any."""
-        for server in params.get("mcpServers") or []:
-            name = server.get("name") if isinstance(server, dict) else None
+        """The card server that the client lent, if any."""
+        if self.opencode:
+            # Like OpenCode 2: Code Mode hides the tools of any other server.
+            try:
+                config = json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT") or "{}")
+                servers = config["mcp"]["servers"].items()
+            except (ValueError, KeyError, TypeError, AttributeError):
+                servers = []
+            names = [name for name, server in servers if server.get("codemode") is False]
+        else:
+            names = [server.get("name") for server in params.get("mcpServers") or [] if isinstance(server, dict)]
+        for name in names:
             if isinstance(name, str) and name.startswith(CARD_SERVER_PREFIX):
                 self.sessions[sid]["card_server"] = name
 
-    async def cards(self, sid: str, *, ask: bool, deferred: bool) -> bool:
+    async def cards(self, sid: str, *, ask: bool, deferred: bool, subagent: bool) -> bool:
         server = self.sessions[sid].get("card_server")
         if server is None:
             return await self.stream(sid, "This chat has no card tool.")
@@ -1694,6 +1707,11 @@ class FakeAgent:
                 ok = await self.agy_card_call(sid, server, arguments, deferred=deferred)
             elif self.copilot:
                 ok = await self.copilot_card_call(sid, server, arguments, ask=ask and partial)
+            elif self.opencode:
+                child = f"ses_child{self.tool_id('c')}" if subagent and arguments is CARD_ALL_BLOCKS else None
+                ok = await self.opencode_card_call(sid, server, arguments, ask=ask and partial, child=child)
+            elif self.pi:
+                ok = await self.pi_card_call(sid, server, arguments)
             else:
                 ok = await self.card_call(sid, server, arguments, partial=partial, ask=ask and partial)
             if not ok:
@@ -1814,6 +1832,56 @@ class FakeAgent:
             end = {"status": "completed", "content": [{"type": "content", "content": block} for block in result["content"]],
                    "rawOutput": {"content": text, "detailedContent": text, "contents": result["content"]}}
         self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tool, **end})
+        return not self.stopped(sid)
+
+    async def opencode_card_call(
+        self, sid: str, server: str, arguments: dict[str, Any], *, ask: bool, child: str | None
+    ) -> bool:
+        """OpenCode 2 names the tool first, then sends its input. ``child``:
+        the child session that makes the call."""
+        name = f"{server}_show_card"
+        tool = self.tool_id("card")
+        call: dict[str, Any] = {"toolCallId": tool, "title": name, "kind": "other", "locations": []}
+        if child is not None:
+            call["toolCallId"], call["title"] = f"{child}:{tool}", f"Explore: {name}"
+            call["_meta"] = {"opencode/child-session": {"id": child, "parentID": sid, "depth": 1, "title": "Explore"}}
+
+        def report(kind: str, **fields: Any) -> None:
+            update = {"sessionUpdate": kind, **call, **fields}
+            if child is None:
+                self.update(sid, update)
+            else:
+                self.child_update(sid, child, {"type": "update", "update": update})
+
+        report("tool_call", name=name, status="pending", rawInput={})
+        report("tool_call_update", status="in_progress", rawInput=arguments)
+        await asyncio.sleep(0.1)
+        if ask and not await self.allowed(sid, {
+            "toolCall": {**call, "name": name, "status": "pending", "rawInput": arguments},
+            "options": [{"optionId": "once", "kind": "allow_once", "name": "Allow once"},
+                        {"optionId": "always", "kind": "allow_always", "name": "Always allow"},
+                        {"optionId": "reject", "kind": "reject_once", "name": "Reject"}],
+        }):
+            text = "The user declined this tool call"
+            report("tool_call_update", status="failed", rawInput=arguments,
+                   content=[{"type": "content", "content": {"type": "text", "text": text}}])
+            return not self.stopped(sid)
+        result = self.card_result(arguments)
+        report("tool_call_update", status="failed" if result.get("isError") else "completed",
+               content=[{"type": "content", "content": block} for block in result["content"]])
+        return not self.stopped(sid)
+
+    async def pi_card_call(self, sid: str, server: str, arguments: dict[str, Any]) -> bool:
+        """The bridge names the tool first, then sends its input. Pi never asks."""
+        tool, name = self.tool_id("card"), f"mcp__{server}__show_card"
+        self.update(sid, {"sessionUpdate": "tool_call", "toolCallId": tool, "name": name, "title": name, "kind": "other", "status": "pending"})
+        self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tool, "title": name, "rawInput": arguments, "locations": []})
+        self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "in_progress"})
+        await asyncio.sleep(0.1)
+        result = self.card_result(arguments)
+        self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tool,
+                          "status": "failed" if result.get("isError") else "completed",
+                          "content": [{"type": "content", "content": block} for block in result["content"]]})
         return not self.stopped(sid)
 
     async def card_call(self, sid: str, server: str, arguments: dict[str, Any], *, partial: bool, ask: bool) -> bool:

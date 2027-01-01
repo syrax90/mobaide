@@ -1552,7 +1552,7 @@ class TestOpenCodePrepare:
         # too is not kept in sync live.
         assert build_chat_capabilities(found) == {
             "opencode": {
-                "resume": True, "live": False, "code_mode": True, "rich_answers": False,
+                "resume": True, "live": False, "code_mode": True, "rich_answers": True,
             }
         }
         assert build_chat_capabilities(missing) == {}
@@ -2970,6 +2970,155 @@ class TestCodeModePrepare:
         await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), PiOptions(code_mode=True))
 
         assert launcher.version_checks == []
+
+
+def _reports_version(path: Path, text: str) -> str:
+    """A CLI that answers ``--version`` with ``text``."""
+    path.write_text(f'#!/bin/sh\necho "{text}"\n', encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return str(path)
+
+
+@skip_if_not_linux
+class TestCardStart:
+    """How one start of an OpenCode or a Pi chat gets the card tool. It depends
+    on the version of the CLI, which an update changes between two starts."""
+
+    SERVER = {"name": "mobaide_cards_0a1b2c", "command": "/opt/python", "args": ["-I"], "env": []}
+    INLINE = {
+        "mcp": {
+            "servers": {
+                "mobaide_cards_0a1b2c": {
+                    "type": "local", "command": ["/opt/python", "-I"], "codemode": False,
+                }
+            }
+        }
+    }
+
+    @pytest.fixture(autouse=True)
+    def _no_opencode_override(self, monkeypatch):
+        monkeypatch.delenv(agents.OPENCODE_ACP_COMMAND_ENV, raising=False)
+
+    @staticmethod
+    async def _plan(spec: OpenCodeChatSpec | PiChatSpec, tmp_path: Path):
+        options = OpenCodeOptions() if isinstance(spec, OpenCodeChatSpec) else PiOptions()
+        plan = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), options)
+        assert spec.rich_answers is True
+        return plan
+
+    @pytest.mark.parametrize("version", ["2.0.25", "2.3.2"], ids=["minimum", "newer"])
+    async def test_opencode_2_gets_the_server_in_its_inline_config_alone(self, tmp_path, version):
+        """A server of ``session/new`` would run inside a Code Mode script."""
+        cli = _reports_version(tmp_path / "opencode", version)
+        plan = await self._plan(OpenCodeChatSpec(FakeOpenCodeLauncher(cli)), tmp_path)
+
+        start = plan.card_start(self.SERVER, plan.env)
+
+        assert start is not None and start.named is False
+        assert json.loads(start.env.pop("OPENCODE_CONFIG_CONTENT")) == self.INLINE
+        assert start.env == plan.env
+
+    async def test_opencode_1_gets_the_server_with_the_session(self, tmp_path):
+        cli = _reports_version(tmp_path / "opencode", "1.19.6")
+        plan = await self._plan(OpenCodeChatSpec(FakeOpenCodeLauncher(cli)), tmp_path)
+
+        start = plan.card_start(self.SERVER, plan.env)
+
+        assert start is not None
+        assert (start.named, start.env) == (True, plan.env)
+
+    @pytest.mark.parametrize(
+        ("version", "own"),
+        [
+            ("2.0.0", None),
+            ("2.0.24", None),
+            # Neither says whether it is an OpenCode 1 or 2.
+            ("0.0.0-next-15847", None),
+            ("no version", None),
+            ("2.3.2", '{"mcp": []}'),
+        ],
+        ids=["first-opencode-2", "last-too-old", "preview-build", "unreadable", "own-config-unusable"],
+    )
+    async def test_an_opencode_that_cannot_take_the_server_starts_without_cards(
+        self, tmp_path, version, own
+    ):
+        cli = _reports_version(tmp_path / "opencode", version)
+        plan = await self._plan(OpenCodeChatSpec(FakeOpenCodeLauncher(cli)), tmp_path)
+        env = plan.env if own is None else {**plan.env, "OPENCODE_CONFIG_CONTENT": own}
+
+        assert plan.card_start(self.SERVER, env) is None
+
+    async def test_an_update_between_two_starts_counts(self, tmp_path):
+        cli = tmp_path / "opencode"
+        plan = await self._plan(
+            OpenCodeChatSpec(FakeOpenCodeLauncher(_reports_version(cli, "2.0.24"))), tmp_path
+        )
+        assert plan.card_start(self.SERVER, plan.env) is None
+        changed = cli.stat().st_mtime_ns
+
+        # npm can keep the time of the file it replaces.
+        _reports_version(cli, "2.0.25")
+        os.utime(cli, ns=(changed, changed))
+
+        assert plan.card_start(self.SERVER, plan.env) is not None
+
+    @pytest.mark.parametrize(
+        ("version", "lent"),
+        [("0.98.9", False), ("0.99.0", True), ("1.5.2", True), ("no version", False)],
+        ids=["last-too-old", "minimum", "newer", "unreadable"],
+    )
+    async def test_pi_gets_the_server_with_the_session_from_0_99_on(self, tmp_path, version, lent):
+        """The bridge takes it from there: Pi's variables stay as they are."""
+        cli = _reports_version(tmp_path / "pi", version)
+        plan = await self._plan(PiChatSpec(FakePiLauncher(cli)), tmp_path)
+
+        start = plan.card_start(self.SERVER, plan.env)
+
+        assert (start is not None) is lent
+        if start is not None:
+            assert (start.named, start.env) == (True, plan.env)
+
+    @pytest.mark.parametrize("kind", ["opencode", "pi"])
+    async def test_an_operators_command_starts_without_cards(self, tmp_path, kind):
+        """The CLI the launcher finds says nothing about that command."""
+        cli = _reports_version(tmp_path / kind, "9.0.0")
+        spec = (
+            OpenCodeChatSpec(FakeOpenCodeLauncher(cli), command_override="opencode-dev acp")
+            if kind == "opencode"
+            else PiChatSpec(FakePiLauncher(cli), command_override="pi-server")
+        )
+        plan = await self._plan(spec, tmp_path)
+
+        assert plan.card_start(self.SERVER, plan.env) is None
+
+    async def test_a_cli_that_is_gone_at_a_restart_starts_without_cards(self, tmp_path):
+        """The start itself then says what is missing."""
+        launcher = FakeOpenCodeLauncher(_reports_version(tmp_path / "opencode", "2.3.2"))
+        plan = await self._plan(OpenCodeChatSpec(launcher), tmp_path)
+        launcher.binary = None
+
+        assert plan.card_start(self.SERVER, plan.env) is None
+
+    @pytest.mark.parametrize("code_mode", [True, False], ids=["code-mode-on", "code-mode-off"])
+    async def test_the_server_joins_the_code_mode_switch_of_an_opencode_chat(
+        self, tmp_path, monkeypatch, code_mode
+    ):
+        from mobaide.core import opencode_launcher
+        from mobaide.core.opencode_launcher import OpenCodeLauncher
+
+        monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+        cli = _reports_version(tmp_path / "opencode", "2.3.2")
+        monkeypatch.setattr(opencode_launcher, "_resolve_opencode_binary", lambda *_a, **_k: cli)
+        options = OpenCodeOptions(code_mode=code_mode)
+        plan = await OpenCodeChatSpec(OpenCodeLauncher()).prepare(AdHocLaunch(cwd=str(tmp_path)), options)
+
+        start = plan.card_start(self.SERVER, plan.env)
+
+        assert start is not None
+        denied = [{"action": "execute", "resource": "*", "effect": "deny"}]
+        assert json.loads(start.env["OPENCODE_CONFIG_CONTENT"]) == {
+            **self.INLINE, **({} if code_mode else {"permissions": denied}),
+        }
 
 
 class TestChatFirstMessage:

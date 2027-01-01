@@ -13,9 +13,10 @@ import json
 import logging
 import os
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .cli_launcher import (
     CliBinaryNotFoundError,
@@ -48,6 +49,9 @@ _CONFIG_ENV_VAR = "OPENCODE_CONFIG_CONTENT"
 # Mode and refuses to start with a ``permissions`` key.
 _CODE_MODE_OFF_RULE = {"action": "execute", "resource": "*", "effect": "deny"}
 _CODE_MODE_MIN_MAJOR = 2
+# The first OpenCode 2 whose ACP server names the tool in its updates and
+# requests. Every OpenCode 2 has the ``codemode`` option of a server.
+DIRECT_MCP_MIN_VERSION = (2, 0, 25)
 # Longest first prompt handed to ``--prompt``: far above a real prompt, and
 # within one argv element on POSIX (Windows caps the whole command line at
 # 32,767 characters, so Auto Scan uses a smaller budget there).
@@ -122,16 +126,50 @@ def _turn_tabs_off(env: dict[str, str]) -> None:
     env[_CLI_CONFIG_ENV_VAR] = json.dumps(settings)
 
 
-def _turn_code_mode_off(env: dict[str, str]) -> bool:
-    """Add the rule that turns Code Mode off to the inline config, next to
-    whatever the user has put there. False when the user's value cannot take it."""
+def _inline_config(env: Mapping[str, str]) -> dict[str, Any] | None:
+    """The inline config in ``env``; None when it is not a JSON object."""
     raw = env.get(_CONFIG_ENV_VAR, "")
     try:
         config = json.loads(raw) if raw.strip() else {}
     except ValueError:
-        config = None
-    rules = config.get("permissions", []) if isinstance(config, dict) else None
-    if not isinstance(config, dict) or not isinstance(rules, list):
+        return None
+    return config if isinstance(config, dict) else None
+
+
+def _inline_text(config: dict[str, Any]) -> str:
+    """OpenCode fills in ``{file:<path>}`` before it parses the JSON, so the
+    path must not get ``\\u`` escapes."""
+    return json.dumps(config, ensure_ascii=False)
+
+
+def with_direct_mcp_server(
+    env: Mapping[str, str], name: str, command: list[str]
+) -> dict[str, str] | None:
+    """``env`` with a local MCP server added to the user's inline config for
+    OpenCode 2; its tools reach the model directly, also with Code Mode on. None
+    when the user's value cannot take it. The commands that OpenCode runs can
+    read the variable: no secret may be in ``command``."""
+    config = _inline_config(env)
+    mcp = config.get("mcp", {}) if config is not None else None
+    servers = mcp.get("servers", {}) if isinstance(mcp, dict) else None
+    if config is None or not isinstance(mcp, dict) or not isinstance(servers, dict):
+        logger.warning(
+            "opencode_launcher.mcp_server_skipped: %s is not a JSON object that can "
+            "hold mcp.servers",
+            _CONFIG_ENV_VAR,
+        )
+        return None
+    entry = {"type": "local", "command": command, "codemode": False}
+    config["mcp"] = {**mcp, "servers": {**servers, name: entry}}
+    return {**env, _CONFIG_ENV_VAR: _inline_text(config)}
+
+
+def _turn_code_mode_off(env: dict[str, str]) -> bool:
+    """Add the rule that turns Code Mode off to the inline config, next to
+    whatever the user has put there. False when the user's value cannot take it."""
+    config = _inline_config(env)
+    rules = config.get("permissions", []) if config is not None else None
+    if config is None or not isinstance(rules, list):
         logger.warning(
             "opencode_launcher.code_mode_off_skipped: %s is not a JSON object "
             "with a permissions list",
@@ -139,7 +177,7 @@ def _turn_code_mode_off(env: dict[str, str]) -> bool:
         )
         return False
     config["permissions"] = [*rules, _CODE_MODE_OFF_RULE]
-    env[_CONFIG_ENV_VAR] = json.dumps(config)
+    env[_CONFIG_ENV_VAR] = _inline_text(config)
     return True
 
 

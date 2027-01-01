@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from mobaide.acp.wake import ChildUpdate, child_update, copilot_event
+from mobaide.acp.wake import OPENCODE_CHILD_META, ChildUpdate, child_update, copilot_event
 
 
 def _child(**over: object) -> dict:
@@ -83,10 +83,29 @@ class TestChildUpdate:
 
         assert update is not None
         assert update.status is None
-        assert update.update == _tool("ses_child:read-1", title="Explore: Read app.py")
+        # The mark tells it from a call of the conversation itself.
+        assert update.update == _tool(
+            "ses_child:read-1",
+            title="Explore: Read app.py",
+            _meta={OPENCODE_CHILD_META: {"id": "ses_child"}},
+        )
+
+    def test_a_call_keeps_its_other_meta_next_to_the_mark(self):
+        call = _tool(_meta={"opencode/other": True})
+
+        update = child_update(_child(type="update", update=call), "ses_root")
+
+        assert update is not None and update.update is not None
+        assert update.update["_meta"] == {
+            OPENCODE_CHILD_META: {"id": "ses_child"},
+            "opencode/other": True,
+        }
 
     def test_a_tool_call_opencode_already_projected_is_kept_as_it_is(self):
-        projected = _tool("ses_child:read-1", title="Explore: Read app.py")
+        mark = {"id": "ses_child", "parentID": "ses_root", "depth": 1, "title": "Explore"}
+        projected = _tool(
+            "ses_child:read-1", title="Explore: Read app.py", _meta={OPENCODE_CHILD_META: mark}
+        )
 
         update = child_update(_child(type="update", update=projected), "ses_root")
 

@@ -3,7 +3,8 @@
 The session names the server in ``mcpServers`` of ``session/new`` and
 ``session/load``; the coding agent then starts it as its own child, for that
 session only. Nothing is written to the agent's settings, so the tool never
-shows up in the user's own terminal or IDE sessions.
+shows up in the user's own terminal or IDE sessions. OpenCode 2 gets the server
+in the environment of the chat's process instead (:class:`CardStart`).
 
 Only the standard library: the session imports this module, never the checker.
 """
@@ -15,6 +16,7 @@ import os
 import re
 import site
 import sys
+from dataclasses import dataclass, field
 from typing import Any
 
 import mobaide
@@ -31,6 +33,16 @@ _SOURCE_START = (
     "import sys; sys.path.insert(0, sys.argv[1]); "
     f"from {SERVER_MODULE} import main; sys.exit(main())"
 )
+
+
+@dataclass(frozen=True)
+class CardStart:
+    """How one start of an agent process gets the card tool."""
+
+    env: dict[str, str] = field(repr=False)
+    # Whether the session names the server in ``mcpServers`` too. False for a
+    # server that ``env`` already holds.
+    named: bool = True
 
 
 def server_name(session_id: str) -> str:

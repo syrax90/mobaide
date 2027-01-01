@@ -1,5 +1,5 @@
 """The ``show_card`` tool with the real agents: Claude Code, Codex, Cursor,
-Antigravity and GitHub Copilot.
+Antigravity, GitHub Copilot, OpenCode and Pi.
 
 Opt-in: skipped unless ``MOBAIDE_REAL_AGENT_TESTS=1``. The run uses the
 logins of this PC and spends a few small model requests:
@@ -7,8 +7,8 @@ logins of this PC and spends a few small model requests:
     cd mobaide_agent
     MOBAIDE_REAL_AGENT_TESTS=1 python -m pytest tests/test_real_agent_cards.py -s
 
-It drives the pinned ACP adapters, or the ACP server of the CLI itself
-(:mod:`mobaide.acp.rpc`). It lends the tool, reads the calls and answers the
+It drives the pinned ACP adapters, the ACP server of the CLI itself, or the Pi
+bridge (:mod:`mobaide.acp.rpc`). It lends the tool, reads the calls and answers the
 permission requests the way a chat session does (:mod:`mobaide.acp.cards`).
 The checks are on structure only: what a model writes varies, so each prompt
 may run twice. ``-s`` prints the report (model, versions and one line per
@@ -31,8 +31,9 @@ What keeps the run harmless:
   Cursor and Copilot work on a copy of their settings. The agents keep their
   usual records of the test sessions (Antigravity lists its conversations);
 * Claude Code runs without its tools that write, run or fetch, with a low
-  turn limit and its cheapest model; Codex runs in its read-only mode; the
-  others ask before they write or run anything;
+  turn limit and its cheapest model; Codex runs in its read-only mode; Pi,
+  which never asks, runs without its tools that write or run anything; the
+  others ask before they do (OpenCode gets rules for that);
 * the test answers each permission request itself: it allows what a chat
   session allows without the user, ``show_card`` of its own server, and
   refuses the rest. Any other request or tool call fails the test.
@@ -43,16 +44,26 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import pytest
 
 from mobaide.acp import normalize as nz
-from mobaide.acp.agents import CLAUDE_ADAPTER, CODEX_ADAPTER, CURSOR_CLIENT_META
+from mobaide.acp import pi_bridge
+from mobaide.acp.agents import (
+    CLAUDE_ADAPTER,
+    CODEX_ADAPTER,
+    CURSOR_CLIENT_META,
+    PI_BRIDGE_SCRIPT,
+    CardStarter,
+    OpenCodeChatSpec,
+    PiChatSpec,
+)
 from mobaide.acp.cards import calls as card_calls
 from mobaide.acp.cards import forms, lend
 from mobaide.acp.cards.checker import check_show_card
@@ -62,7 +73,7 @@ from mobaide.acp.fake_agent import COPILOT_MODE_PREFIX
 from mobaide.acp.install import AdapterInstaller, NpmAdapter
 from mobaide.acp.presence import default_app_data_dir
 from mobaide.acp.rpc import ERR_METHOD_NOT_FOUND, AcpConnection, AcpRpcError
-from mobaide.acp.wake import COPILOT_USER_CLIENT_META
+from mobaide.acp.wake import COPILOT_USER_CLIENT_META, OPENCODE_CLIENT_META
 from mobaide.core.cli_launcher import shim_safe_argv
 
 ENABLE_ENV = "MOBAIDE_REAL_AGENT_TESTS"
@@ -157,12 +168,53 @@ _SESSION_ENV_PREFIXES = (
 )
 
 
+# What OpenCode must ask for, also when the user's own rules allow it: the
+# action names of OpenCode 2 and of OpenCode 1.
+OPENCODE_ASKS = ("shell", "edit", "subagent", "webfetch", "websearch")
+OPENCODE_1_ASKS = ("bash", "edit", "task", "webfetch", "websearch")
+# Pi's default tools that do more than read. ``--tools`` with the read-only ones
+# would take the lent tool away from the model.
+PI_CHANGING_TOOLS = "bash,edit,write"
+
+
+class _OnPath:
+    """Finds the CLI that this run drives: the launchers' own lookup is pinned
+    for every test."""
+
+    def __init__(self, cli: str) -> None:
+        self._cli = cli
+
+    def resolve_binary(self) -> str:
+        path = shutil.which(self._cli)
+        assert path is not None
+        return path
+
+
+def _opencode_start(server: dict[str, Any], env: dict[str, str]) -> lend.CardStart | None:
+    """The start of a chat, with the rules above in the same inline config."""
+    start = OpenCodeChatSpec(_OnPath("opencode"))._card_start(server, env)
+    if start is None:
+        return None
+    config = json.loads(start.env.get("OPENCODE_CONFIG_CONTENT") or "{}")
+    if start.named:
+        config["permission"] = dict.fromkeys(OPENCODE_1_ASKS, "ask")
+    else:
+        asks = [{"action": action, "resource": "*", "effect": "ask"} for action in OPENCODE_ASKS]
+        config["permissions"] = [*config.get("permissions", []), *asks]
+    return replace(start, env={**start.env, "OPENCODE_CONFIG_CONTENT": json.dumps(config)})
+
+
+def _pi_start(server: dict[str, Any], env: dict[str, str]) -> lend.CardStart | None:
+    return PiChatSpec(_OnPath("pi"))._card_start(server, env)
+
+
 @dataclass(frozen=True)
 class RealAgent:
     kind: str
     form: forms.CardForm
     cli: str
-    # The mode that asks before anything that is not read-only.
+    # The mode that asks before anything that is not read-only; "" for an
+    # agent without modes.
     mode: str
     # The model to use when the agent offers it, else the saved one.
     # ``MOBAIDE_REAL_AGENT_<KIND>_MODEL`` names another.
@@ -173,19 +225,22 @@ class RealAgent:
     # names the CLI to it, as in the chat specs.
     adapter: NpmAdapter | None = None
     cli_env: str = ""
-    # Without an adapter: the arguments that start the CLI's own ACP server.
+    # Without an adapter: the arguments that start the CLI's own ACP server,
+    # and the command of a bridge that goes before the CLI.
     args: tuple[str, ...] = ()
+    bridge: tuple[str, ...] = ()
     card_args: Callable[[str], list[str]] | None = None
+    card_start: CardStarter | None = None
     # The server works in its process folder, not in that of ``session/new``.
     runs_in_folder: bool = False
     # Variable, folder under HOME and file of the settings to run on a copy of.
     own_settings: tuple[str, str, str] | None = None
     # Settings files under HOME that must not name the lent server.
     settings: tuple[str, ...] = ()
-    # What the agent reports as the result of an accepted and of a refused
-    # card; None when it reports neither.
+    # What the agent reports as the result of an accepted card, and one of the
+    # texts for a refused one; None when it reports neither.
     accepted: str | None = ACCEPTED_TEXT
-    rejected: str | None = REJECTED_TEXT
+    rejected: tuple[str, ...] | None = (REJECTED_TEXT,)
     # The agent's own tool that loads the lent one, which may run before it.
     finder: str | None = None
     # A card must come without being asked for; else the report only says so.
@@ -241,7 +296,7 @@ AGENTS = {
             runs_in_folder=True,
             settings=(".gemini/antigravity-cli/settings.json", ".gemini/config/mcp_config.json"),
             # agy checks the input against the tool's schema itself.
-            rejected="invalid arguments",
+            rejected=("invalid arguments",),
         ),
         RealAgent(
             "copilot",
@@ -254,6 +309,30 @@ AGENTS = {
             own_settings=("COPILOT_HOME", ".copilot", "config.json"),
             settings=(".copilot/config.json", ".copilot/mcp-config.json"),
             finder="tool_search_tool",
+        ),
+        RealAgent(
+            "opencode",
+            forms.OPENCODE,
+            "opencode",
+            "build",
+            client_meta=OPENCODE_CLIENT_META,
+            args=("acp",),
+            card_start=_opencode_start,
+            settings=(".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"),
+            # OpenCode 2 checks the input against the tool's schema itself.
+            rejected=("Invalid arguments for tool", REJECTED_TEXT),
+        ),
+        RealAgent(
+            "pi",
+            forms.PI,
+            "pi",
+            "",
+            args=(pi_bridge.SESSION_OPTIONS_SEPARATOR, "--exclude-tools", PI_CHANGING_TOOLS),
+            bridge=(sys.executable, "-I", PI_BRIDGE_SCRIPT),
+            card_start=_pi_start,
+            settings=(".pi/agent/settings.json", ".pi/agent/mcp.json"),
+            # Pi checks the input against the tool's schema itself.
+            rejected=("Validation failed for tool", REJECTED_TEXT),
         ),
     )
 }
@@ -331,6 +410,11 @@ class RealChat:
         self.server_name: str = self.server["name"]
         if agent.card_args is not None:
             argv = [*argv, *agent.card_args(self.server_name)]
+        self._named = True
+        if agent.card_start is not None:
+            start = agent.card_start(self.server, env)
+            assert start is not None, f"this {agent.cli}, or its settings, cannot take the card tool"
+            env, self._named = start.env, start.named
         self.agent_info: dict[str, Any] = {}
         self.config: list[dict[str, Any]] = []
         self.model = ""
@@ -357,7 +441,8 @@ class RealChat:
             INITIALIZE_TIMEOUT,
         )
         self.agent_info = dict(init.get("agentInfo") or {})
-        params: dict[str, Any] = {"cwd": str(self.cwd), "mcpServers": [self.server]}
+        servers = [self.server] if self._named else []
+        params: dict[str, Any] = {"cwd": str(self.cwd), "mcpServers": servers}
         if self.agent.kind == "claude":
             params["_meta"] = {
                 "claudeCode": {
@@ -374,7 +459,8 @@ class RealChat:
         if not self.config:
             legacy = nz.modes_as_config(result.get("modes"))
             self.config = [legacy] if legacy is not None else []
-        await self._set("mode", lambda _: mode or self.agent.mode, required=True)
+        if mode or self.agent.mode:
+            await self._set("mode", lambda _: mode or self.agent.mode, required=True)
         model = _model(self.agent)
         await self._set("model", lambda values: model if model in values else None)
         self.model = str(self._option("model").get("value") or "")
@@ -500,7 +586,7 @@ def launch(request: pytest.FixtureRequest) -> Iterator[Launch]:
         )
         argv = [node, str(AdapterInstaller(agent.adapter, root).install(npm, env))]
     else:
-        argv = shim_safe_argv(cli_path, *agent.args)
+        argv = [*agent.bridge, *shim_safe_argv(cli_path, *agent.args)]
     settings = [Path.home() / name for name in agent.settings]
     with tempfile.TemporaryDirectory(prefix="mobaide-real-agent-") as own:
         if agent.own_settings is not None:
@@ -683,7 +769,8 @@ async def test_unknown_block_comes_back_as_an_error(run: Callable[..., Awaitable
         call = turn.tools[refused[0]]
         if chat.agent.rejected is not None:
             assert call.get("status") == "failed", f"the refused call is {call.get('status')}"
-            assert chat.agent.rejected in _result_text(call), _result_text(call)[:300]
+            result = _result_text(call)
+            assert any(text in result for text in chat.agent.rejected), result[:300]
         return facts
 
     await run("unknown block", BAD_BLOCK_PROMPT, check)
