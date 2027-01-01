@@ -423,4 +423,26 @@ class TerminalViewModelSuspendTest {
 
             verify(exactly = 1) { connection.forceReconnect() }
         }
+
+    @Test
+    fun onScreenVisible_nudgesAtOnce_whenTheAttemptOfAResumeDropped() = runTest(testDispatcher) {
+        // A git child screen's hold resumes the stream with no ON_START of the
+        // terminal to consume the latch. If that attempt drops, the return to
+        // the terminal must not wait out the backoff.
+        val vm = newViewModel()
+        runCurrent()
+        vm.markScreenHidden()
+        eventsFlow.tryEmit(WsEvent.Binary(outputFrame("spending".toByteArray())))
+        runCurrent()
+        foregroundSessionTracker.holdWatch("test-session")
+        runCurrent()
+        verify(exactly = 2) { connection.connect() }
+
+        eventsFlow.tryEmit(WsEvent.Disconnected)
+        runCurrent()
+        vm.onScreenVisible()
+        runCurrent()
+
+        verify(exactly = 1) { connection.forceReconnect() }
+    }
 }

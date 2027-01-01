@@ -23,11 +23,11 @@ import org.junit.Test
  *
  * Before the fix, [AgentEventBus.start] invoked `c.connect()` **before**
  * launching the events collector. The underlying [WebSocketConnection._events]
- * is `MutableSharedFlow(replay = 1, extraBufferCapacity = 100)` — if the WS
- * opened and the server fired `Connected` + `Message(sessions.changed)` +
- * `Message(projects.changed)` + `Message(autoscan.list.changed)` before the
- * collector attached, only the **last** envelope survived (replay=1) and the
- * initial session list was silently dropped. After app restart with a
+ * is a `MutableSharedFlow` with `replay = 1` — if the WS opened and the server
+ * fired `Connected` + `Message(sessions.changed)` + `Message(projects.changed)`
+ * + `Message(autoscan.list.changed)` before the collector attached, only the
+ * **last** envelope survived (replay=1) and the initial session list was
+ * silently dropped. After app restart with a
  * restored token, the mobile's session list stayed empty.
  *
  * The fix launches the collector with `CoroutineStart.UNDISPATCHED` before
@@ -68,9 +68,9 @@ class AgentEventBusStartRaceTest {
 
     /**
      * Build a bus fixture.  The `events` flow on the mock connection is
-     * provisioned with the exact same shape the production WebSocketConnection
-     * uses (`replay = 1, extraBufferCapacity = 100`) so this test reproduces
-     * the race rather than a test-only artifact.
+     * provisioned with the replay the production WebSocketConnection uses
+     * (`replay = 1`) so this test reproduces the race rather than a test-only
+     * artifact.
      */
     private fun newBus(
         initialAuthState: SessionManager.AuthState =
@@ -103,12 +103,12 @@ class AgentEventBusStartRaceTest {
         // burst emissions and the collector subscription race the way they
         // would on a real cold-start login.
         //
-        // Without UNDISPATCHED on the events collector, `c.events` is
-        // MutableSharedFlow(replay = 1, extraBufferCapacity = 100); a
-        // late collector would only replay the *last* envelope and silently
-        // drop the earlier three.  UNDISPATCHED makes the collector attach
-        // synchronously inside start() before connect() returns, so every
-        // tryEmit above lands while the subscriber is active.
+        // `c.events` is a MutableSharedFlow with replay = 1: without
+        // UNDISPATCHED on the events collector, a late collector would only
+        // replay the *last* envelope and silently drop the earlier three.
+        // UNDISPATCHED makes the collector attach synchronously inside
+        // start() before connect() returns, so every tryEmit above lands
+        // while the subscriber is active.
         val fixture = newBus(
             initialAuthState = SessionManager.AuthState.Unauthenticated,
         )

@@ -1,6 +1,7 @@
 package com.mobaide.app.ui.terminal
 
 import android.graphics.Typeface
+import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.inputmethod.InputMethodManager
@@ -185,7 +186,17 @@ fun TerminalSurfaceView(
                     }
                 }
                 applyDisplayConfig(isStatic, staticCols)
-                viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
+                // Not onRelease: it runs after the detach, when viewTreeObserver is no longer
+                // the window's. A listener left there keeps the session and its transcript alive.
+                addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(v: View) {
+                        v.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
+                    }
+
+                    override fun onViewDetachedFromWindow(v: View) {
+                        v.viewTreeObserver.removeOnGlobalLayoutListener(layoutListener)
+                    }
+                })
                 terminalViewRef.value = this
             }
             TerminalHorizontalScrollView(ctx).apply {
@@ -219,7 +230,6 @@ fun TerminalSurfaceView(
         },
         onRelease = { hsv ->
             val view = hsv.getChildAt(0) as TerminalView
-            view.viewTreeObserver.removeOnGlobalLayoutListener(layoutListener)
             if (terminalViewRef.value === view) terminalViewRef.value = null
         },
     )

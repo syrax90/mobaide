@@ -154,7 +154,7 @@ class WebSocketConnectionForceReconnectTest {
         )
 
         // Subscribe to the events flow BEFORE connect() so no event is
-        // missed.  The SharedFlow has replay=1 + buffer=100 so we can
+        // missed.  The SharedFlow buffers what a collector has not read, so we can
         // simply read all events in order at the end.
         val seen = mutableListOf<WsEvent>()
         val collectorScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

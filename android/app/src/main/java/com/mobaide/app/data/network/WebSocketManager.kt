@@ -159,7 +159,7 @@ class WebSocketConnection(
     @Volatile
     private var generation: Int = 0
 
-    private val _events = MutableSharedFlow<WsEvent>(replay = 1, extraBufferCapacity = 100)
+    private val _events = MutableSharedFlow<WsEvent>(replay = 1, extraBufferCapacity = EVENT_BUFFER)
     val events: SharedFlow<WsEvent> = _events.asSharedFlow()
 
     fun connect() {
@@ -424,6 +424,14 @@ class WebSocketConnection(
     companion object {
         private const val INITIAL_BACKOFF_MS = 1000L
         private const val MAX_BACKOFF_MS = 30_000L
+
+        /**
+         * Events held for a collector that is behind. `tryEmit` drops what does
+         * not fit, and a lost `session_io` frame corrupts the terminal until the
+         * next reconnect. So this covers the longest burst the relay can send at
+         * once: its queue of 5,000 frames for one client.
+         */
+        private const val EVENT_BUFFER = 8_192
 
         /**
          * Close code emitted by the server when the token is missing,
