@@ -16,11 +16,8 @@ import com.mobaide.app.data.repository.loginRateLimitedMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.filterNotNull
@@ -55,9 +52,12 @@ class LoginViewModel @Inject constructor(
     private val _navEvents = Channel<LoginNavEvent>(Channel.BUFFERED)
     val navEvents: Flow<LoginNavEvent> = _navEvents.receiveAsFlow()
 
-    // One-shot error channel so duplicate error messages still trigger the snackbar.
-    private val _errorEvents = MutableSharedFlow<String>(extraBufferCapacity = 1)
-    val errorEvents: SharedFlow<String> = _errorEvents.asSharedFlow()
+    // One-shot, so duplicate error messages still trigger the snackbar. A Channel
+    // for the reason above, and because `init` sends the reason of a forced
+    // sign-out before the screen collects. Conflated: repeated taps must not
+    // line up one snackbar each.
+    private val _errorEvents = Channel<String>(Channel.CONFLATED)
+    val errorEvents: Flow<String> = _errorEvents.receiveAsFlow()
 
     init {
         // Surface a message tailored to the reason the session was
@@ -67,16 +67,17 @@ class LoginViewModel @Inject constructor(
             sessionManager.sessionEvents.collect { reason ->
                 when (reason) {
                     is SessionManager.InvalidationReason.TokenRejected ->
-                        _errorEvents.tryEmit(
+                        _errorEvents.trySend(
                             "Your session has expired. Please sign in again.",
                         )
                     is SessionManager.InvalidationReason.AccountRemoved ->
-                        _errorEvents.tryEmit(
+                        _errorEvents.trySend(
                             "Your account was removed by an administrator. " +
                                 "Sign up to start again or contact support.",
                         )
                     is SessionManager.InvalidationReason.Manual -> Unit
                 }
+                sessionManager.consumeSessionEvent()
             }
         }
         if (BuildConfig.DEBUG) {
@@ -181,6 +182,6 @@ class LoginViewModel @Inject constructor(
 
     private fun emitError(message: String) {
         _uiState.update { it.copy(isLoading = false, error = message) }
-        _errorEvents.tryEmit(message)
+        _errorEvents.trySend(message)
     }
 }

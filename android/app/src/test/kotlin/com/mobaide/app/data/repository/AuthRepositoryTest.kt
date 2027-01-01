@@ -2,6 +2,7 @@ package com.mobaide.app.data.repository
 
 import com.mobaide.app.data.auth.DeviceIdentityStore
 import com.mobaide.app.data.auth.SessionManager
+import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.auth.UserIdentityStore
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.CentralApi
@@ -584,6 +585,59 @@ class AuthRepositoryTest {
         assertEquals("id-tok-2", body.id_token)
         assertEquals("nonce-2", body.nonce)
         assertNull(body.password)
+    }
+
+    /** A signed-in [SessionManager] with its real event and state logic. */
+    private fun signedInSessionManager(userStore: UserIdentityStore): SessionManager {
+        every { userStore.isUserLoggedIn() } returns true
+        every { userStore.getUserAccessToken() } returns "user-jwt"
+        val tokenStore = mockk<TokenStore>(relaxUnitFun = true)
+        every { tokenStore.isLoggedIn() } returns true
+        return SessionManager(tokenStore, userStore, mockk(relaxed = true), mockk())
+    }
+
+    @Test
+    fun deleteAccount_removalCloseBeforeTheAnswer_signsOutWithoutNotice() = runTest {
+        // The relay closes the user socket with 4010 before it answers 204.
+        val userStore = newUserIdentityStore()
+        val sessionManager = signedInSessionManager(userStore)
+        val centralApi = newCentralApi()
+        coEvery { centralApi.requestAccountDeletion(any(), any()) } coAnswers {
+            sessionManager.invalidateUserSession(SessionManager.InvalidationReason.AccountRemoved)
+        }
+        val repo = newRepo(centralApi, userStore, sessionManager)
+
+        repo.deleteAccountWithPassword("pw", DeletionMode.Immediate)
+
+        assertEquals(SessionManager.AuthState.Unauthenticated, sessionManager.authState.value)
+        verify(exactly = 1) { userStore.clearUserSession() }
+        assertEquals(emptyList<Any>(), sessionManager.sessionEvents.replayCache)
+
+        // The next account on this phone gets the notice again.
+        sessionManager.markUserLoggedIn()
+        sessionManager.invalidateUserSession(SessionManager.InvalidationReason.AccountRemoved)
+        assertEquals(
+            listOf(SessionManager.InvalidationReason.AccountRemoved),
+            sessionManager.sessionEvents.replayCache,
+        )
+    }
+
+    @Test
+    fun deleteAccount_refused_keepsTheNoticeOfALaterAdminRemoval() = runTest {
+        val userStore = newUserIdentityStore()
+        val sessionManager = signedInSessionManager(userStore)
+        val centralApi = newCentralApi()
+        coEvery { centralApi.requestAccountDeletion(any(), any()) } throws
+            ApiException(403, """{"detail":{"error":"reauth_required","message":"Incorrect password"}}""")
+        val repo = newRepo(centralApi, userStore, sessionManager)
+
+        repo.deleteAccountWithPassword("wrong", DeletionMode.Scheduled)
+        sessionManager.invalidateUserSession(SessionManager.InvalidationReason.AccountRemoved)
+
+        assertEquals(
+            listOf(SessionManager.InvalidationReason.AccountRemoved),
+            sessionManager.sessionEvents.replayCache,
+        )
     }
 
     @Test

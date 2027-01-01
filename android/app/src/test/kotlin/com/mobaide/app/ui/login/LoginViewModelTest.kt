@@ -3,6 +3,8 @@ package com.mobaide.app.ui.login
 import app.cash.turbine.test
 import com.mobaide.app.data.auth.GoogleAuthResult
 import com.mobaide.app.data.auth.SessionManager
+import com.mobaide.app.data.auth.TokenStore
+import com.mobaide.app.data.auth.UserIdentityStore
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.repository.ADMIN_LOGIN_USER_MESSAGE
 import com.mobaide.app.data.repository.AdminLoginNotSupportedException
@@ -423,32 +425,28 @@ class LoginViewModelTest {
     }
 
     @Test
-    fun sessionEvents_bufferedBeforeCollection_isDeliveredOnAttach() = runTest {
-        // Cold-start race: the interceptor (or WS) invalidates the
-        // session BEFORE LoginViewModel's errorEvents is being collected.
-        // The production SessionManager._sessionEvents uses
-        // extraBufferCapacity=1 so a tryEmit() that races the init
-        // coroutine startup is buffered for the first subscriber.
-        // In the test we replicate that by emitting after the VM's init
-        // coroutine has subscribed (via advanceUntilIdle) but before the
-        // outer test code starts collecting errorEvents.
-        val events = MutableSharedFlow<SessionManager.InvalidationReason>(
-            extraBufferCapacity = 1,
-        )
-        val vm = newViewModel(events)
-        // Let the viewModelScope.launch in VM init subscribe to sessionEvents.
-        advanceUntilIdle()
-        // Emit now: the init coroutine is subscribed, so tryEmit is buffered
-        // and will be forwarded to errorEvents when the test starts collecting.
-        events.tryEmit(SessionManager.InvalidationReason.TokenRejected)
+    fun sessionEvents_replayedBeforeTheScreenCollects_isShownOnce() = runTest {
+        // The app opens the login route after the sign-out, so the ViewModel
+        // reads the replayed reason before the screen collects errorEvents.
+        // A later ViewModel of the same signed-out period (a finished password
+        // reset, "Already have an account? Sign in") must not repeat it.
+        val userStore = mockk<UserIdentityStore>(relaxUnitFun = true)
+        every { userStore.isUserLoggedIn() } returns true
+        val tokenStore = mockk<TokenStore>(relaxUnitFun = true)
+        every { tokenStore.isLoggedIn() } returns true
+        val sm = SessionManager(tokenStore, userStore, mockk(relaxed = true), mockk())
+        sm.invalidateUserSession(SessionManager.InvalidationReason.TokenRejected)
 
-        vm.errorEvents.test {
-            assertEquals(
-                "Your session has expired. Please sign in again.",
-                awaitItem(),
-            )
+        val first = LoginViewModel(authRepository, sm)
+        advanceUntilIdle()
+        first.errorEvents.test {
+            assertEquals("Your session has expired. Please sign in again.", awaitItem())
             cancelAndIgnoreRemainingEvents()
         }
+
+        val second = LoginViewModel(authRepository, sm)
+        advanceUntilIdle()
+        second.errorEvents.test { expectNoEvents() }
     }
 
     // ---- In-flight guard / buffered nav event ------------------------------
