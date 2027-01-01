@@ -1212,7 +1212,7 @@ The feature is on when the first three are set and `CLOUD_VOICE_ENABLED` is not 
 
 ### Rich answers (cards)
 
-Claude Code and Codex chat sessions can add a card to an answer (see "Rich answers" in [features.md](features.md)). The central server's `RICH_ANSWERS_ENABLED` (default `true`) is the kill switch. `false` tells clients and agents at their next connect: clients hide the opt-in, and agents lend the card tool to no chat session that starts, restarts or reloads from then on. A session that runs keeps the tool until its agent process restarts. Cards already in a conversation still show. The server reads it at startup, so a change needs a restart (`docker compose up -d`). An agent that clients reach only on the LAN never hears the switch.
+Claude Code, Codex, Cursor, Antigravity and GitHub Copilot chat sessions can add a card to an answer (see "Rich answers" in [features.md](features.md)). The central server's `RICH_ANSWERS_ENABLED` (default `true`) is the kill switch. `false` tells clients and agents at their next connect: clients hide the opt-in, and agents lend the card tool to no chat session that starts, restarts or reloads from then on. A session that runs keeps the tool until its agent process restarts. Cards already in a conversation still show. The server reads it at startup, so a change needs a restart (`docker compose up -d`). An agent that clients reach only on the LAN never hears the switch.
 
 ### Threat model
 

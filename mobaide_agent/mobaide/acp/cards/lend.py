@@ -22,8 +22,8 @@ import mobaide
 from .catalog import TOOL_NAME
 
 SERVER_NAME_PREFIX = "mobaide_cards_"
-_SERVER_NAME = re.compile(rf"{SERVER_NAME_PREFIX}[0-9a-f]{{6}}")
-_CLAUDE_TOOL_NAME = re.compile(rf"mcp__({_SERVER_NAME.pattern})__{TOOL_NAME}")
+SERVER_NAME_PATTERN = rf"{SERVER_NAME_PREFIX}[0-9a-f]{{6}}"
+_SERVER_NAME = re.compile(SERVER_NAME_PATTERN)
 SERVER_MODULE = "mobaide.acp.cards.server"
 # A source checkout is not on the isolated interpreter's path: its folder
 # goes in front, which holds only this project.
@@ -50,16 +50,16 @@ def claude_tool_name(server: str) -> str:
     return f"mcp__{server}__{TOOL_NAME}"
 
 
+def copilot_allow_args(server: str) -> list[str]:
+    """Start arguments that let GitHub Copilot run the card tool without
+    asking, in that process only. The option takes a list of rules, so the
+    rule is joined with ``=``: a separate argument would not end the list."""
+    return [f"--allow-tool={server}({TOOL_NAME})"]
+
+
 def is_server_name(value: object) -> bool:
     """Whether ``value`` names a card server of any Mobaide session."""
     return isinstance(value, str) and _SERVER_NAME.fullmatch(value) is not None
-
-
-def server_of_claude_tool(value: object) -> str | None:
-    """The card server in a Claude Code tool name (``mcp__<server>__show_card``),
-    or None for any other tool."""
-    match = _CLAUDE_TOOL_NAME.fullmatch(value) if isinstance(value, str) else None
-    return match.group(1) if match is not None else None
 
 
 def _same_dir(left: str, right: str) -> bool:

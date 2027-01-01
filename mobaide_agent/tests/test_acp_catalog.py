@@ -14,7 +14,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from mobaide.acp import agents as agents_mod
 from mobaide.acp import catalog as catalog_mod
 from mobaide.acp.agents import ChatAgentUnavailableError, ChatLaunchPlan, fake_agent_argv
 from mobaide.acp.catalog import (
@@ -900,13 +899,6 @@ class TestWire:
         )
 
 
-@pytest.fixture(autouse=True)
-def _antigravity_data_in_tmp(tmp_path, monkeypatch):
-    """The app's Antigravity spec probes presence markers under a temp
-    folder, never the host's ``~/.gemini``."""
-    monkeypatch.setattr(agents_mod, "default_app_data_dir", lambda: tmp_path / "agy-data")
-
-
 @pytest.fixture
 async def app(test_mode_agent_config):
     """Overrides the conftest ``app``: test mode, so chat sessions run the
@@ -940,10 +932,10 @@ class TestChatRest:
         assert resp.json()["capabilities"]["chat"] == {
             "claude": {"resume": True, "live": False, "code_mode": True, "rich_answers": True},
             "codex": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
-            "antigravity": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "antigravity": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
             "opencode": {"resume": True, "live": False, "code_mode": True, "rich_answers": False},
-            "copilot": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
-            "cursor": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "copilot": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
+            "cursor": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
             "junie": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
             "pi": {"resume": True, "live": False, "code_mode": True, "rich_answers": False},
         }
@@ -1098,7 +1090,7 @@ class TestChatRest:
             ("external-2222", str(tmp_path)),
         ]
         assert version.json()["capabilities"]["chat"]["copilot"] == {
-            "resume": True, "live": False, "code_mode": False, "rich_answers": False,
+            "resume": True, "live": False, "code_mode": False, "rich_answers": True,
         }
 
 
@@ -1127,7 +1119,7 @@ class TestChatRest:
             ("external-2222", str(tmp_path)),
         ]
         assert version.json()["capabilities"]["chat"]["cursor"] == {
-            "resume": True, "live": False, "code_mode": False, "rich_answers": False,
+            "resume": True, "live": False, "code_mode": False, "rich_answers": True,
         }
 
     async def test_junie_chat_session_and_its_stored_sessions(

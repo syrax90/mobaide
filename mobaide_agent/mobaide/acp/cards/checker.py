@@ -42,7 +42,6 @@ from .models import (
     without_format_marks,
 )
 
-_INPUT_FIELDS = ("title", "card", "text")
 _CARD_FIELDS = ("components", "dataModel")
 # A2UI function calls: ``{"@call": ...}`` in v1.0 (``{"call": ...}`` before
 # it), and ``functionCall`` in a Button action.
@@ -125,7 +124,7 @@ def check_show_card(arguments: Any) -> CardCheck:
         return CardCheck((f"input: is larger than {limit} KB of JSON. Make the card smaller",))
     errors = _Errors()
     for key in arguments:
-        if key not in _INPUT_FIELDS:
+        if key not in cat.INPUT_FIELDS:
             errors.add("input", f'unknown field "{_shown(key)}"')
     title = _top_text(arguments, "title", cat.MAX_TITLE, errors, one_line=True)
     text = _top_text(arguments, "text", cat.MAX_TEXT_VERSION, errors, one_line=False)

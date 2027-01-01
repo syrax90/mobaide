@@ -35,6 +35,10 @@ INSTRUCTIONS = (
     "(a test run, a build), 2-5 options to pick from (names, plans, next steps), a checklist "
     "or a short form. It shows a card in the Mobaide app. Read its description first."
 )
+# The MCP client name of Antigravity. It loads the tool at the start, as the
+# tool asks, and puts the instructions in a file that its model then reads
+# before the first card: a step in the chat that tells it nothing new.
+ANTIGRAVITY_CLIENT = "antigravity-client"
 SERVER_INFO = {
     "name": "mobaide-cards",
     "title": "Mobaide cards",
@@ -67,14 +71,19 @@ def _error(msg_id: Any, code: int, message: str) -> dict[str, Any]:
 
 
 def _initialize(params: Any) -> dict[str, Any]:
-    requested = params.get("protocolVersion") if isinstance(params, dict) else None
+    params = params if isinstance(params, dict) else {}
+    requested = params.get("protocolVersion")
     version = requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
-    return {
+    result = {
         "protocolVersion": version,
         "capabilities": {"tools": {}},
         "serverInfo": SERVER_INFO,
         "instructions": INSTRUCTIONS,
     }
+    client = params.get("clientInfo")
+    if isinstance(client, dict) and client.get("name") == ANTIGRAVITY_CLIENT:
+        del result["instructions"]
+    return result
 
 
 def _call_tool(params: Any) -> dict[str, Any]:
