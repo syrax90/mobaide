@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
-import { json, signIn, stubRelay } from './fixtures';
+import { expect, test, type Page } from '@playwright/test';
+import { FakeAgent, agentVersion, ok, type AgentConnection } from './fakeAgent';
+import { signIn, stubRelay } from './fixtures';
 
 const AGENT_ID = 'agent-00000001';
 
@@ -23,14 +24,7 @@ const SESSION_ROW = {
   worktree_branch: null,
 };
 
-const AGENT_VERSION = {
-  name: 'mobaide-agent',
-  server_version: '1.5.0',
-  protocol_versions: [7],
-  min_client_version: 1,
-  capabilities: { chat: { claude: { resume: true, rich_answers: true } } },
-  latest_agent_version: null,
-};
+const AGENT_VERSION = agentVersion({ chat: { claude: { resume: true, rich_answers: true } } });
 
 interface ServerCase {
   name: string;
@@ -81,7 +75,7 @@ interface StubAgent {
  * so each prompt is queued, as a tap made while a turn runs is.
  */
 async function openCardChat(page: Page, { queueTaps = false } = {}): Promise<StubAgent> {
-  let socket: WebSocketRoute | null = null;
+  let socket: AgentConnection | null = null;
   let epoch = '9f3a1c2b7d4e';
   let seq = 68;
   let queued = 0;
@@ -112,19 +106,12 @@ async function openCardChat(page: Page, { queueTaps = false } = {}): Promise<Stu
     },
   };
   await stubRelay(page);
-  // Registered after `stubRelay`, so these win over its catch-alls.
-  await page.route('**/proxy/*/api/sessions', (route) => route.fulfill(json([SESSION_ROW])));
-  await page.route('**/proxy/*/api/version', (route) => route.fulfill(json(AGENT_VERSION)));
-  await page.route('**/api/mobile/refresh', (route) =>
-    route.fulfill({ ...json({ detail: 'no' }), status: 401 }),
-  );
-  await page.routeWebSocket(/\/relay\/ws\/events\//, (ws) => {
-    ws.send(JSON.stringify({ type: 'sessions.changed', payload: { sessions: [SESSION_ROW] } }));
-  });
-  await page.routeWebSocket(/\/relay\/ws\/session\//, (ws) => {
+  const computer = await FakeAgent.start(page, { agentId: AGENT_ID, sessions: [SESSION_ROW] });
+  computer.on('GET', '/api/version', () => ok(AGENT_VERSION));
+  computer.onSession = (ws) => {
     socket = ws;
-    ws.onMessage((message) => {
-      if (typeof message === 'string' || message[0] !== 0x63) return;
+    ws.onMessage = (message) => {
+      if (message[0] !== 0x63) return;
       const command = JSON.parse(message.subarray(1).toString('utf8')) as {
         id: string;
         op: string;
@@ -148,8 +135,8 @@ async function openCardChat(page: Page, { queueTaps = false } = {}): Promise<Stu
         ws.send(chatFrame({ t: 'result', id: command.id, ok: true, data: { removed: true }, error: null }));
         ws.send(chatFrame(statePatch({ queue: [] })));
       }
-    });
-  });
+    };
+  };
   await page.goto('/login');
   await signIn(page);
   await expect(page).toHaveURL(/:\d+\/$/);

@@ -79,7 +79,7 @@ for (const online of [true, false]) {
         // The approval first, then the computer.
         await expect(notice.getByRole('listitem')).toHaveText([
           'Approve this browser from a phone that this computer already accepts.',
-          'Or run on the computer: mobaide-agent devices add. Then paste the code line under Secure this computer, or open its link.',
+          'Or run on the computer (on Windows, as administrator): mobaide-agent devices add. Then paste the code line under Secure this computer, or open its link.',
         ]);
         await expect(page.getByRole('button', { name: 'Approve from another device' })).toHaveCount(1);
         await expect(page.getByRole('link', { name: 'Secure this computer' })).toHaveAttribute(
