@@ -61,6 +61,15 @@ final class CreateSessionModel {
             }
         }
 
+        /// The agent kind on the wire, for the modes whose sessions can open in
+        /// the chat view; nil for the others.
+        var chatKind: String? {
+            switch self {
+            case .standard, .codex, .antigravity, .opencode, .copilot, .cursor, .junie, .pi: return orderId
+            case .autoScan, .shell, .custom: return nil
+            }
+        }
+
         var isCustom: Bool {
             if case .custom = self { return true }
             return false
@@ -239,12 +248,11 @@ final class CreateSessionModel {
     /// agent can run it.
     var codexTerminalUI = false
 
-    // Rich answers (beta): cards in a Claude Code or Codex chat session.
-    var claudeRichAnswers = false
-    var codexRichAnswers = false
-    /// `capabilities.chat.<kind>.rich_answers` of the agent.
-    private(set) var claudeRichAnswersSupported = false
-    private(set) var codexRichAnswersSupported = false
+    /// "Rich answers (beta)" (cards in a chat session) by agent kind; a kind
+    /// without an entry is off.
+    private var richAnswers: [String: Bool] = [:]
+    /// The agent kinds with `capabilities.chat.<kind>.rich_answers`.
+    private var richAnswersKinds: Set<String> = []
     /// The central server's switch (`capabilities.rich_answers`); off until it answers.
     private(set) var richAnswersAllowed = false
 
@@ -501,14 +509,6 @@ final class CreateSessionModel {
     /// The Codex session will open in the chat view.
     var codexUsesChat: Bool { !codexTerminalUI && !codexChatUnavailable }
 
-    /// "Rich answers (beta)" shows for a chat session when the central server
-    /// and the agent both allow it.
-    var claudeOffersRichAnswers: Bool { claudeUsesChat && claudeRichAnswersOffered }
-    var codexOffersRichAnswers: Bool { codexUsesChat && codexRichAnswersOffered }
-
-    private var claudeRichAnswersOffered: Bool { richAnswersAllowed && claudeRichAnswersSupported }
-    private var codexRichAnswersOffered: Bool { richAnswersAllowed && codexRichAnswersSupported }
-
     var codexChatUnavailableReason: String? { Self.chatUnavailableReason(codexChatCapability) }
 
     var antigravityChatUnavailable: Bool { antigravityChatCapability.map { !$0.isAvailable } ?? false }
@@ -565,6 +565,43 @@ final class CreateSessionModel {
         Self.chatUnavailableReason(piChatCapability, kind: "pi")
     }
 
+    private func usesChat(_ mode: Mode) -> Bool {
+        switch mode {
+        case .standard: return claudeUsesChat
+        case .codex: return codexUsesChat
+        case .antigravity: return antigravityUsesChat
+        case .opencode: return opencodeUsesChat
+        case .copilot: return copilotUsesChat
+        case .cursor: return cursorUsesChat
+        case .junie: return junieUsesChat
+        case .pi: return piUsesChat
+        case .autoScan, .shell, .custom: return false
+        }
+    }
+
+    /// "Rich answers (beta)" shows for a chat session when the central server
+    /// and the agent both allow it. The agent kind itself is never checked, so
+    /// an agent that gains the feature needs no app release.
+    func offersRichAnswers(_ mode: Mode) -> Bool {
+        guard let kind = mode.chatKind else { return false }
+        return richAnswersAllowed && usesChat(mode) && richAnswersKinds.contains(kind)
+    }
+
+    func richAnswersOn(_ mode: Mode) -> Bool {
+        mode.chatKind.flatMap { richAnswers[$0] } ?? false
+    }
+
+    func setRichAnswers(_ on: Bool, for mode: Mode) {
+        guard let kind = mode.chatKind else { return }
+        richAnswers[kind] = on
+    }
+
+    /// The request's `rich_answers`: `true` when the toggle shows and is on,
+    /// else absent, because an older agent knows no such field.
+    private func richAnswersField(_ mode: Mode) -> Bool? {
+        offersRichAnswers(mode) && richAnswersOn(mode) ? true : nil
+    }
+
     static func chatUnavailableReason(_ capability: ChatCapability?, kind: String = "claude") -> String? {
         switch capability {
         case .unsupportedAgent?: return "Update Mobaide on your PC to use the chat view."
@@ -584,18 +621,7 @@ final class CreateSessionModel {
     }
 
     /// The agent kind whose stored conversations "Continue a session" lists.
-    var continueKind: String {
-        switch mode {
-        case .codex: return "codex"
-        case .antigravity: return "antigravity"
-        case .opencode: return "opencode"
-        case .copilot: return "copilot"
-        case .cursor: return "cursor"
-        case .junie: return "junie"
-        case .pi: return "pi"
-        default: return "claude"
-        }
-    }
+    var continueKind: String { mode?.chatKind ?? "claude" }
 
     private var continueCapability: ChatCapability? {
         switch mode {
@@ -933,8 +959,7 @@ final class CreateSessionModel {
             autoScanSetup.applyProbe(nil)
             return
         }
-        claudeRichAnswersSupported = version.chatRichAnswers("claude")
-        codexRichAnswersSupported = version.chatRichAnswers("codex")
+        richAnswersKinds = Set(Mode.builtIn.compactMap(\.chatKind).filter(version.chatRichAnswers))
         autoScanSetup.applyProbe(version)
         Task { [weak self, customAgentTypesRepository] in
             await customAgentTypesRepository.applyAgentCapability(version)
@@ -1894,7 +1919,7 @@ final class CreateSessionModel {
                     codeMode: claudeCodeMode && (!claudeUsesChat || claudeChatCodeMode)
                 ),
                 ui: claudeUsesChat ? "chat" : "terminal",
-                rich_answers: claudeOffersRichAnswers && claudeRichAnswers ? true : nil
+                rich_answers: richAnswersField(mode)
             )
         case .codex:
             return CreateSessionRequest(
@@ -1903,7 +1928,7 @@ final class CreateSessionModel {
                 cli: "codex",
                 codex_options: codexOptions(worktree: effectiveWorktree, branchName: effectiveBranch, baseBranch: effectiveBase),
                 ui: codexUsesChat ? "chat" : "terminal",
-                rich_answers: codexOffersRichAnswers && codexRichAnswers ? true : nil
+                rich_answers: richAnswersField(mode)
             )
         case .antigravity:
             return CreateSessionRequest(
@@ -1911,7 +1936,8 @@ final class CreateSessionModel {
                 workspace_name: workspaceName,
                 cli: "antigravity",
                 antigravity_options: antigravityOptions(worktree: effectiveWorktree, branchName: effectiveBranch, baseBranch: effectiveBase),
-                ui: antigravityUsesChat ? "chat" : "terminal"
+                ui: antigravityUsesChat ? "chat" : "terminal",
+                rich_answers: richAnswersField(mode)
             )
         case .opencode:
             return CreateSessionRequest(
@@ -1919,7 +1945,8 @@ final class CreateSessionModel {
                 workspace_name: workspaceName,
                 cli: "opencode",
                 opencode_options: opencodeOptions(worktree: effectiveWorktree, branchName: effectiveBranch, baseBranch: effectiveBase),
-                ui: opencodeUsesChat ? "chat" : "terminal"
+                ui: opencodeUsesChat ? "chat" : "terminal",
+                rich_answers: richAnswersField(mode)
             )
         case .copilot:
             return CreateSessionRequest(
@@ -1927,7 +1954,8 @@ final class CreateSessionModel {
                 workspace_name: workspaceName,
                 cli: "copilot",
                 copilot_options: copilotOptions(worktree: effectiveWorktree, branchName: effectiveBranch, baseBranch: effectiveBase),
-                ui: copilotUsesChat ? "chat" : "terminal"
+                ui: copilotUsesChat ? "chat" : "terminal",
+                rich_answers: richAnswersField(mode)
             )
         case .cursor:
             return CreateSessionRequest(
@@ -1935,7 +1963,8 @@ final class CreateSessionModel {
                 workspace_name: workspaceName,
                 cli: "cursor",
                 cursor_options: cursorOptions(worktree: effectiveWorktree, branchName: effectiveBranch, baseBranch: effectiveBase),
-                ui: cursorUsesChat ? "chat" : "terminal"
+                ui: cursorUsesChat ? "chat" : "terminal",
+                rich_answers: richAnswersField(mode)
             )
         case .junie:
             return CreateSessionRequest(
@@ -1943,7 +1972,8 @@ final class CreateSessionModel {
                 workspace_name: workspaceName,
                 cli: "junie",
                 junie_options: junieOptions(worktree: effectiveWorktree, branchName: effectiveBranch, baseBranch: effectiveBase),
-                ui: junieUsesChat ? "chat" : "terminal"
+                ui: junieUsesChat ? "chat" : "terminal",
+                rich_answers: richAnswersField(mode)
             )
         case .pi:
             return CreateSessionRequest(
@@ -1951,7 +1981,8 @@ final class CreateSessionModel {
                 workspace_name: workspaceName,
                 cli: "pi",
                 pi_options: piOptions(worktree: effectiveWorktree, branchName: effectiveBranch, baseBranch: effectiveBase),
-                ui: piUsesChat ? "chat" : "terminal"
+                ui: piUsesChat ? "chat" : "terminal",
+                rich_answers: richAnswersField(mode)
             )
         case .shell:
             return CreateSessionRequest(
@@ -2115,8 +2146,7 @@ final class CreateSessionModel {
             fullAuto: codexFullAuto,
             autoReview: codexAutoReview,
             reasoningEffort: codexReasoningEffort,
-            terminalUI: codexTerminalUI,
-            richAnswers: codexRichAnswers
+            terminalUI: codexTerminalUI
         )
     }
 
@@ -2134,6 +2164,7 @@ final class CreateSessionModel {
             workspaceName = name
         }
         let cwd = workspaceName == nil ? folder : nil
+        let richAnswers = mode.flatMap(richAnswersField)
         if mode == .codex {
             return CreateSessionRequest(
                 cwd: cwd,
@@ -2142,7 +2173,7 @@ final class CreateSessionModel {
                 codex_options: codexOptions(worktree: false, branchName: nil),
                 ui: "chat",
                 chat_resume_id: stored.session_id,
-                rich_answers: codexRichAnswersOffered && codexRichAnswers ? true : nil
+                rich_answers: richAnswers
             )
         }
         if mode == .antigravity {
@@ -2152,7 +2183,8 @@ final class CreateSessionModel {
                 cli: "antigravity",
                 antigravity_options: antigravityOptions(worktree: false, branchName: nil),
                 ui: "chat",
-                chat_resume_id: stored.session_id
+                chat_resume_id: stored.session_id,
+                rich_answers: richAnswers
             )
         }
         if mode == .opencode {
@@ -2162,7 +2194,8 @@ final class CreateSessionModel {
                 cli: "opencode",
                 opencode_options: opencodeOptions(worktree: false, branchName: nil),
                 ui: "chat",
-                chat_resume_id: stored.session_id
+                chat_resume_id: stored.session_id,
+                rich_answers: richAnswers
             )
         }
         if mode == .copilot {
@@ -2172,7 +2205,8 @@ final class CreateSessionModel {
                 cli: "copilot",
                 copilot_options: copilotOptions(worktree: false, branchName: nil),
                 ui: "chat",
-                chat_resume_id: stored.session_id
+                chat_resume_id: stored.session_id,
+                rich_answers: richAnswers
             )
         }
         if mode == .cursor {
@@ -2182,7 +2216,8 @@ final class CreateSessionModel {
                 cli: "cursor",
                 cursor_options: cursorOptions(worktree: false, branchName: nil),
                 ui: "chat",
-                chat_resume_id: stored.session_id
+                chat_resume_id: stored.session_id,
+                rich_answers: richAnswers
             )
         }
         if mode == .junie {
@@ -2192,7 +2227,8 @@ final class CreateSessionModel {
                 cli: "junie",
                 junie_options: junieOptions(worktree: false, branchName: nil),
                 ui: "chat",
-                chat_resume_id: stored.session_id
+                chat_resume_id: stored.session_id,
+                rich_answers: richAnswers
             )
         }
         if mode == .pi {
@@ -2202,7 +2238,8 @@ final class CreateSessionModel {
                 cli: "pi",
                 pi_options: piOptions(worktree: false, branchName: nil),
                 ui: "chat",
-                chat_resume_id: stored.session_id
+                chat_resume_id: stored.session_id,
+                rich_answers: richAnswers
             )
         }
         return CreateSessionRequest(
@@ -2216,7 +2253,7 @@ final class CreateSessionModel {
             ),
             ui: "chat",
             chat_resume_id: stored.session_id,
-            rich_answers: claudeRichAnswersOffered && claudeRichAnswers ? true : nil
+            rich_answers: richAnswers
         )
     }
 
@@ -2288,8 +2325,7 @@ final class CreateSessionModel {
             debug: claudeDebug,
             focusMode: focusMode,
             terminalUI: terminalUI,
-            codeMode: claudeCodeMode,
-            richAnswers: claudeRichAnswers
+            codeMode: claudeCodeMode
         )
     }
 
@@ -2321,6 +2357,9 @@ final class CreateSessionModel {
 
     /// Remembers the agent's launch options for its next session.
     private func persistLaunchPrefs(mode: Mode) {
+        if let kind = mode.chatKind {
+            preferencesStore.setLastUsedRichAnswers(richAnswersOn(mode), kind: kind)
+        }
         switch mode {
         case .standard:
             preferencesStore.setLastUsedClaudeOptions(claudeLaunchPrefs())
@@ -2369,6 +2408,7 @@ final class CreateSessionModel {
     // MARK: - Prefill
 
     private func applyPrefill() {
+        richAnswers = preferencesStore.getLastUsedRichAnswers()
         if let claude = preferencesStore.getLastUsedClaudeOptions() {
             claudeModel = claude.model
             claudeEffort = claude.effort
@@ -2381,7 +2421,6 @@ final class CreateSessionModel {
             focusMode = claude.focusMode
             terminalUI = claude.terminalUI
             claudeCodeMode = claude.codeMode
-            claudeRichAnswers = claude.richAnswers
         }
         if let autoScan = preferencesStore.getLastUsedAutoScanOptions() {
             autoScanClaudeModel = autoScan.model
@@ -2404,7 +2443,6 @@ final class CreateSessionModel {
             codexAutoReview = codex.autoReview
             codexReasoningEffort = codex.reasoningEffort
             codexTerminalUI = codex.terminalUI
-            codexRichAnswers = codex.richAnswers
         }
         if let antigravity = preferencesStore.getLastUsedAntigravityOptions() {
             antigravityModel = antigravity.model

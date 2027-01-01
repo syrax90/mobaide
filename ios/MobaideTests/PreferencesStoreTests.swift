@@ -125,18 +125,35 @@ final class PreferencesStoreTests: XCTestCase {
         XCTAssertEqual(older?.terminalUI, false)
     }
 
-    func testRichAnswersRoundTripInTheClaudeCodeAndCodexBucketsAndAnOlderBlobReadsAsOff() {
-        store.setLastUsedClaudeOptions(ClaudeLaunchPrefs(richAnswers: true))
-        store.setLastUsedCodexOptions(CodexLaunchPrefs(richAnswers: true))
-        XCTAssertEqual(store.getLastUsedClaudeOptions()?.richAnswers, true)
-        XCTAssertEqual(store.getLastUsedCodexOptions()?.richAnswers, true)
+    func testRichAnswersKeepOneChoicePerAgentKind() {
+        XCTAssertEqual(store.getLastUsedRichAnswers(), [:])
 
-        defaults.set(#"{"effort":"medium","codeMode":true}"#, forKey: PreferencesStore.keyLastUsedClaudeOptions)
-        defaults.set(#"{"sandbox":"read-only"}"#, forKey: PreferencesStore.keyLastUsedCodexOptions)
-        let olderClaude = store.getLastUsedClaudeOptions()
-        XCTAssertEqual(olderClaude?.codeMode, true)
-        XCTAssertEqual(olderClaude?.richAnswers, false)
-        XCTAssertEqual(store.getLastUsedCodexOptions()?.richAnswers, false)
+        store.setLastUsedRichAnswers(true, kind: "cursor")
+        store.setLastUsedRichAnswers(true, kind: "pi")
+        store.setLastUsedRichAnswers(false, kind: "pi")
+
+        XCTAssertEqual(store.getLastUsedRichAnswers(), ["cursor": true, "pi": false])
+    }
+
+    func testRichAnswersSavedInTheClaudeCodeAndCodexBlobsOfAnOlderBuildAreKept() {
+        defaults.set(#"{"effort":"medium","richAnswers":true}"#, forKey: PreferencesStore.keyLastUsedClaudeOptions)
+        defaults.set(#"{"sandbox":"read-only","richAnswers":true}"#, forKey: PreferencesStore.keyLastUsedCodexOptions)
+        XCTAssertEqual(store.getLastUsedRichAnswers(), ["claude": true, "codex": true])
+
+        // A Codex launch of this build turns its own choice off. Rewriting the
+        // blobs without the old field must not lose the Claude Code choice.
+        store.setLastUsedRichAnswers(false, kind: "codex")
+        store.setLastUsedCodexOptions(CodexLaunchPrefs(sandbox: "read-only"))
+        store.setLastUsedClaudeOptions(ClaudeLaunchPrefs(effort: "medium"))
+
+        XCTAssertEqual(store.getLastUsedRichAnswers(), ["claude": true, "codex": false])
+    }
+
+    func testRichAnswersReadADamagedBlobAsNoChoice() {
+        defaults.set(#"{"richAnswers":"yes"}"#, forKey: PreferencesStore.keyLastUsedClaudeOptions)
+        defaults.set("not-json", forKey: PreferencesStore.keyLastUsedRichAnswers)
+
+        XCTAssertEqual(store.getLastUsedRichAnswers(), [:])
     }
 
     func testCodexBlobSavedWithRetiredUntrustedApprovalRestoresAsOnRequest() {

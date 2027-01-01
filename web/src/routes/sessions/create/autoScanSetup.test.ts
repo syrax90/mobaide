@@ -272,7 +272,6 @@ describe('Auto Scan agent options', () => {
       autoReview: false,
       reasoningEffort: 'high',
       terminalUi: false,
-      richAnswers: false,
     });
     expect(state.autoScanAgents.copilot.allowAll).toBe(false);
     expect(state.autoScanAgents.cursor).toEqual(AUTO_SCAN_AGENT_DEFAULTS.cursor);
