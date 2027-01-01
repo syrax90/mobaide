@@ -731,10 +731,10 @@ class AuthService:
         Raises one of ``InvalidResetCodeError`` / ``ExpiredResetCodeError`` /
         ``ResetAttemptsExhaustedError`` on a code failure, or
         ``NewPasswordSameAsOldError`` if the new password matches the current
-        one. On success, persists the new Argon2id hash, logically revokes
-        every active mobile refresh token for agents this user owns, clears
-        the per-email rate-limit slot, and schedules a "password changed"
-        notification email (best-effort, never raises).
+        one (the code then stays valid). On success, persists the new Argon2id
+        hash, logically revokes every active mobile refresh token for agents
+        this user owns, clears the per-email rate-limit slot, and schedules a
+        "password changed" notification email (best-effort, never raises).
         """
         user = await self._db.get_user_by_email(email)
         if user is None:
@@ -742,11 +742,19 @@ class AuthService:
             await self._hash_password("timing-parity-dummy")
             raise InvalidResetCodeError()
 
+        # Compared before the code is spent, so the user can submit the same
+        # code again with another password. Reported only after the code
+        # check: a caller without the code must not learn the answer.
+        same_as_old = user["password_hash"] is not None and (
+            await self._verify_password(user["password_hash"], new_password)
+        )
+
         code_hash = self._hash_code(user["id"], code)
         outcome = await self._db.consume_password_reset_token(
             user["id"],
             code_hash,
             self._config.password_reset_max_attempts,
+            spend=not same_as_old,
         )
         if outcome == "expired":
             raise ExpiredResetCodeError()
@@ -755,9 +763,7 @@ class AuthService:
         if outcome != "ok":
             raise InvalidResetCodeError()
 
-        if user["password_hash"] is not None and await self._verify_password(
-            user["password_hash"], new_password
-        ):
+        if same_as_old:
             raise NewPasswordSameAsOldError()
 
         new_hash = await self._hash_password(new_password)
@@ -1179,6 +1185,16 @@ class AuthService:
         if await self.device_revoked_since(mobile_device_id, started):
             await self._db.revoke_all_refresh_tokens_for_device(mobile_device_id)
             return None
+        try:
+            await self._db.touch_mobile_device_last_seen(mobile_device_id)
+        except Exception:
+            # The old token is already spent: a failure here must not keep
+            # the new pair from the client.
+            logger.warning(
+                "mobile_device.last_seen_failed device_id=%s",
+                mobile_device_id,
+                exc_info=True,
+            )
         return tokens
 
     async def device_revoked_since(self, device_id: str, since: int) -> bool:

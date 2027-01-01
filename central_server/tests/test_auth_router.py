@@ -69,7 +69,26 @@ class TestRegisterEndpoint:
 
 
 class TestLoginEndpoint:
-
+    async def test_login_in_other_email_case_answers_with_the_stored_address(
+        self, client, app
+    ):
+        await client.post(
+            "/api/auth/register",
+            json={"email": "John.Doe@example.com", "password": "password1"},
+        )
+        resp = await client.post(
+            "/api/auth/login",
+            json={
+                "email": "john.doe@example.com",
+                "password": "password1",
+                "refreshable": True,
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["email"] == "John.Doe@example.com"
+        claims = app.state.auth_service.decode_dashboard_token(body["access_token"])
+        assert claims.email == "John.Doe@example.com"
 
     async def test_login_wrong_password_returns_401(self, client):
         await client.post(
