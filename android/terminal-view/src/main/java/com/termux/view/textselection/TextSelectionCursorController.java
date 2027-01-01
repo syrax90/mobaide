@@ -8,6 +8,7 @@ import android.view.Menu;
 import android.view.MenuItem;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import android.widget.HorizontalScrollView;
 
 import com.termux.terminal.TerminalBuffer;
@@ -28,6 +29,18 @@ public class TextSelectionCursorController implements CursorController {
     private boolean mAutoscrolled = false;
     /** The narrowest horizontal edge band. */
     private static final float AUTOSCROLL_MIN_BAND_DP = 24f;
+
+    /** Where the host stood in the window when {@link #mFollowHost} last looked. */
+    private final int[] mHostLocation = new int[2];
+    private final int[] mTempLocation = new int[2];
+    /**
+     * Keeps the handles on the text while the host moves (a Static-mode pan, the keyboard pan): they
+     * are popup windows, and a move alone does not redraw the host, so {@link #render()} never runs.
+     */
+    private final ViewTreeObserver.OnPreDrawListener mFollowHost = () -> {
+        followHost();
+        return true;
+    };
 
     private ActionMode mActionMode;
     public final int ACTION_COPY = 1;
@@ -51,6 +64,9 @@ public class TextSelectionCursorController implements CursorController {
         setActionModeCallBacks();
         mShowStartTime = System.currentTimeMillis();
         mIsSelectingText = true;
+
+        terminalView.getLocationInWindow(mHostLocation);
+        terminalView.getViewTreeObserver().addOnPreDrawListener(mFollowHost);
     }
 
     @Override
@@ -64,6 +80,7 @@ public class TextSelectionCursorController implements CursorController {
             return false;
         }
 
+        terminalView.getViewTreeObserver().removeOnPreDrawListener(mFollowHost);
         mStartHandle.hide();
         mEndHandle.hide();
 
@@ -82,12 +99,24 @@ public class TextSelectionCursorController implements CursorController {
     public void render() {
         if (!isActive()) return;
 
-        mStartHandle.positionAtCursor(mSelX1, mSelY1, false);
-        mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, false);
+        positionHandles();
 
         if (mActionMode != null) {
             mActionMode.invalidate();
         }
+    }
+
+    private void positionHandles() {
+        mStartHandle.positionAtCursor(mSelX1, mSelY1, false);
+        mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, false);
+    }
+
+    private void followHost() {
+        terminalView.getLocationInWindow(mTempLocation);
+        if (mTempLocation[0] == mHostLocation[0] && mTempLocation[1] == mHostLocation[1]) return;
+        mHostLocation[0] = mTempLocation[0];
+        mHostLocation[1] = mTempLocation[1];
+        positionHandles();
     }
 
     public void setInitialTextSelectionPosition(MotionEvent event) {
@@ -386,6 +415,8 @@ public class TextSelectionCursorController implements CursorController {
 
     @Override
     public void onDetached() {
+        // hide() can refuse right after show(), which would leave the listener on the window.
+        terminalView.getViewTreeObserver().removeOnPreDrawListener(mFollowHost);
     }
 
     @Override
