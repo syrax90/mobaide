@@ -73,6 +73,19 @@ data class ChatCost(val amount: Double, val currency: String)
 @Immutable
 data class ChatUsage(val used: Long, val size: Long, val cost: ChatCost?)
 
+/** How close a [ChatPlanMeter] is to its limit; an unknown value reads as [Ok]. */
+enum class ChatPlanLevel { Ok, Warning, Danger }
+
+/** One usage limit of the account's plan, such as the 5-hour limit. [percent] is 0-100, used. */
+@Immutable
+data class ChatPlanMeter(
+    val label: String,
+    val percent: Int,
+    val windowMinutes: Int,
+    val level: ChatPlanLevel,
+    val resetsAt: String?,
+)
+
 @Immutable
 data class ChatPlanEntry(val content: String, val status: String, val priority: String)
 
@@ -254,6 +267,18 @@ sealed interface ChatItem {
         val input: String?,
         /** The subagent that owns this call; its card shows it instead of the main flow. */
         val subagentId: String? = null,
+        /**
+         * The checked card of a completed `show_card` call; null on every other item
+         * and for a card this client must not draw (the row then shows the card's
+         * text version from [content]).
+         */
+        val card: ChatCard? = null,
+        /**
+         * The item has a `card` that this client does not draw (a newer catalog,
+         * or over a limit): it shows as a tool row, but it is still part of the
+         * answer and no step.
+         */
+        val unreadCard: Boolean = false,
     ) : ChatItem {
         val diffAdded: Int get() = content.sumOf { (it as? ChatContentPart.Diff)?.added ?: 0 }
         val diffRemoved: Int get() = content.sumOf { (it as? ChatContentPart.Diff)?.removed ?: 0 }
@@ -316,6 +341,8 @@ data class ChatState(
     val plan: List<ChatPlanEntry> = emptyList(),
     val requests: List<ChatRequest> = emptyList(),
     val queue: List<ChatQueuedMessage> = emptyList(),
+    // The queue waits for the user's next message (a restart cut the last turn).
+    val queueHeld: Boolean = false,
     val promptImages: Boolean = false,
     // The agent lists the session's files for `@` suggestions and takes `mentions`.
     val promptMentions: Boolean = false,
@@ -327,6 +354,8 @@ data class ChatState(
     val background: String? = null,
     val limitWait: ChatLimitWait? = null,
     val retry: ChatRetry? = null,
+    // Shortest window first; empty when the agent reports no plan limits.
+    val planUsage: List<ChatPlanMeter> = emptyList(),
     // The agent takes `new_conversation`; an older one leaves the key out.
     val newConversation: Boolean = false,
     // The prompts the agent predicts the user sends next, most likely first.
@@ -372,6 +401,7 @@ internal object ChatJson {
             val id = q.str("id") ?: return@mapNotNull null
             ChatQueuedMessage(id = id, text = q.str("text").orEmpty(), images = q.long("images")?.toInt() ?: 0)
         },
+        queueHeld = obj.bool("queue_held") == true,
         promptImages = obj.obj("prompt_caps")?.bool("image") == true,
         promptMentions = obj.obj("prompt_caps")?.bool("mentions") == true,
         turnStartedAt = obj.str("turn_started_at"),
@@ -392,6 +422,7 @@ internal object ChatJson {
                 message = retry.str("message")?.takeIf { it.isNotBlank() },
             )
         },
+        planUsage = obj.obj("plan_usage")?.objects("meters").orEmpty().mapNotNull(::planMeter),
         newConversation = obj.bool("new_conversation") == true,
         promptSuggestions = obj.objects("prompt_suggestions").mapNotNull { suggestion ->
             suggestion.str("text")?.takeIf { it.isNotBlank() }
@@ -399,6 +430,23 @@ internal object ChatJson {
         forkChat = obj.obj("fork")?.bool("chat") == true,
         forkAtAnswer = obj.obj("fork")?.bool("at_answer") == true,
     )
+
+    private fun planMeter(meter: JsonObject): ChatPlanMeter? {
+        val label = meter.str("label") ?: return null
+        val percent = meter.long("percent") ?: return null
+        val windowMinutes = meter.long("window_minutes")?.takeIf { it > 0 } ?: return null
+        return ChatPlanMeter(
+            label = label,
+            percent = percent.coerceIn(0, 100).toInt(),
+            windowMinutes = windowMinutes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            level = when (meter.str("level")) {
+                "warning" -> ChatPlanLevel.Warning
+                "danger" -> ChatPlanLevel.Danger
+                else -> ChatPlanLevel.Ok
+            },
+            resetsAt = meter.str("resets_at"),
+        )
+    }
 
     private fun planEntry(entry: JsonObject): ChatPlanEntry? {
         val content = entry.str("content") ?: return null
@@ -546,20 +594,26 @@ internal object ChatJson {
                 forkPoint = obj.bool("fork_point") == true,
             )
             "thought" -> ChatItem.Thought(id = id, text = obj.str("text").orEmpty())
-            "tool" -> ChatItem.Tool(
-                id = id,
-                title = obj.str("title").orEmpty(),
-                kind = ToolKind.normalize(obj.str("kind")),
-                status = obj.str("status") ?: ToolStatus.PENDING,
-                subtitle = obj.str("subtitle"),
-                locations = obj.objects("locations").mapNotNull { loc ->
-                    val path = loc.str("path") ?: return@mapNotNull null
-                    ChatLocation(path = path, line = loc.long("line"))
-                },
-                content = obj.objects("content").mapNotNull(::contentPart),
-                input = obj.str("input"),
-                subagentId = obj.str("subagent_id"),
-            )
+            "tool" -> {
+                val rawCard = obj["card"] as? JsonObject
+                val card = rawCard?.let(ChatCard::decode)
+                ChatItem.Tool(
+                    id = id,
+                    title = obj.str("title").orEmpty(),
+                    kind = ToolKind.normalize(obj.str("kind")),
+                    status = obj.str("status") ?: ToolStatus.PENDING,
+                    subtitle = obj.str("subtitle"),
+                    locations = obj.objects("locations").mapNotNull { loc ->
+                        val path = loc.str("path") ?: return@mapNotNull null
+                        ChatLocation(path = path, line = loc.long("line"))
+                    },
+                    content = obj.objects("content").mapNotNull(::contentPart),
+                    input = obj.str("input"),
+                    subagentId = obj.str("subagent_id"),
+                    card = card,
+                    unreadCard = rawCard != null && card == null,
+                )
+            }
             "subagent" -> {
                 val state = SubagentState.normalize(obj.str("state"))
                 ChatItem.Subagent(

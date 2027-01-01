@@ -12,14 +12,16 @@ import com.mobaide.app.data.local.ThemeMode
 import com.mobaide.app.data.repository.AuthRepository
 import com.mobaide.app.data.repository.DeleteAccountResult
 import com.mobaide.app.data.repository.DeletionMode
-import com.mobaide.app.data.securechannel.SecureChannelManager
 import com.mobaide.app.data.securechannel.SecureOrders
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class SettingsUiState(
@@ -28,7 +30,7 @@ data class SettingsUiState(
     val terminalDisplayMode: TerminalDisplayMode = TerminalDisplayMode.Static,
     val terminalStaticColumns: Int = TERMINAL_STATIC_COLUMNS_DEFAULT,
     val deleteDialog: DeleteAccountDialogState = DeleteAccountDialogState.Hidden,
-    /** The orders of this account that have not reached their computers: a sign-out loses them. */
+    /** The orders of this account that have not reached their computers: none goes out while signed out. */
     val waitingOrders: Int = 0,
 )
 
@@ -80,7 +82,6 @@ sealed interface DeleteAccountDialogState {
 class SettingsViewModel @Inject constructor(
     private val authRepository: AuthRepository,
     private val preferencesStore: PreferencesStore,
-    private val secureChannelManager: SecureChannelManager,
     secureOrders: SecureOrders,
 ) : ViewModel() {
 
@@ -126,13 +127,6 @@ class SettingsViewModel @Inject constructor(
         val clamped = columns.coerceIn(TERMINAL_STATIC_COLUMNS_MIN, TERMINAL_STATIC_COLUMNS_MAX)
         viewModelScope.launch { preferencesStore.setTerminalStaticColumns(clamped) }
     }
-
-    /**
-     * True when the signed-in account has a pinned computer on this device, or
-     * orders that wait for their computers: a sign-out deletes both.
-     */
-    fun logoutLosesEncryption(): Boolean =
-        secureChannelManager.snapshot.value.pins.isNotEmpty() || _uiState.value.waitingOrders > 0
 
     fun logout() {
         authRepository.userLogout()
@@ -299,30 +293,33 @@ class SettingsViewModel @Inject constructor(
             it.copy(deleteDialog = state.copy(submitting = true, errorMessage = null))
         }
         viewModelScope.launch {
-            val outcome = try {
-                if (state.idToken != null && state.nonce != null) {
-                    authRepository.deleteAccountWithGoogle(
-                        state.idToken, state.nonce, state.mode,
-                    )
-                } else if (state.password != null) {
-                    authRepository.deleteAccountWithPassword(state.password, state.mode)
-                } else {
-                    DeleteAccountResult.ReauthFailed("Re-authentication required.")
+            // The WS-4010 close can land before the 204 and take this screen
+            // down: the keys of the deleted account must go all the same.
+            val outcome = withContext(NonCancellable) {
+                val result = try {
+                    if (state.idToken != null && state.nonce != null) {
+                        authRepository.deleteAccountWithGoogle(
+                            state.idToken, state.nonce, state.mode,
+                        )
+                    } else if (state.password != null) {
+                        authRepository.deleteAccountWithPassword(state.password, state.mode)
+                    } else {
+                        DeleteAccountResult.ReauthFailed("Re-authentication required.")
+                    }
+                } catch (e: Exception) {
+                    DeleteAccountResult.ReauthFailed(e.message ?: "Network error")
                 }
-            } catch (e: Exception) {
-                DeleteAccountResult.ReauthFailed(e.message ?: "Network error")
+                // Don't rely on the 4010 frame alone: a backgrounded app or a
+                // network blip can drop it and leave the local session looking
+                // authenticated with a JWT the server has already revoked.
+                // SessionManager.invalidateUserSession is idempotent, so a
+                // delayed 4010 is a harmless no-op.
+                if (result is DeleteAccountResult.Submitted) authRepository.logoutDeletedAccount()
+                result
             }
+            ensureActive()
             when (outcome) {
                 is DeleteAccountResult.Submitted -> {
-                    // Server returns 204 and follows up with a best-effort
-                    // WS-4010 close that would normally drive
-                    // SessionManager.AccountRemoved. Don't rely on that frame
-                    // alone: a backgrounded app or a network blip can drop it
-                    // and leave the local session looking authenticated with
-                    // a JWT the server has already revoked. Clear local state
-                    // explicitly; SessionManager.invalidateUserSession is
-                    // idempotent so a delayed 4010 is a harmless no-op.
-                    authRepository.userLogout()
                     onSubmitted(outcome.mode)
                     _uiState.update { it.copy(deleteDialog = DeleteAccountDialogState.Hidden) }
                 }

@@ -18,6 +18,8 @@ import type { components } from '../../../api/generated/agent';
 import type { WorkspaceSummary } from '../../../api/workspaceRepository';
 import {
   chatCodeMode,
+  chatRichAnswers,
+  type AgentVersionInfo,
   type AutoScanCapability,
   type ChatSupport,
 } from '../../../protocol/dto/agentVersion';
@@ -84,6 +86,10 @@ export interface BuildContext {
   codexAutoReview?: boolean;
   /** `capabilities.cli.copilot.sandbox`; absent reads as not supported. */
   copilotSandbox?: boolean;
+  /** `capabilities.cli.copilot.fusion_tier`; absent reads as not supported. */
+  copilotFusion?: boolean;
+  /** `richAnswersOffered` for the mode's agent kind; absent reads as not offered. */
+  richAnswers?: boolean;
 }
 
 /**
@@ -153,6 +159,43 @@ export function terminalUiOf(state: WizardState, kind: ChatAgentKind): boolean {
     case 'pi':
       return state.pi.terminalUi;
   }
+}
+
+/** The kind's "Rich answers (beta)" choice, or `null` for a kind that has no such option. */
+export function richAnswersOf(state: WizardState, kind: ChatAgentKind): boolean | null {
+  switch (kind) {
+    case 'claude':
+      return state.claude.richAnswers;
+    case 'codex':
+      return state.codex.richAnswers;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Whether the wizard offers "Rich answers (beta)" for a kind's chat: the kind
+ * has the option, the agent advertises it for the kind and the central
+ * server's switch allows it (PROTOCOL.md "Rich answers").
+ */
+export function richAnswersOffered(
+  state: WizardState,
+  kind: ChatAgentKind,
+  capabilities: AgentVersionInfo | undefined,
+  serverAllows: boolean,
+): boolean {
+  return serverAllows && richAnswersOf(state, kind) !== null && chatRichAnswers(capabilities, kind);
+}
+
+/** `rich_answers: true` when a chat launch carries it, else nothing: an older agent knows no such field. */
+function richAnswersField(
+  context: BuildContext,
+  kind: ChatAgentKind,
+  chat: boolean,
+): { rich_answers?: true } {
+  return chat && context.richAnswers === true && richAnswersOf(context.state, kind) === true
+    ? { rich_answers: true }
+    : {};
 }
 
 /** Blank-after-trim omits the key; otherwise the value goes untrimmed (a prompt's trailing newline is intentional). */
@@ -265,12 +308,13 @@ function opencodeOptions(
 function copilotOptions(
   bucket: CopilotBucket,
   extras: { worktree: boolean; branchName: string | undefined; baseBranch: string | null },
-  sandboxSupported: boolean | undefined,
+  supported: Pick<BuildContext, 'copilotSandbox' | 'copilotFusion'>,
 ): CopilotOptions {
   return {
     allow_all: bucket.allowAll,
-    // An older agent drops the field, so it is sent only where advertised.
-    sandbox: bucket.sandbox && sandboxSupported === true,
+    // An older agent drops these two, so they are sent only where advertised.
+    sandbox: bucket.sandbox && supported.copilotSandbox === true,
+    fusion_tier: supported.copilotFusion === true ? (bucket.fusionTier ?? undefined) : undefined,
     worktree: extras.worktree,
     branch_name: extras.branchName,
     base_branch: extras.baseBranch,
@@ -346,10 +390,12 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
       // top-level flag is only read on the shell path.
       worktree: false,
       ui: chat ? 'chat' : 'terminal',
+      ...richAnswersField(context, 'claude', chat),
     };
   }
 
   if (mode === 'codex') {
+    const chat = usesChatView(state.codex.terminalUi, context.chat);
     return {
       ...base,
       cli: 'codex',
@@ -363,7 +409,8 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
         context.codexAutoReview,
       ),
       worktree: false,
-      ui: usesChatView(state.codex.terminalUi, context.chat) ? 'chat' : 'terminal',
+      ui: chat ? 'chat' : 'terminal',
+      ...richAnswersField(context, 'codex', chat),
     };
   }
 
@@ -406,7 +453,7 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
           branchName: place.branchName,
           baseBranch: place.baseBranch,
         },
-        context.copilotSandbox,
+        context,
       ),
       worktree: false,
       ui: usesChatView(state.copilot.terminalUi, context.chat) ? 'chat' : 'terminal',
@@ -499,7 +546,7 @@ export function buildResumeRequest(
           : kind === 'copilot'
             ? {
                 cli: 'copilot',
-                copilot_options: copilotOptions(state.copilot, noWorktree, context.copilotSandbox),
+                copilot_options: copilotOptions(state.copilot, noWorktree, context),
               }
             : kind === 'cursor'
               ? { cli: 'cursor', cursor_options: cursorOptions(state.cursor, noWorktree) }
@@ -524,6 +571,7 @@ export function buildResumeRequest(
     worktree: false,
     ui: 'chat',
     chat_resume_id: stored.session_id,
+    ...richAnswersField(context, kind, true),
   };
 }
 

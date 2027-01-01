@@ -73,6 +73,7 @@ class RestApiPreviewTest {
         assertEquals("g-1", api.createPreview(5173, "s-1").id)
         api.deletePreview("g-1")
         assertEquals(false, api.setPreviewsAllowed(false).previews?.allowed)
+        api.setPreviewsAllowed(true, acceptUnencrypted = true)
 
         assertEquals(
             listOf(
@@ -81,11 +82,13 @@ class RestApiPreviewTest {
                 "POST https://api.example.com/api/previews",
                 "DELETE https://api.example.com/api/previews/g-1",
                 "PUT https://api.example.com/api/agent/settings/previews",
+                "PUT https://api.example.com/api/agent/settings/previews",
             ),
             requests.map { "${it.method} ${it.url}" },
         )
         assertEquals(Json.parseToJsonElement("""{"port":5173,"session_id":"s-1"}"""), requests[2].jsonBody())
         assertEquals(Json.parseToJsonElement("""{"allowed":false}"""), requests[4].jsonBody())
+        assertEquals(Json.parseToJsonElement("""{"allowed":true,"accept_unencrypted":true}"""), requests[5].jsonBody())
     }
 
     private companion object {

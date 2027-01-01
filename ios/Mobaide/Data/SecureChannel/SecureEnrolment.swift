@@ -53,14 +53,14 @@ struct SecureEnrolment: Sendable {
                 SecureEnrolment.invalidComputer
             case .pairingRefused:
                 "The computer refused the code. On the computer, run mobaide-agent devices add again "
-                    + "and scan the new code."
+                    + "(on Windows, as administrator) and scan the new code."
             case .browsersRefused:
                 SecureChannelCopy.browsersRefused + " " + SecureChannelCopy.browsersRefusedDetail
             case .refused:
                 "The computer refused the connection. Try again."
             case .keyMismatch:
                 "The computer did not prove the key of this code. On the computer, run "
-                    + "mobaide-agent devices add again and scan the new code."
+                    + "mobaide-agent devices add again (on Windows, as administrator) and scan the new code."
             case .computerOffline:
                 "The computer is offline. Start Mobaide on the computer and scan a new code."
             case .computerOutdated:
@@ -78,7 +78,8 @@ struct SecureEnrolment: Sendable {
     }
 
     static let codeExpired =
-        "This code expired. On the computer, run mobaide-agent devices add again and scan the new code."
+        "This code expired. On the computer, run mobaide-agent devices add again "
+        + "(on Windows, as administrator) and scan the new code."
     static let otherServer = "This code is for a different server."
 
     /// The text for an enrolment code whose computer is not in the account's
@@ -121,7 +122,7 @@ struct SecureEnrolment: Sendable {
         else { return .failed(.signedOut) }
 
         // The device key is only read here. Sign-in and app start make it; a
-        // key made here could come back after a sign-out deleted it.
+        // key made here could come back after an account deletion took it.
         let deviceKey: X25519KeyPair
         do {
             // The question is for the device: a different key that any

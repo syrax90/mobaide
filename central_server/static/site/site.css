@@ -744,6 +744,57 @@ h1 {
   box-shadow: inset 0 0 0 2px var(--brand-2);
 }
 
+/* One feature over the full row: the words, then a strip of phone pictures
+   cut off at the card's bottom edge. */
+.card-wide {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 24px;
+  padding-bottom: 0;
+}
+
+.card-wide-text {
+  padding-bottom: 8px;
+}
+
+.card-wide-shots {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(10px, 1.6vw, 18px);
+  align-items: end;
+  /* Room for the outlines. */
+  padding: 2px 2px 0;
+  overflow: hidden;
+}
+
+.card-wide-shots img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  object-fit: cover;
+  object-position: top;
+  border: 6px solid var(--surface-2);
+  border-bottom: 0;
+  outline: 2px solid var(--rule);
+}
+
+.card-wide-shots img:nth-child(2) {
+  aspect-ratio: 3 / 4.7;
+}
+
+@media (min-width: 820px) {
+  .card-wide {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+    gap: clamp(28px, 4vw, 56px);
+    align-items: end;
+  }
+
+  .card-wide-text {
+    align-self: center;
+    padding-bottom: 24px;
+  }
+}
+
 /* Icon plus, on the voice card, its "New" chip. */
 .card-head {
   display: flex;
@@ -1392,6 +1443,7 @@ h1 {
 .spec dd code,
 .fineprint code,
 .lede code,
+.section-lede code,
 .flow-node p code,
 .scan-step p code {
   padding: 1px 5px;
@@ -1826,6 +1878,7 @@ h1 {
 .spec dd code,
 .fineprint code,
 .lede code,
+.section-lede code,
 .flow-node p code,
 .scan-step p code {
   white-space: nowrap;
@@ -1897,6 +1950,308 @@ h1 {
   grid-template-columns: repeat(auto-fit, minmax(220px, 290px));
   justify-content: center;
   gap: clamp(24px, 4vw, 48px);
+}
+
+/* ---------- localhost preview page (/localhost-preview) ---------- */
+
+/* Three steps read as one row, so they stay together on a tablet too. */
+.tap-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+@media (min-width: 640px) {
+  .tap-steps {
+    grid-template-columns: repeat(3, minmax(0, 290px));
+    gap: clamp(16px, 4vw, 48px);
+  }
+}
+
+.tap-text {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin: 16px 0 0;
+  color: var(--text-muted);
+}
+
+.tap-text .step-n {
+  margin: 0;
+}
+
+/* Two ways to stop a preview: the screen, and the taps that lead to it. */
+.stop-ways {
+  display: grid;
+  gap: 44px clamp(28px, 4vw, 56px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stop-way {
+  display: grid;
+  gap: 24px;
+  align-items: center;
+}
+
+.stop-way > .device {
+  width: calc(100% - var(--px));
+  max-width: 290px;
+}
+
+.stop-way-text h3 {
+  margin: 0 0 12px;
+  color: var(--accent);
+  font-family: "Departure Mono", ui-monospace, monospace;
+  font-size: var(--pix-md);
+  font-weight: 400;
+  line-height: 1.35;
+}
+
+.stop-way-text ol,
+.allow-steps {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 14px;
+  padding-left: 1.4em;
+  max-width: 52ch;
+}
+
+.stop-way-text ol ::marker,
+.allow-steps ::marker {
+  color: var(--accent);
+}
+
+.stop-way-text p {
+  margin: 0;
+  max-width: 52ch;
+  color: var(--text-muted);
+}
+
+@media (min-width: 560px) {
+  .stop-way {
+    grid-template-columns: minmax(0, 260px) minmax(0, 1fr);
+    column-gap: clamp(24px, 4vw, 40px);
+  }
+}
+
+@media (min-width: 1000px) {
+  .stop-ways {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stop-way {
+    grid-template-columns: minmax(0, 236px) minmax(0, 1fr);
+    column-gap: 28px;
+  }
+}
+
+.allow-shots {
+  display: grid;
+  gap: 30px;
+}
+
+.allow-more {
+  margin-top: clamp(36px, 5vw, 56px);
+}
+
+.allow-more .spec-row {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.reload {
+  display: grid;
+  gap: 32px;
+  align-items: center;
+}
+
+.reload-text p {
+  margin: 18px 0 0;
+  max-width: 52ch;
+  color: var(--text-muted);
+}
+
+.reload-phones {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 270px));
+  justify-content: center;
+  gap: clamp(14px, 3vw, 36px);
+}
+
+.diff-del {
+  color: var(--danger);
+}
+
+.diff-add {
+  color: var(--ok);
+}
+
+@media (min-width: 900px) {
+  .reload {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+    column-gap: clamp(40px, 5vw, 72px);
+  }
+}
+
+/* ---------- rich answers page (/rich-answers) ---------- */
+
+/* The hero capture sits under the centred copy, at most as wide as its text
+   stays readable. */
+.rich-hero-shot {
+  max-width: 1000px;
+  margin: clamp(28px, 4vw, 44px) auto var(--px);
+}
+
+.rich-hero-shot figcaption {
+  margin-top: 16px;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+}
+
+.ex-title {
+  margin: clamp(40px, 6vw, 60px) 0 8px;
+  color: var(--accent);
+  font-family: "Departure Mono", ui-monospace, monospace;
+  font-size: var(--pix-md);
+  font-weight: 400;
+  line-height: 1.35;
+}
+
+.ex-lede {
+  max-width: 62ch;
+  margin: 0 0 24px;
+  color: var(--text-muted);
+}
+
+/* The examples: one column, then two that fill like brick rows. Columns, not
+   a grid: the captures have very different heights, and a grid row would
+   leave a hole under each short one. */
+.ex-grid {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ex {
+  margin: 0 0 24px;
+  padding: 16px 16px 18px;
+  background: var(--bg-2);
+  box-shadow: inset 0 0 0 2px var(--surface-2);
+  break-inside: avoid;
+}
+
+/* Where a link of the block list lands. */
+.ex:target {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.ex .copyblock {
+  margin-top: 0;
+}
+
+.ex .copyblock-head {
+  min-height: 28px;
+  margin: 0 0 8px;
+}
+
+/* The prompt reads as a message, not as a command: body type, with the bar
+   of a user bubble. The <code> is there for site.js, which copies from it. */
+.ask-text {
+  margin: 0 0 16px;
+  padding: 2px 0 2px 14px;
+  border-left: var(--px) solid var(--brand-2);
+  color: var(--text);
+}
+
+.ask-text code {
+  font: inherit;
+}
+
+.ex-shot {
+  margin: 0 var(--px) 0 0;
+}
+
+.ex-blocks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.ex-blocks code,
+.blocks dt code {
+  padding: 3px 8px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 2px var(--surface-2);
+  color: var(--text-muted);
+  font-family: "Departure Mono", ui-monospace, monospace;
+  font-size: var(--pix-sm);
+}
+
+@media (min-width: 900px) {
+  .ex-grid {
+    columns: 2;
+    column-gap: 24px;
+  }
+}
+
+/* The catalog: one block a row, its name over what it does. */
+.blocks {
+  margin: 0;
+}
+
+.blocks-row {
+  padding: 12px 0;
+  border-top: 2px solid var(--surface-2);
+}
+
+.blocks-row:last-child {
+  padding-bottom: 0;
+}
+
+.blocks dt {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.blocks dt code {
+  color: #fff;
+}
+
+.blocks dd {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.9375rem;
+}
+
+.a2ui {
+  margin-top: clamp(36px, 5vw, 56px);
+  align-items: start;
+}
+
+.a2ui .spec-title {
+  margin-top: 0;
+}
+
+.a2ui .reload-text p:first-of-type {
+  margin-top: 0;
+}
+
+/* A step whose picture column is much taller than its text. */
+@media (min-width: 900px) {
+  .scan-step-top {
+    align-items: start;
+  }
+}
+
+/* Paragraphs around the terminal block in a step. */
+.scan-step-text .term {
+  margin-top: 16px;
+  margin-bottom: 16px;
 }
 
 /* ---------- motion ---------- */
@@ -2047,7 +2402,7 @@ h1 {
     max-width: none;
   }
 
-  /* Keeps the landing header, with six links, on one row on a tablet. */
+  /* Keeps the landing header, with its links, on one row on a tablet. */
   .site-nav {
     gap: 10px;
     letter-spacing: 0.04em;
@@ -2055,6 +2410,13 @@ h1 {
 
   .brand-mark {
     width: 128px;
+  }
+}
+
+/* The link to the section right below the hero is the one to spare. */
+@media (max-width: 860px) {
+  .site-nav .nav-wide {
+    display: none;
   }
 }
 

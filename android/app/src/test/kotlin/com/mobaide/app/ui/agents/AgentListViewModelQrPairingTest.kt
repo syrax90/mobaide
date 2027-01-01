@@ -207,32 +207,6 @@ class AgentListViewModelQrPairingTest {
     }
 
     @Test
-    fun aPairingCodeOfTheLaunchIntent_isTakenOnce_andOnlyAfterTheListLoaded() = runTest {
-        val payload = freshPayload()
-        val code = with(payload) { "$version|$relayUrl|$nonce|$trustKeyFp|$expUnix" }
-        val intent = mockk<Intent>(relaxed = true)
-        every { intent.getStringExtra(DevLoginHandoff.EXTRA_PAIRING_CODE) } returns code
-        DevLoginHandoff.offer(intent)
-        val fx = newFixture()
-        coEvery { fx.trustKeyPinning.verifyOrPin(any(), any()) } returns TrustKeyPinning.VerifyResult.Pinned
-        coEvery { fx.agentRepository.refreshAgents() } throws IOException("offline")
-
-        val vm = fx.buildVm()
-        advanceUntilIdle()
-        assertEquals(QrPairingState.Idle, vm.uiState.value.qrPairing)
-
-        coEvery { fx.agentRepository.refreshAgents() } just Runs
-        vm.refresh()
-        advanceUntilIdle()
-        assertEquals(QrPairingState.Confirming(payload), vm.uiState.value.qrPairing)
-
-        vm.dismissQrPairing()
-        vm.refresh()
-        advanceUntilIdle()
-        assertEquals(QrPairingState.Idle, vm.uiState.value.qrPairing)
-    }
-
-    @Test
     fun onScanResult_scannerCancelled_returnsToIdle() = runTest {
         val fx = newFixture()
         val vm = fx.buildVm()

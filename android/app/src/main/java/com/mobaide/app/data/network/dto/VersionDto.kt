@@ -217,6 +217,13 @@ private fun VersionInfoResponse.agentSettingsCapability(key: String): Boolean = 
 /** `capabilities.agent_settings.previews`: the agent has the "Allow previews" switch. */
 fun VersionInfoResponse.previewsSettingCapability(): Boolean = agentSettingsCapability("previews")
 
+/** `capabilities.agent_settings.previews_strict`: the user can allow previews in strict mode. */
+fun VersionInfoResponse.previewsStrictCapability(): Boolean = agentSettingsCapability("previews_strict")
+
+/** `capabilities.agent_settings.continue_interrupted_chats`: the agent has that switch. */
+fun VersionInfoResponse.continueInterruptedChatsCapability(): Boolean =
+    agentSettingsCapability("continue_interrupted_chats")
+
 /**
  * `capabilities.preview`: on an agent, `/api/previews` exists; on the relay,
  * the launch route and the preview hosts are on. Explicit JSON `true` only.
@@ -248,12 +255,14 @@ sealed interface ChatSupport {
     /**
      * The kind can start in the chat UI; [resume] = it can list and continue stored
      * sessions; [live] = those sessions stay in sync with the agent's own apps on the PC;
-     * [codeMode] = its chat honours the `code_mode` launch option.
+     * [codeMode] = its chat honours the `code_mode` launch option;
+     * [richAnswers] = it can lend a new session the card tool (`rich_answers`).
      */
     data class Available(
         val resume: Boolean,
         val live: Boolean = false,
         val codeMode: Boolean = false,
+        val richAnswers: Boolean = false,
     ) : ChatSupport
 
     /** `capabilities.chat` is missing: an agent that predates chat sessions. */
@@ -275,8 +284,16 @@ fun VersionInfoResponse.chatSupport(kind: String): ChatSupport {
         resume = flag("resume"),
         live = flag("live"),
         codeMode = flag("code_mode"),
+        richAnswers = flag("rich_answers"),
     )
 }
+
+/**
+ * The relay's kill switch for rich-answer cards (central `capabilities.rich_answers`).
+ * Explicit JSON `true` only: a relay that predates the key offers no cards.
+ */
+fun VersionInfoResponse.richAnswersAllowed(): Boolean =
+    (capabilities["rich_answers"] as? JsonPrimitive)?.let { !it.isString && it.booleanOrNull == true } == true
 
 /**
  * `capabilities.autoscan`: the issue sources and agents Auto Scan offers, and

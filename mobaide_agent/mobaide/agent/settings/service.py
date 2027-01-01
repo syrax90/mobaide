@@ -6,17 +6,18 @@ import asyncio
 import logging
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from mobaide.core.antigravity_auth import AntigravityKeyStore, GeminiKeyError
 from mobaide.preview.service import PreviewService
 
 from .keep_awake import KeepAwake, detect_backend
-from .store import load_settings, save_setting
+from .store import PreviewPermission, load_settings, save_setting
 from .models import (
     AgentSettingsResponse,
     AntigravityKeySaveResponse,
     AntigravityKeyStatus,
+    ContinueInterruptedChatsStatus,
     KeepAwakeStatus,
     PreviewsSettingsStatus,
 )
@@ -24,13 +25,11 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 EVENT_TYPE = "agent_settings.changed"
-SETTINGS_FILE_NAME = "agent_settings.json"
-PREVIEWS_ALLOWED_KEY = "previews_allowed"
+CONTINUE_CHATS_KEY = "continue_interrupted_chats"
 
-
-def previews_allowed(settings_file: Path) -> bool:
-    """The stored "Allow previews" choice; on unless it was turned off."""
-    return load_settings(settings_file).get(PREVIEWS_ALLOWED_KEY) is not False
+# Who asks for a change: a program on this computer, an enrolled phone or
+# browser on its secure request channel, or the relay in plaintext.
+SettingsCaller = Literal["local", "phone", "browser", "relay"]
 
 
 class AgentSettingsError(Exception):
@@ -53,9 +52,14 @@ class AgentSettingsService:
         keep_awake: KeepAwake | None = None,
         antigravity_key: AntigravityKeyStore | None = None,
         previews: PreviewService | None = None,
+        restores_chats: bool = False,
     ) -> None:
         self._file = settings_file
+        self._restores_chats = restores_chats
+        self._continue_chats = load_settings(settings_file).get(CONTINUE_CHATS_KEY) is True
         self._previews = previews
+        self._preview_permission = PreviewPermission(settings_file)
+        self._announced_previews = previews.allowed if previews is not None else None
         self._publish = publish
         self._keep_awake = keep_awake if keep_awake is not None else KeepAwake(*detect_backend())
         self._keep_awake.on_change = self._announce
@@ -117,7 +121,16 @@ class AgentSettingsService:
                 if self._previews is not None
                 else None
             ),
+            continue_interrupted_chats=(
+                ContinueInterruptedChatsStatus(enabled=self._continue_chats)
+                if self._restores_chats
+                else None
+            ),
         )
+
+    @property
+    def continues_interrupted_chats(self) -> bool:
+        return self._restores_chats and self._continue_chats
 
     def _key_store(self) -> AntigravityKeyStore:
         if self._antigravity_key is None:
@@ -163,6 +176,23 @@ class AgentSettingsService:
                 raise AgentSettingsError(500, "storage_error", str(exc)) from None
         return self.status()
 
+    async def set_continue_interrupted_chats(self, enabled: bool) -> AgentSettingsResponse:
+        if not self._restores_chats:
+            raise AgentSettingsError(
+                404, "not_supported", "This agent does not reopen chats after a restart."
+            )
+        async with self._lock:
+            try:
+                save_setting(self._file, CONTINUE_CHATS_KEY, enabled)
+            except OSError as exc:
+                raise AgentSettingsError(
+                    500, "storage_error", f"Cannot write agent settings: {exc.strerror or exc}"
+                ) from exc
+            self._continue_chats = enabled
+        logger.info("agent_settings.continue_interrupted_chats enabled=%s", enabled)
+        self._announce()
+        return self.status()
+
     async def set_keep_awake(self, enabled: bool) -> AgentSettingsResponse:
         """Store the choice for every client and apply it now, without a
         restart; a failure to apply is reported in the status, not raised."""
@@ -178,25 +208,73 @@ class AgentSettingsService:
         self._announce()
         return self.status()
 
-    async def set_previews_allowed(self, allowed: bool) -> AgentSettingsResponse:
-        """Store the choice and apply it now: turning it off closes every
-        open preview and the preview socket."""
+    async def set_previews_allowed(
+        self, allowed: bool, *, caller: SettingsCaller, accept_unencrypted: bool = False
+    ) -> AgentSettingsResponse:
+        """Store the choice of the current mode and apply it now: turning it off
+        closes every open preview and the preview socket.
+
+        In strict mode, turning it on is a consent to pages that pass the relay
+        without end-to-end encryption, so the caller must name it."""
         previews = self._previews
         if previews is None:
             raise AgentSettingsError(404, "not_supported", "This agent cannot serve previews.")
         async with self._lock:
+            # Read once: nothing waits between this check and the write.
+            strict = previews.strict
+            if strict and allowed:
+                self._require_consent(caller, accept_unencrypted)
             try:
-                save_setting(self._file, PREVIEWS_ALLOWED_KEY, allowed)
+                self._preview_permission.store(allowed, strict=strict)
             except OSError as exc:
                 raise AgentSettingsError(
                     500, "storage_error", f"Cannot write agent settings: {exc.strerror or exc}"
                 ) from exc
-            previews.set_allowed(allowed)
-        logger.info("agent_settings.previews allowed=%s", allowed)
+            previews.settle()
+        logger.info(
+            "agent_settings.previews allowed=%s strict=%s caller=%s", allowed, strict, caller
+        )
         self._announce()
         return self.status()
 
+    @staticmethod
+    def _require_consent(caller: SettingsCaller, accept_unencrypted: bool) -> None:
+        if caller == "relay":
+            raise AgentSettingsError(
+                403,
+                "secure_channel_required",
+                "Allow previews from a phone that is enrolled with this computer.",
+            )
+        if caller == "browser":
+            # The relay operator serves the web client's code, and the consent
+            # would outlive the browser setting.
+            raise AgentSettingsError(
+                403,
+                "browsers_cannot_weaken",
+                "A browser cannot allow previews on a computer in strict mode. Use an "
+                "enrolled phone, or run 'mobaide-agent previews allow' on the computer.",
+            )
+        if not accept_unencrypted:
+            raise AgentSettingsError(
+                409,
+                "unencrypted_consent_required",
+                "Preview pages are not end-to-end encrypted, and this computer is in strict "
+                "mode. Send accept_unencrypted: true to allow them.",
+            )
+
+    def refresh_previews(self) -> None:
+        """Apply a choice that changed outside this service: another mode, or
+        ``mobaide-agent previews`` at the computer."""
+        previews = self._previews
+        if previews is None:
+            return
+        previews.settle()
+        if previews.allowed != self._announced_previews:
+            self._announce()
+
     def _announce(self) -> None:
+        if self._previews is not None:
+            self._announced_previews = self._previews.allowed
         if self._publish is None:
             return
         try:

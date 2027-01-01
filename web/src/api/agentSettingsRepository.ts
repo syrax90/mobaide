@@ -44,6 +44,22 @@ export async function setKeepAwake(agentId: string, enabled: boolean): Promise<A
 }
 
 /**
+ * Let the chats whose turn a restart of the agent cut continue by themselves,
+ * or make them wait for the user.
+ */
+export async function setContinueInterruptedChats(
+  agentId: string,
+  enabled: boolean,
+): Promise<AgentSettings> {
+  const { data, error, response } = await createAgentClient(agentId).PUT(
+    '/api/agent/settings/continue_interrupted_chats',
+    { body: { enabled } },
+  );
+  if (error !== undefined || data === undefined) throw toApiError(response, error);
+  return decode(data);
+}
+
+/**
  * Save or replace the Gemini API key for Antigravity. The agent asks Google
  * first (up to about 10 s); `400 invalid_key` carries Google's reason in
  * `detail.message`. Never log `apiKey`.

@@ -91,11 +91,15 @@ export async function launchPreview(
   return decoded.data;
 }
 
-/** "Allow previews" for every client of the agent. Turning it off closes every preview. */
+/**
+ * "Allow previews" for every client of the agent. Turning it off closes every
+ * preview. A browser never sends `accept_unencrypted: true`: in strict mode
+ * only an enrolled phone or a person at the computer can allow previews.
+ */
 export async function setPreviewsAllowed(agentId: string, allowed: boolean): Promise<AgentSettings> {
   const { data, error, response } = await createAgentClient(agentId).PUT(
     '/api/agent/settings/previews',
-    { body: { allowed } },
+    { body: { allowed, accept_unencrypted: false } },
   );
   if (error !== undefined || data === undefined) throw toApiError(response, error);
   const decoded = agentSettingsSchema.safeParse(data);

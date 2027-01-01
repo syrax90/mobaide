@@ -13,6 +13,7 @@ function serverInfo(overrides: Partial<ServerInfo> = {}): ServerInfo {
     minClientVersion: 8,
     googleClientId: null,
     appleWebClientId: null,
+    richAnswers: false,
     preview: false,
     ...overrides,
   };
@@ -90,6 +91,27 @@ describe('fetchServerInfo', () => {
     stubVersionProbe(VERSION_BODY);
 
     expect((await fetchServerInfo()).preview).toBe(false);
+  });
+});
+
+describe('fetchServerInfo — rich answers', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each<[string, unknown, boolean]>([
+    ['an explicit true', { rich_answers: true }, true],
+    ['a server older than the switch', undefined, false],
+    ['the switch off', { rich_answers: false }, false],
+    ['a value that is not a boolean', { rich_answers: 'true' }, false],
+    ['capabilities this client cannot read', 'all', false],
+  ])('reads the switch from %s and still passes the probe', async (_name, capabilities, on) => {
+    stubVersionProbe(capabilities === undefined ? VERSION_BODY : { ...VERSION_BODY, capabilities });
+
+    const info = await fetchServerInfo();
+
+    expect(info.richAnswers).toBe(on);
+    expect(info.protocolVersions).toEqual([7]);
   });
 });
 

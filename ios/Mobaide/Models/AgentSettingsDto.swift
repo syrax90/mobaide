@@ -26,18 +26,31 @@ struct AntigravityKeyStatus: Codable, Equatable, Sendable {
     let use_for: [String]
 }
 
+/// The "Continue interrupted chats after a restart" switch.
+struct ContinueInterruptedChatsStatus: Codable, Equatable, Sendable {
+    let enabled: Bool
+}
+
 /// `GET /api/agent/settings`, every settings write, and the
 /// `agent_settings.changed` payload. `antigravity` is nil from an agent
-/// without the key store, `previews` from one without dev-server previews.
+/// without the key store, `previews` from one without dev-server previews,
+/// `continue_interrupted_chats` from one that does not reopen chats.
 struct AgentSettingsResponse: Codable, Equatable, Sendable {
     let keep_awake: KeepAwakeStatus
     let antigravity: AntigravityKeyStatus?
     let previews: PreviewsSettings?
+    let continue_interrupted_chats: ContinueInterruptedChatsStatus?
 
-    init(keep_awake: KeepAwakeStatus, antigravity: AntigravityKeyStatus? = nil, previews: PreviewsSettings? = nil) {
+    init(
+        keep_awake: KeepAwakeStatus,
+        antigravity: AntigravityKeyStatus? = nil,
+        previews: PreviewsSettings? = nil,
+        continue_interrupted_chats: ContinueInterruptedChatsStatus? = nil
+    ) {
         self.keep_awake = keep_awake
         self.antigravity = antigravity
         self.previews = previews
+        self.continue_interrupted_chats = continue_interrupted_chats
     }
 }
 
@@ -47,10 +60,16 @@ struct AntigravityKeySaveResponse: Codable, Equatable, Sendable {
     let keep_awake: KeepAwakeStatus
     let antigravity: AntigravityKeyStatus?
     let previews: PreviewsSettings?
+    let continue_interrupted_chats: ContinueInterruptedChatsStatus?
     let note: String?
 
     var settings: AgentSettingsResponse {
-        AgentSettingsResponse(keep_awake: keep_awake, antigravity: antigravity, previews: previews)
+        AgentSettingsResponse(
+            keep_awake: keep_awake,
+            antigravity: antigravity,
+            previews: previews,
+            continue_interrupted_chats: continue_interrupted_chats
+        )
     }
 }
 
@@ -67,5 +86,10 @@ struct AntigravityUseForRequest: Codable, Equatable, Sendable {
 
 /// `PUT /api/agent/settings/keep_awake`; answers the full `AgentSettingsResponse`.
 struct KeepAwakeSettingsRequest: Codable, Equatable, Sendable {
+    let enabled: Bool
+}
+
+/// `PUT /api/agent/settings/continue_interrupted_chats`; answers the full `AgentSettingsResponse`.
+struct ContinueInterruptedChatsRequest: Codable, Equatable, Sendable {
     let enabled: Bool
 }

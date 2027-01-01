@@ -79,11 +79,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobaide.app.data.chat.ChatConfigOption
+import com.mobaide.app.data.chat.ChatPlanMeter
 import com.mobaide.app.data.chat.ChatRequest
 import com.mobaide.app.data.chat.ChatUsage
 import com.mobaide.app.data.chat.ChatStatus
 import com.mobaide.app.data.network.dto.SessionFileEntry
 import com.mobaide.app.data.repository.SwitchDestination
+import com.mobaide.app.ui.chat.cards.ChatCardActions
 import com.mobaide.app.ui.common.dismissKeyboardOnTap
 import com.mobaide.app.ui.common.pixel.PixelButton
 import com.mobaide.app.ui.common.pixel.PixelButtonStyle
@@ -353,6 +355,7 @@ fun ChatScreen(
                     statusLine = statusLine,
                     dotColor = chatDotColor(ui),
                     usage = ui.state.usage,
+                    planUsage = ui.state.planUsage,
                     onBack = onBack,
                     onOpenSessions = openDrawer,
                     menu = {
@@ -463,6 +466,20 @@ fun ChatScreen(
                     val status = ui.status
                     val waiting = !ui.loaded ||
                         ui.items.isEmpty() && (status == ChatStatus.STARTING || status == ChatStatus.LOADING)
+                    val cardActions = remember(viewModel) {
+                        ChatCardActions(
+                            onValue = viewModel::setCardValue,
+                            onTab = viewModel::showCardTab,
+                            onFilter = viewModel::setCardFilter,
+                            onShowText = viewModel::showCardText,
+                            onPress = { itemId, buttonId ->
+                                if (viewModel.sendCardAction(itemId, buttonId)) {
+                                    stickToBottom = true
+                                    scope.launch { listState.scrollToItem(0) }
+                                }
+                            },
+                        )
+                    }
                     Box(modifier = Modifier.fillMaxSize().dismissKeyboardOnTap()) {
                         when {
                             // A device without access loads nothing: the notice says why.
@@ -496,6 +513,7 @@ fun ChatScreen(
                                     } else {
                                         null
                                     },
+                                    cardActions = cardActions,
                                 )
                             }
                         }
@@ -783,9 +801,7 @@ private fun ChatDockArea(
                     queue = ui.state.queue,
                     enabled = ui.live,
                     onDequeue = onDequeue,
-                    onSendNow = onSendNow.takeIf {
-                        ui.state.steering && ui.state.status == ChatStatus.RUNNING
-                    },
+                    onSendNow = onSendNow.takeIf { ui.canSendQueuedNow },
                     busy = ui.queueBusy,
                     limitWait = ui.state.limitWait,
                 )
@@ -867,6 +883,7 @@ private fun ChatTopBar(
     statusLine: ChatStatusLine,
     dotColor: Color,
     usage: ChatUsage?,
+    planUsage: List<ChatPlanMeter>,
     onBack: () -> Unit,
     onOpenSessions: () -> Unit,
     menu: @Composable () -> Unit,
@@ -916,7 +933,7 @@ private fun ChatTopBar(
             }
         },
         actions = {
-            if (usage != null) ChatUsageIndicator(usage)
+            ChatUsageIndicator(usage, planUsage = planUsage)
             menu()
         },
     )

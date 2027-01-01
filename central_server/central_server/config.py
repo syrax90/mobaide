@@ -522,6 +522,10 @@ class CentralServerConfig:
     cloud_voice_max_concurrency: int = 4
     # When not empty, only these accounts are offered cloud voice input.
     cloud_voice_allowed_emails: tuple[str, ...] = ()
+    # Kill switch for rich answers (cards in chat answers). Off, agents stop
+    # lending the card tool to chat sessions that start from then on, and
+    # clients hide the opt-in.
+    rich_answers_enabled: bool = True
 
     # Dev-server previews (PROTOCOL.md, "Dev-server preview"). Previews are on
     # only when the switch is on and a preview domain is set (`preview_on`).
@@ -852,6 +856,7 @@ class CentralServerConfig:
                 "CLOUD_VOICE_MAX_CONCURRENCY", 4, 1, 64
             ),
             cloud_voice_allowed_emails=_env_email_list("CLOUD_VOICE_ALLOWED_EMAILS"),
+            rich_answers_enabled=_env_bool("RICH_ANSWERS_ENABLED", True),
             preview_enabled=_env_bool("PREVIEW_ENABLED", False),
             preview_domain=normalize_preview_domain(
                 os.getenv("PREVIEW_DOMAIN"),

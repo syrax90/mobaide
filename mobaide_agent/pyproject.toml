@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mobaide-agent"
-version = "0.3.51"
+version = "0.3.53"
 description = "Mobaide agent — cross-platform PTY session manager with WebSocket API"
 requires-python = ">=3.12"
 dependencies = [
@@ -60,6 +60,8 @@ dev = [
     "pytest-timeout",
     "httpx-ws",
     "pytest-xprocess>=1.0.0",
+    # Tests build the wheel without a network.
+    "hatchling",
 ]
 
 [tool.pytest.ini_options]
@@ -71,3 +73,6 @@ packages = ["mobaide"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "mobaide/agent/env.template" = "mobaide/agent/env.template"
+# The Windows supervisor, which mobaide.launcher installs when it is newer than
+# the file on the computer. A build therefore needs deploy/ beside this folder.
+"../deploy/windows_launcher.py" = "mobaide/launcher/windows_launcher.py"

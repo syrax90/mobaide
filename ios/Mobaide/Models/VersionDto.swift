@@ -186,6 +186,21 @@ extension VersionInfoResponse {
         return false
     }
 
+    /// `capabilities.agent_settings.continue_interrupted_chats`: the agent has
+    /// the "Continue interrupted chats after a restart" switch. Explicit JSON
+    /// `true` only.
+    var continueInterruptedChatsCapability: Bool {
+        if case .bool(true)? = capabilities["agent_settings"]?["continue_interrupted_chats"] { return true }
+        return false
+    }
+
+    /// `capabilities.agent_settings.previews_strict`: the user can allow
+    /// previews in strict mode. Explicit JSON `true` only.
+    var previewsStrictCapability: Bool {
+        if case .bool(true)? = capabilities["agent_settings"]?["previews_strict"] { return true }
+        return false
+    }
+
     /// `capabilities.preview`: on an agent, `/api/previews` exists; on the
     /// relay, the launch route and the preview hosts are on. Explicit JSON
     /// `true` only.
@@ -305,6 +320,18 @@ enum ChatCapability: Equatable, Sendable {
 }
 
 extension VersionInfoResponse {
+    /// Whether the agent's chat sessions of `kind` can add cards to answers
+    /// (`capabilities.chat.<kind>.rich_answers`). Only an explicit `true` counts.
+    func chatRichAnswers(_ kind: String) -> Bool {
+        capabilities["chat"]?[kind]?["rich_answers"] == .bool(true)
+    }
+
+    /// The central server's switch for rich answers (`capabilities.rich_answers`
+    /// of its `/api/version`): off, no client offers them.
+    var richAnswersAllowed: Bool {
+        capabilities["rich_answers"] == .bool(true)
+    }
+
     func chatCapability(_ kind: String) -> ChatCapability {
         guard let chat = capabilities["chat"]?.objectValue else { return .unsupportedAgent }
         guard let entry = chat[kind] else { return .unavailable }

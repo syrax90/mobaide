@@ -142,7 +142,7 @@ final class EnrolmentPrompt {
     }
 
     private func markAsked(_ agentIds: Set<String>) {
-        // After a sign-out the store of that account is gone: nothing is written.
+        // After a sign-out nothing is written for that account.
         guard var account, keyring.userId == account.userId else { return }
         account.asked.formUnion(agentIds)
         do {

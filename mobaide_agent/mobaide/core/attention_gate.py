@@ -382,6 +382,12 @@ class AttentionGate:
         or ``None`` when nothing runs after the turn."""
         return self._parked_activity
 
+    @property
+    def tasks_in_flight(self) -> bool:
+        """Whether the last ``Stop`` listed any task still in flight, also a
+        long-lived one, which no longer counts as activity."""
+        return self._parked_activity is not None or bool(self._passive_ids)
+
     def handle(self, kind: HookKind, payload: Mapping[str, Any]) -> None:
         """Apply one hook to the gate. Never raises on a malformed payload."""
         if kind is HookKind.PERMISSION:
@@ -434,6 +440,12 @@ class AttentionGate:
         self._alerted_at = None
         self._parked_activity = None
         self._settled = False
+
+    def forget_tasks(self) -> None:
+        """The CLI process is gone, and the tasks it listed with it."""
+        self.reset_turn()
+        self._passive_ids = self._long_lived_ids = frozenset()
+        self._wakeup_pending = False
 
     def settle(self) -> None:
         """Nothing is in flight any more, and no alert is due for it.

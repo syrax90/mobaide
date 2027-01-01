@@ -29,6 +29,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -76,12 +77,15 @@ class PreviewRepositoryTest {
         expires_at = "2026-12-15T12:00:00Z",
     )
 
-    private fun version(preview: Boolean) = VersionInfoResponse(
+    private fun version(preview: Boolean, strictOptIn: Boolean = false) = VersionInfoResponse(
         name = "mobaide_agent",
         server_version = "0.3.60",
         protocol_versions = listOf(8),
         min_client_version = 6,
-        capabilities = buildJsonObject { put("preview", preview) },
+        capabilities = buildJsonObject {
+            put("preview", preview)
+            putJsonObject("agent_settings") { put("previews_strict", strictOptIn) }
+        },
     )
 
     @Test
@@ -142,21 +146,27 @@ class PreviewRepositoryTest {
     }
 
     @Test
-    fun agentSupported_keepsOnlyAYes() = runTest {
+    fun agentSupport_isAskedAgainUntilTheAgentOffersEverything() = runTest {
         val repo = newRepo()
-        coEvery { restApi.getAgentVersion() } returnsMany listOf(version(preview = false), version(preview = true))
+        val full = AgentPreviewSupport(offered = true, strictOptIn = true)
+        coEvery { restApi.getAgentVersion() } returnsMany listOf(
+            version(preview = false),
+            version(preview = true),
+            version(preview = true, strictOptIn = true),
+        )
 
-        // An agent update can turn a no into a yes: a no is asked again.
-        assertFalse(repo.agentSupported())
-        assertTrue(repo.agentSupported())
-        assertTrue(repo.agentSupported())
-        coVerify(exactly = 2) { restApi.getAgentVersion() }
+        // An agent update can add previews, and the consent of strict mode.
+        assertEquals(AgentPreviewSupport(offered = false, strictOptIn = false), repo.agentSupport())
+        assertEquals(AgentPreviewSupport(offered = true, strictOptIn = false), repo.agentSupport())
+        assertEquals(full, repo.agentSupport())
+        assertEquals(full, repo.agentSupport())
+        coVerify(exactly = 3) { restApi.getAgentVersion() }
 
-        // The yes was for that computer only.
+        // The answer was for that computer only.
         agentId = "0f9e8d7c6b5a"
         coEvery { restApi.getAgentVersion() } returns version(preview = false)
-        assertFalse(repo.agentSupported())
-        coVerify(exactly = 3) { restApi.getAgentVersion() }
+        assertFalse(repo.agentSupport().offered)
+        coVerify(exactly = 4) { restApi.getAgentVersion() }
     }
 
     @Test

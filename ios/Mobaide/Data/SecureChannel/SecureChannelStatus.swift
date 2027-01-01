@@ -75,14 +75,17 @@ enum SecureChannelCopy {
     static let notEnrolled = "This computer accepts only encrypted devices."
     static let approvalHint = "Approve this device from a phone that this computer already accepts."
     /// Both ways in, the approval first.
-    static let notEnrolledDetail = approvalHint + " Or run mobaide-agent devices add on the computer and scan the code."
+    static let notEnrolledDetail = approvalHint
+        + " Or run mobaide-agent devices add on the computer (on Windows, as administrator) and scan the code."
     static let secureAction = "Secure this computer"
-    static let stepRun = "1. On the computer, run: mobaide-agent devices add"
+    static let stepRun = "1. On the computer, run: mobaide-agent devices add\n"
+        + "On Windows, run it in a terminal that you opened as administrator."
     static let stepScan = "2. Scan the code that it shows."
     static let updateComputer = "Update Mobaide on this computer. Its version is too old for this app."
     static let deviceRemoved = "This device was removed from this computer."
     static let keyChanged = "This computer's key changed."
-    static let keyChangedDetail = "Pair again at the computer: run mobaide-agent devices add and scan the code."
+    static let keyChangedDetail = "Pair again at the computer: run mobaide-agent devices add "
+        + "(on Windows, as administrator) and scan the code."
     static let securedByOtherAccount = "This computer is secured by another account on this device."
     static let keysUnreadable = "Cannot read the encryption keys on this device."
     static let savedKeyLabel = "Saved key:"
@@ -104,7 +107,8 @@ enum SecureChannelCopy {
 
     static let approvalUnread = "Update Mobaide on this computer."
     static let approvalRefusedDetail = "Approve this device again from a phone that this computer already accepts, "
-        + "or run mobaide-agent devices add on the computer and scan the code."
+        + "or run mobaide-agent devices add on the computer "
+        + "(on Windows, as administrator) and scan the code."
 
     static func approvalCarried(_ approvedBy: String, online: Bool) -> String {
         online
@@ -115,7 +119,7 @@ enum SecureChannelCopy {
     static func approvalUnreadDetail(_ approvedBy: String) -> String {
         "\(approvedBy) approved this device, but this computer runs a Mobaide that cannot read the approval. "
             + "After the update, this device connects by itself. "
-            + "Or run mobaide-agent devices add on the computer and scan the code."
+            + "Or run mobaide-agent devices add on the computer (on Windows, as administrator) and scan the code."
     }
 
     static func approvalRefused(_ reason: ApprovalTicket.Refusal) -> String {
@@ -130,12 +134,10 @@ enum SecureChannelCopy {
 
     static func approvalPendingDetail(_ approvedBy: String) -> String {
         "It arrives when \(approvedBy) next connects to this computer while the computer is online. "
-            + "Or run mobaide-agent devices add on the computer and scan the code."
+            + "Or run mobaide-agent devices add on the computer (on Windows, as administrator) and scan the code."
     }
 
     static let logoutTitle = "Log out?"
-    static let logoutDetail = "This device loses its encrypted access to your computers. To get it back, "
-        + "approve this device from another phone, or run mobaide-agent devices add on the computer."
 
     static let minProtocolVersion = 8
 

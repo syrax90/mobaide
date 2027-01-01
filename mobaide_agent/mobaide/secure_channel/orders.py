@@ -113,7 +113,7 @@ def _ordered_at(body: dict) -> int | None:
     return value
 
 
-def _caller_is_browser(connections: "SecureConnections", caller: "SecureConnection") -> bool:
+def caller_is_browser(connections: "SecureConnections", caller: "SecureConnection") -> bool:
     """The stored record decides. A caller whose record went away meanwhile
     counts as a browser, so the stricter rule applies."""
     record = connections.devices.get(caller.device_key)
@@ -144,7 +144,7 @@ def _add(
         return 400, _INVALID
     # The relay operator serves the web client's code. A key that such code
     # added would outlive the browser setting, so a browser approves nothing.
-    if _caller_is_browser(connections, caller):
+    if caller_is_browser(connections, caller):
         return 403, {"detail": "browsers_cannot_approve"}
     if not order_in_window(ordered_at, int(time.time())):
         return 409, {"detail": "order_out_of_date"}
@@ -227,7 +227,7 @@ def _change_settings(
     # the mode only to turn it on, so none can store compatible mode, also when
     # the mode changes at the computer in the same moment.
     if changes.get("strict_mode") is False and settings.strict_mode:
-        if _caller_is_browser(connections, caller):
+        if caller_is_browser(connections, caller):
             return 403, {"detail": "browsers_cannot_weaken"}
         return 403, {"detail": "strict_mode_off_only_at_computer"}
     if "refuse_browsers" in changes:
@@ -252,7 +252,7 @@ def _uninstall(
 ) -> tuple[int, Any]:
     # The relay operator serves the web client's code, so a browser must not
     # be able to delete the agent.
-    if _caller_is_browser(connections, caller):
+    if caller_is_browser(connections, caller):
         return 403, {"detail": "browsers_cannot_uninstall"}
     if not can_uninstall:
         return 409, {"detail": "not_installed"}
@@ -269,6 +269,7 @@ def _uninstall(
 __all__ = [
     "SECURE_API_PREFIX",
     "UNINSTALL_PATH",
+    "caller_is_browser",
     "is_secure_api_path",
     "order_in_window",
     "run_order",

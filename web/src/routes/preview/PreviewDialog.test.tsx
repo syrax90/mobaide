@@ -108,7 +108,9 @@ const versionWith = (capabilities: Record<string, unknown>): AgentVersionInfo =>
     min_client_version: 1,
     capabilities,
   });
-const WITH_PREVIEW = versionWith({ preview: true });
+const WITH_PREVIEW = versionWith({ preview: true, agent_settings: { previews: true, previews_strict: true } });
+/** Previews, but no way to allow them in strict mode. */
+const BEFORE_CONSENT = versionWith({ preview: true });
 const OUTDATED = versionWith({ agent_settings: { keep_awake: true } });
 
 /** A grant as the wire sends it. */
@@ -223,15 +225,17 @@ describe('the preview entry of a session screen', () => {
   });
 
   it.each([
-    ['the relay, the agent and a normal computer', true, WITH_PREVIEW, false, true],
-    ['a relay without previews', false, WITH_PREVIEW, false, false],
-    ['an agent without previews', true, OUTDATED, false, false],
-    ['a computer in strict mode', true, WITH_PREVIEW, true, false],
-  ])('with %s, a localhost chat link is offered as a preview: %s', async (_label, relay, version, strict, offered) => {
+    ['the relay and the agent', true, WITH_PREVIEW, null, true],
+    ['a relay without previews', false, WITH_PREVIEW, null, false],
+    ['an agent without previews', true, OUTDATED, null, false],
+    ['previews off for strict mode', true, WITH_PREVIEW, 'strict_mode', false],
+  ])('with %s, a localhost chat link is offered as a preview', async (_label, relay, version, reason, offered) => {
     fakes.relayPreview = relay;
     fakes.version = () => Promise.resolve(version);
-    fakes.strictMode = strict;
+    // The agent list never decides: a strict computer can have previews on.
+    fakes.strictMode = true;
     await mountScreen();
+    await pushPreviews({ enabled: reason === null, reason, grants: [] });
 
     const wentThrough = clickLink('local link');
     await advance(1);
@@ -291,14 +295,6 @@ describe('the preview entry of a session screen', () => {
 describe('PreviewDialog', () => {
   it.each([
     [
-      'a computer in strict mode, whatever the agent says',
-      () => {
-        fakes.strictMode = true;
-      },
-      PREVIEW_TEXT.strict,
-      false,
-    ],
-    [
       'an agent probe that has not answered',
       () => {
         fakes.version = noAnswer;
@@ -325,6 +321,15 @@ describe('PreviewDialog', () => {
     [
       'previews off for strict mode',
       () => {
+        fakes.previews = () => Promise.resolve(off('strict_mode'));
+      },
+      PREVIEW_TEXT.strictOptIn,
+      false,
+    ],
+    [
+      'strict mode on an agent from before the consent',
+      () => {
+        fakes.version = () => Promise.resolve(BEFORE_CONSENT);
         fakes.previews = () => Promise.resolve(off('strict_mode'));
       },
       PREVIEW_TEXT.strict,
@@ -468,7 +473,7 @@ describe('PreviewDialog', () => {
         toApiError(new Response(null, { status: 409 }), { detail: { code, message: 'Refused.' } }),
       );
     fakes.create = refuse('no_listener');
-    fakes.stop = refuse('grant_not_found');
+    fakes.stop = refuse('internal');
     await mountScreen();
     await openDialog();
     fireEvent.click(screen.getByRole('button', { name: 'Open port 5173' }));
@@ -477,7 +482,22 @@ describe('PreviewDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Stop the preview of port 3000' }));
     await advance(1);
 
-    expect(screen.getByRole('alert')).toHaveTextContent('That preview closed.');
+    expect(screen.getByRole('alert')).toHaveTextContent(PREVIEW_TEXT.stopFailed(3000));
+  });
+
+  it.each([
+    ['a preview that is closed already', 'grant_not_found', null],
+    ['any other refusal', 'internal', PREVIEW_TEXT.stopFailed(3000)],
+  ])('shows for a Stop of %s: %s', async (_label, code, text) => {
+    fakes.stop = () =>
+      Promise.reject(toApiError(new Response(null, { status: 404 }), { detail: { code, message: 'No.' } }));
+    await mountScreen();
+    await openDialog();
+
+    fireEvent.click(screen.getByRole('button', { name: PREVIEW_TEXT.stopLabel(3000) }));
+    await advance(1);
+
+    expect(screen.queryByRole('alert')?.textContent ?? null).toBe(text);
   });
 
   it('offers the launch link to click when the browser blocked the new tab', async () => {
@@ -527,13 +547,11 @@ describe('PreviewDialog', () => {
 });
 
 /** `previews.changed` from the agent events channel, as the session screen receives it. */
-async function pushGrants(grants: unknown[]) {
+async function pushPreviews(payload: { enabled: boolean; reason: string | null; grants: unknown[] }) {
   act(() => {
-    applyAgentEvent(
-      client,
-      'a1',
-      JSON.stringify({ type: 'previews.changed', payload: { enabled: true, reason: null, grants } }),
-    );
+    applyAgentEvent(client, 'a1', JSON.stringify({ type: 'previews.changed', payload }));
   });
   await advance(1);
 }
+
+const pushGrants = (grants: unknown[]) => pushPreviews({ enabled: true, reason: null, grants });

@@ -586,6 +586,9 @@ class TappedAgent:
     def token(self) -> str:
         return self.agent.app.token
 
+    def cli(self, *args: str):
+        return run_agent_cli(self.agent.prefix, *args)
+
     def is_strict(self) -> bool:
         return SecureSettings(secure_channel_dir(self.agent.prefix)).strict_mode
 
@@ -597,7 +600,7 @@ class TappedAgent:
             return None
         since = self.tap.mark()
         keep = ["--keep-browsers"] if strict else []
-        result = run_agent_cli(self.agent.prefix, "mode", mode, "--yes", *keep)
+        result = self.cli("mode", mode, "--yes", *keep)
         assert result.returncode == 0, result.stderr
         return self.tap.wait_control(since=since, type="secure_mode", strict=strict)
 
@@ -611,19 +614,25 @@ class TappedAgent:
             self.set_mode("compatible")
 
 
+def _tapped_agent(request, xprocess, stack, name: str) -> TappedAgent:
+    """A new agent on the relay of ``stack``, behind a ``TunnelTap``, until
+    ``request`` ends."""
+    agent = _agent_spawner(request, xprocess, stack)(
+        name, device=MockDevice(name="e2e-tapped-owner"), mode="compatible"
+    )
+    tap = TunnelTap(f"ws://127.0.0.1:{stack.server_port}").start()
+    request.addfinalizer(tap.stop)
+    agent.restart({"RELAY_SERVER_URL": tap.ws_base})
+    stack.client.wait_agent_online(agent.agent_id)
+    return TappedAgent(agent=agent, tap=tap)
+
+
 @pytest.fixture(scope="module")
 def tapped_agent(request, xprocess, e2e_stack):
     """An agent of its own for the tests of one module, behind a
     ``TunnelTap``. It starts in compatible mode; a test that turns strict mode
     on turns it off again."""
-    agent = _agent_spawner(request, xprocess, e2e_stack)(
-        "e2e-tapped-agent", device=MockDevice(name="e2e-tapped-owner"), mode="compatible"
-    )
-    tap = TunnelTap(f"ws://127.0.0.1:{e2e_stack.server_port}").start()
-    request.addfinalizer(tap.stop)
-    agent.restart({"RELAY_SERVER_URL": tap.ws_base})
-    e2e_stack.client.wait_agent_online(agent.agent_id)
-    return TappedAgent(agent=agent, tap=tap)
+    return _tapped_agent(request, xprocess, e2e_stack, "e2e-tapped-agent")
 
 
 @dataclass
@@ -658,8 +667,8 @@ def _preview_stack(relay: Relay, agent: SpawnedAgent) -> PreviewStack:
 
 @pytest.fixture(scope="module")
 def preview_stack(request, xprocess, preview_relay):
-    """``preview_relay`` and an agent in compatible mode: strict mode serves no
-    previews."""
+    """``preview_relay`` and an agent in compatible mode, which needs no
+    consent for previews."""
     spawn = _agent_spawner(request, xprocess, preview_relay)
     return _preview_stack(preview_relay, spawn("e2e-preview-agent", mode="compatible"))
 
@@ -669,3 +678,9 @@ def new_install_preview_stack(request, xprocess, preview_relay):
     """``preview_relay`` and an agent in the mode that an install leaves it in."""
     spawn = _agent_spawner(request, xprocess, preview_relay)
     return _preview_stack(preview_relay, spawn("e2e-preview-new-install"))
+
+
+@pytest.fixture(scope="module")
+def tapped_preview_agent(request, xprocess, preview_stack):
+    """``tapped_agent`` on the relay of ``preview_stack``, which has previews on."""
+    return _tapped_agent(request, xprocess, preview_stack, "e2e-tapped-preview-agent")

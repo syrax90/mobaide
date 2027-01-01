@@ -61,6 +61,7 @@ from mobaide.agent.updater import InstallLayout
 from mobaide.voice.store import VoicePaths, remove_tree
 
 if TYPE_CHECKING:
+    from mobaide.acp.restore import ChatRecordStore
     from mobaide.voice.service import VoiceService
 
 logger = logging.getLogger(__name__)
@@ -112,6 +113,8 @@ PREFIX_ENTRIES: tuple[str, ...] = (
     "terminal_size.json",
     "antigravity-gemini-key",
     "antigravity-key-settings.json",
+    # The open chats, kept for the next start (mobaide/acp/restore.py).
+    "chat_sessions",
     # The agent key, the device list and the pairing-secret hashes of the
     # secure channel (mobaide/secure_channel/store.py).
     "secure_channel",
@@ -231,6 +234,7 @@ async def handle_uninstall_request(
     *,
     installed: bool,
     voice: VoiceService | None = None,
+    chat_records: ChatRecordStore | None = None,
     exit_func: Callable[[int], object] = sys.exit,
 ) -> None:
     """Uninstall the agent at ``prefix`` and schedule a clean exit.
@@ -251,6 +255,9 @@ async def handle_uninstall_request(
     if voice is not None:
         voice_root = voice.paths.root
         await voice.shutdown()
+    if chat_records is not None:
+        # Closed first, or a later save would bring the removed file back.
+        await chat_records.close()
     try:
         await asyncio.to_thread(uninstall, prefix, voice_root=voice_root)
     except Exception:

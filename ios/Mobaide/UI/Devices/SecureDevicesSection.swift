@@ -205,12 +205,23 @@ struct SecureDevicesSection: View {
     private var strictHint: String {
         if model.checkingAccountDevices { return SecureDevicesCopy.checkingDevices }
         guard model.strictMode == true else { return SecureDevicesCopy.strictModeHint }
-        return SecureDevicesCopy.strictModeHint + " " + SecureDevicesCopy.strictOffAtComputer
+        let settings = container.agentSettingsRepository
+        let previewsAllowed = settings.previewsStrictOffered && settings.settings?.previews?.allowed == true
+        let hint = previewsAllowed ? SecureDevicesCopy.strictModeHintWithPreviews : SecureDevicesCopy.strictModeHint
+        return hint + " " + SecureDevicesCopy.strictOffAtComputer
+    }
+
+    /// What strict mode takes from the previews of this computer; empty when it has none.
+    private var strictPreviewsText: String {
+        let settings = container.agentSettingsRepository
+        guard settings.offersPreviewsSetting else { return "" }
+        return " " + (settings.previewsStrictOffered
+            ? SecureDevicesCopy.strictPreviewsNeedConsent : SecureDevicesCopy.strictPreviewsStop)
     }
 
     private func strictOnMessage(_ confirmation: SecureDevicesModel.StrictConfirmation) -> String {
         let message = SecureDevicesCopy.strictOnMessage(outsiders: confirmation.outsiders, computer: model.agentName)
-            + (container.agentSettingsRepository.offersPreviewsSetting ? " " + SecureDevicesCopy.strictPreviewsStop : "")
+            + strictPreviewsText
             + " " + SecureDevicesCopy.strictOffAtComputer
         guard confirmation.offersRefuseBrowsers else { return message }
         return message + " " + SecureDevicesCopy.strictOnBrowsers(enrolled: confirmation.browsersEnrolled)

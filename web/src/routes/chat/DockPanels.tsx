@@ -84,18 +84,21 @@ export function QueueList({
   live,
   canSteer,
   limitWait = null,
+  onRemoved,
 }: {
   model: ChatSessionModel;
   queue: readonly ChatQueued[];
   live: boolean;
-  /** The agent takes a message during the running turn ("Send now"). */
+  /** The agent takes a queued message now ("Send now"): into the running turn, or because the queue is held. */
   canSteer: boolean;
   /** The queued continue that waits for a usage limit to reset. */
   limitWait?: ChatLimitWait | null;
+  /** A message the user removed from the queue, by its queue id. */
+  onRemoved?: (queueId: string) => void;
 }) {
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   if (queue.length === 0) return null;
-  const run = (id: string, action: Promise<ChatResult>, failure: string) => {
+  const run = (id: string, action: Promise<ChatResult>, failure: string, done?: () => void) => {
     setBusy((current) => new Set(current).add(id));
     void action.then((result) => {
       setBusy((current) => {
@@ -103,7 +106,8 @@ export function QueueList({
         next.delete(id);
         return next;
       });
-      if (!result.ok && result.error !== ALREADY_SENT) toastFailure(result, failure);
+      if (result.ok) done?.();
+      else if (result.error !== ALREADY_SENT) toastFailure(result, failure);
     });
   };
   return (
@@ -139,7 +143,7 @@ export function QueueList({
               type="button"
               className="chat-icon-button"
               aria-label="Send now"
-              title="Send now, into the running turn"
+              title="Send now"
               disabled={!live || busy.has(entry.id)}
               onClick={() => {
                 run(entry.id, model.steer(entry.id), 'Could not send the message now');
@@ -155,7 +159,7 @@ export function QueueList({
             title="Remove from queue"
             disabled={!live || busy.has(entry.id)}
             onClick={() => {
-              run(entry.id, model.dequeue(entry.id), 'Could not remove the message');
+              run(entry.id, model.dequeue(entry.id), 'Could not remove the message', () => onRemoved?.(entry.id));
             }}
           >
             <CrossIcon />

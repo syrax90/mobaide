@@ -2,18 +2,19 @@
 
 Beyond the bare exec, the launcher tracks supervisor restart frequency
 in a small boot journal and rolls back to the previous good release if
-the active version crashes 3 times within 60 seconds. Supervisor units
-(systemd, launchd, Windows Service) keep restarting; the launcher is
-the persistent entry point that observes the loop and breaks it by
-rewriting ``current_version`` to a sibling release. The next supervisor
-restart then boots the rolled-back version.
+the active version crashes 3 times within 60 seconds. The supervisor
+(systemd, launchd, the Windows Scheduled-Task supervisor) keeps
+restarting; the launcher is the persistent entry point that observes the
+loop and breaks it by rewriting ``current_version`` to a sibling release,
+which it then starts.
 
 It also garbage-collects superseded release dirs on each boot, keeping
 the current version plus the rollback target (see ``_prune_old_releases``),
 so updates don't leak a full venv per version forever, and then the agent
 Pythons under ``<prefix>/python`` that no venv uses any more
 (``_prune_managed_pythons``). On Windows it first points the supervisor's
-venv at the Python of the release it starts (``_sync_supervisor_python``).
+venv at the Python of the release it starts (``_sync_supervisor_python``)
+and replaces an older supervisor file (``_sync_supervisor_file``).
 
 Stdlib-only on purpose — this module imports nothing from the rest of
 ``mobaide`` so it keeps working across release boundaries (GC'ing a
@@ -34,18 +35,28 @@ the supervisor's PID watch still tracks the same PID as before.
 On Windows ``os.execv`` is not what the docs claim. CPython delegates
 to MSVC ``_wexecv``, which is implemented as ``CreateProcess`` +
 ``ExitProcess``: the new process gets a *different* PID, and the
-calling process exits immediately (Python issue #9148). A Windows
-service supervising the launcher via ``subprocess.Popen.poll()`` then
-sees the launcher die and marks the service STOPPED — even though
-the agent is running fine under a new orphan PID. To preserve the
+calling process exits immediately (Python issue #9148). The supervisor
+waits for the launcher process, so it would see the launcher die while
+the agent runs on under a new orphan PID. To preserve the
 supervisor's PID watch, the Windows branch spawns the agent as a
 subprocess and waits for it, holding a Job Object with
 ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`` so the agent dies cleanly when
 the launcher itself is terminated.
+
+Crash restart on Windows
+------------------------
+systemd and launchd restart a crashed agent; Task Scheduler does not act on
+exit codes, and the supervisor starts the launcher again only on exit 75.
+So on Windows the launcher turns a crash into a restart request: agent exit
+0 ends the launcher with 0 (a deliberate stop), 75 passes through at once,
+and any other code makes the launcher wait (``_crash_restart_delay``) and
+then exit 75. Each restart is a full launcher boot, so the rollback above
+sees it.
 """
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -84,6 +95,39 @@ _MANAGED_PYTHON_MARKER = ".installed"
 # The venv on the agent's own Python whose pythonw.exe the Windows Scheduled
 # Task runs the supervisor with (New-SupervisorRuntime in deploy/install.ps1).
 SUPERVISOR_RUNTIME = Path("svc") / "runtime"
+# The supervisor script the Scheduled Task runs, and the copy of
+# deploy/windows_launcher.py that the wheel ships beside this module.
+SUPERVISOR_FILE = Path("svc") / "mobaide_launcher.py"
+SHIPPED_SUPERVISOR_NAME = "windows_launcher.py"
+_SUPERVISOR_VERSION_RE = re.compile(rb"^SUPERVISOR_VERSION = (\d+)\s*$", re.MULTILINE)
+
+# Keep in sync with mobaide.agent.updater.EXIT_RESTART_REQUESTED; this module
+# is import-isolated.
+EXIT_RESTART_REQUESTED = 75
+_EXIT_INTERRUPTED = 130
+
+# Restart delay after an agent crash on Windows. It must never be shorter than
+# CRASH_DELAY_SECONDS: a kill sweep by the installer or the CLI that ends the
+# agent first relies on the launcher still waiting when its turn comes.
+CRASH_DELAY_SECONDS = 5.0
+CRASH_DELAY_MAX_SECONDS = 300.0
+CRASH_FAST_RESTARTS = 3
+STABLE_RUN_SECONDS = 600.0
+
+
+def _log(message: str) -> None:
+    """Write one line to stderr, which is a log file on the install's disk.
+
+    A full disk must not stop the boot or the crash restart. After a failed
+    write stderr is dropped: Python would flush the lost line again at exit and
+    replace exit code 75 with 120, which ends the Windows supervisor.
+    """
+    if sys.stderr is None:
+        return
+    try:
+        sys.stderr.write(f"mobaide-agent-launcher: {message}\n")
+    except OSError:
+        sys.stderr = None
 
 
 def _default_prefix() -> Path:
@@ -314,18 +358,13 @@ def _prune_old_releases(
         try:
             shutil.rmtree(releases_dir / version)
         except OSError as exc:
-            sys.stderr.write(
-                f"mobaide-agent-launcher: could not prune release {version}: {exc}\n"
-            )
+            _log(f"could not prune release {version}: {exc}")
             kept.append(version)
         else:
             pruned.append(version)
 
     if pruned:
-        sys.stderr.write(
-            f"mobaide-agent-launcher: pruned old releases {pruned}; "
-            f"kept {sorted(keep_names)}\n"
-        )
+        _log(f"pruned old releases {pruned}; kept {sorted(keep_names)}")
     return (kept, pruned)
 
 
@@ -427,24 +466,16 @@ def _prune_managed_pythons(prefix: Path, now: float) -> list[str]:
         if now - newest < MANAGED_PYTHON_GRACE_SECONDS:
             continue
         if sys.platform == "win32" and not _remove_windows_python_dll(tree):
-            sys.stderr.write(
-                f"mobaide-agent-launcher: kept the unused agent Python "
-                f"{tree.name}: a running process still uses it\n"
-            )
+            _log(f"kept the unused agent Python {tree.name}: a running process still uses it")
             continue
         try:
             shutil.rmtree(tree)
         except OSError as exc:
-            sys.stderr.write(
-                f"mobaide-agent-launcher: could not remove the unused agent "
-                f"Python {tree.name}: {exc}\n"
-            )
+            _log(f"could not remove the unused agent Python {tree.name}: {exc}")
         else:
             pruned.append(tree.name)
     if pruned:
-        sys.stderr.write(
-            f"mobaide-agent-launcher: removed unused agent Pythons {pruned}\n"
-        )
+        _log(f"removed unused agent Pythons {pruned}")
     return pruned
 
 
@@ -485,7 +516,7 @@ def _sync_supervisor_python(prefix: Path, version: str) -> None:
     except FileNotFoundError:
         return  # The task runs on a Python the user installed.
     except OSError as exc:
-        sys.stderr.write(f"mobaide-agent-launcher: cannot read {runtime_cfg}: {exc}\n")
+        _log(f"cannot read {runtime_cfg}: {exc}")
         return
     try:
         home = _venv_home(
@@ -508,13 +539,52 @@ def _sync_supervisor_python(prefix: Path, version: str) -> None:
         tmp.write_text(_retargeted_venv_config(current, tree), encoding="utf-8")
         os.replace(tmp, runtime_cfg)
     except (OSError, ValueError) as exc:
-        sys.stderr.write(
-            f"mobaide-agent-launcher: could not move the supervisor to the "
-            f"Python of {version}: {exc}\n"
-        )
+        _log(f"could not move the supervisor to the Python of {version}: {exc}")
         return
-    sys.stderr.write(
-        f"mobaide-agent-launcher: the supervisor runs on {tree.name} from its next start\n"
+    _log(f"the supervisor runs on {tree.name} from its next start")
+
+
+def _supervisor_version(source: bytes) -> int:
+    match = _SUPERVISOR_VERSION_RE.search(source)
+    return int(match.group(1)) if match else 0
+
+
+def _sync_supervisor_file(prefix: Path) -> None:
+    """Replace an older Windows supervisor script with the one this wheel ships.
+
+    Only a higher ``SUPERVISOR_VERSION`` replaces the installed file, so a
+    rollback never brings an old supervisor back. The running supervisor keeps
+    its code; the new file runs from its next start. A broken supervisor has no
+    rollback, so the written copy is read back and compiled before the swap.
+    Best-effort: on any failure the installed file stays.
+    """
+    if sys.platform != "win32":
+        return
+    target = prefix / SUPERVISOR_FILE
+    if _is_link(target.parent) or _is_link(target) or not target.is_file():
+        return
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    try:
+        shipped = Path(__file__).with_name(SHIPPED_SUPERVISOR_NAME).read_bytes()
+        version = _supervisor_version(shipped)
+        installed = _supervisor_version(target.read_bytes())
+        if version <= installed:
+            return
+        try:
+            with tmp.open("wb") as fh:
+                fh.write(shipped)
+                fh.flush()
+                os.fsync(fh.fileno())
+            compile(tmp.read_bytes(), str(target), "exec")
+            os.replace(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
+    except (OSError, SyntaxError, ValueError) as exc:
+        _log(f"could not update the supervisor {target}: {exc}")
+        return
+    _log(
+        f"updated the supervisor from version {installed} "
+        f"to {version}; it runs from its next start"
     )
 
 
@@ -522,9 +592,7 @@ def _exec_release(prefix: Path, version: str) -> None:
     release_dir = prefix / "releases" / version
     python = _resolve_python(release_dir)
     if not python.exists():
-        sys.stderr.write(
-            f"mobaide-agent-launcher: missing interpreter {python}\n"
-        )
+        _log(f"missing interpreter {python}")
         sys.exit(70)
     args = [str(python), "-m", "mobaide", "run", *sys.argv[1:]]
     _run_release(python, args)
@@ -558,8 +626,50 @@ def _inheritable(stream) -> int | None:
         return None
 
 
+def _crash_restart_delay(prefix: Path, run_seconds: float) -> float:
+    """Seconds to wait before a crashed agent starts again.
+
+    The launcher is a new process on each restart, so it counts boots in the
+    journal: those of the last line's version, back to the first gap of
+    ``STABLE_RUN_SECONDS`` or more, or a negative one (the clock was set back).
+    Boots of another version do not count, or a bad update after a few healthy
+    boots would start with a long delay and never reach the
+    ``ROLLBACK_THRESHOLD`` boots in time. They do not end the streak either, or
+    two bad releases would replace each other forever with short delays.
+
+    The delay doubles after ``CRASH_FAST_RESTARTS`` boots, up to
+    ``CRASH_DELAY_MAX_SECONDS``. There is no give-up limit, because a stopped
+    agent cannot be repaired remotely.
+    """
+    if run_seconds >= STABLE_RUN_SECONDS:
+        return CRASH_DELAY_SECONDS
+    entries = _read_journal(prefix / JOURNAL_NAME)
+    boots = 1
+    for (earlier, version), (later, _) in zip(reversed(entries[:-1]), reversed(entries)):
+        if not 0 <= later - earlier < STABLE_RUN_SECONDS:
+            break
+        boots += version == entries[-1][1]
+    doublings = max(0, boots - CRASH_FAST_RESTARTS)
+    return min(CRASH_DELAY_SECONDS * 2**doublings, CRASH_DELAY_MAX_SECONDS)
+
+
+def _wait_interruptible(proc: subprocess.Popen[bytes]) -> int:
+    """``proc.wait()`` that Ctrl+C can end: on Windows a wait without a
+    timeout blocks in the kernel and holds the KeyboardInterrupt back."""
+    while True:
+        try:
+            return proc.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def _spawn_and_wait_windows(args: list[str]) -> NoReturn:
-    """Spawn the agent and propagate its exit code. Windows-only.
+    """Spawn the agent, wait, and exit with the code the supervisor needs.
+
+    Windows-only. Agent exit 0 and 75 pass through. Any other code is a crash:
+    after ``_crash_restart_delay`` the launcher exits 75, the only code that
+    every installed supervisor, old or new, restarts on. Ctrl+C in a console
+    run stops the agent and is not a crash.
 
     ``os.execv`` on Windows does NOT preserve the calling process's
     PID (Python issue #9148: MSVC ``_wexecv`` is internally
@@ -654,6 +764,7 @@ def _spawn_and_wait_windows(args: list[str]) -> NoReturn:
             kernel32.CloseHandle(job_handle)
             job_handle = None
 
+    started = time.monotonic()
     # Pass the log files that the supervisor gave this launcher. Without
     # them, CREATE_NO_WINDOW gives the agent a hidden console of its own,
     # and every log line it writes is lost.
@@ -676,10 +787,19 @@ def _spawn_and_wait_windows(args: list[str]) -> NoReturn:
                 kernel32.CloseHandle(child)
 
     try:
-        rc = proc.wait()
+        rc = _wait_interruptible(proc)
+        if rc not in (0, EXIT_RESTART_REQUESTED):
+            if job_handle:
+                # End what the crashed agent left running now, not after the delay.
+                kernel32.CloseHandle(job_handle)
+            delay = _crash_restart_delay(_default_prefix(), time.monotonic() - started)
+            _log(f"the agent crashed (exit code {rc}); restarting it in {delay:.0f}s")
+            time.sleep(delay)
+            rc = EXIT_RESTART_REQUESTED
     except KeyboardInterrupt:
         proc.terminate()
-        rc = proc.wait()
+        proc.wait()
+        rc = _EXIT_INTERRUPTED
     sys.exit(rc)
 
 
@@ -687,9 +807,7 @@ def main() -> None:
     prefix = _default_prefix()
     version = _read_current_version(prefix)
     if version is None:
-        sys.stderr.write(
-            f"mobaide-agent-launcher: cannot read {prefix / 'current_version'}\n"
-        )
+        _log(f"cannot read {prefix / 'current_version'}")
         sys.exit(70)
 
     now = time.time()
@@ -701,25 +819,24 @@ def main() -> None:
             try:
                 _write_current_version(prefix, rollback)
             except OSError as exc:
-                sys.stderr.write(
-                    f"mobaide-agent-launcher: rollback write failed: {exc}\n"
-                )
+                _log(f"rollback write failed: {exc}")
             else:
-                sys.stderr.write(
-                    f"mobaide-agent-launcher: ERROR — version {version} "
+                _log(
+                    f"ERROR — version {version} "
                     f"crashed {ROLLBACK_THRESHOLD}+ times in "
-                    f"{ROLLBACK_WINDOW_SECONDS:.0f}s; rolling back to {rollback}\n"
+                    f"{ROLLBACK_WINDOW_SECONDS:.0f}s; rolling back to {rollback}"
                 )
                 try:
                     _write_rolled_back_from(prefix, version)
                 except OSError as exc:
-                    sys.stderr.write(
-                        f"mobaide-agent-launcher: cannot record the rollback "
-                        f"from {version}; the updater may install it again: {exc}\n"
+                    _log(
+                        f"cannot record the rollback "
+                        f"from {version}; the updater may install it again: {exc}"
                     )
                 version = rollback
 
     _sync_supervisor_python(prefix, version)
+    _sync_supervisor_file(prefix)
     _prune_old_releases(prefix, version)
     _prune_managed_pythons(prefix, now)
     _exec_release(prefix, version)

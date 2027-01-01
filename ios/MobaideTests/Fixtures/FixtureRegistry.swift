@@ -48,6 +48,7 @@ enum FixtureRegistry {
         // AgentSettingsDto.swift
         "AgentSettingsResponse": runner(AgentSettingsResponse.self),
         "KeepAwakeSettingsRequest": runner(KeepAwakeSettingsRequest.self),
+        "ContinueInterruptedChatsRequest": runner(ContinueInterruptedChatsRequest.self),
         "AntigravityKeySaveResponse": runner(AntigravityKeySaveResponse.self),
         "AntigravityUseForRequest": runner(AntigravityUseForRequest.self),
         // PreviewDto.swift

@@ -3,14 +3,15 @@
 Needs no hooks and no sign-in probe: terminal sessions report attention through
 OSC 7501 (Copilot 1.0.106+), and only Copilot knows whether it is signed in
 (own login, GitHub CLI login or environment token). The model is picked inside
-the session, as no command lists it.
+the session, as no command lists it; only the Copilot Fusion tier is a launch
+option.
 """
 from __future__ import annotations
 
 import os
 import sys
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from .cli_launcher import (
     CliBinaryNotFoundError,
@@ -19,6 +20,7 @@ from .cli_launcher import (
     conda_env_bin,
     posix_npm_fallbacks,
     prepend_path_dir,
+    require_feature_version,
     resolve_cli_binary,
     resolve_standard_worktree_cwd,
     windows_npm_fallbacks,
@@ -30,6 +32,11 @@ if TYPE_CHECKING:
     from mobaide.linear.worktree import WorktreeManager
 
 _COPILOT_BIN_ENV_VAR = "MOBAIDE_COPILOT_BIN"
+
+CopilotFusionTier = Literal["standard", "high", "max"]
+# The first Copilot CLI that takes ``--fusion-tier`` with ``--acp``; an older
+# one exits at once.
+COPILOT_FUSION_MIN_VERSION = (1, 0, 124)
 
 
 class CopilotBinaryNotFoundError(CliBinaryNotFoundError):
@@ -86,10 +93,13 @@ class CopilotOptions:
     commands run in Copilot's OS sandbox, and a command that asks to leave it
     still prompts under ``--allow-all``. Off adds no flag (not
     ``--no-sandbox``), so a sandbox the user saved in Copilot stays on.
+    ``fusion_tier`` starts the session on Copilot Fusion, Copilot's model
+    router, at that tier. None adds no flag: Copilot's own model setting stays.
     """
 
     allow_all: bool = False
     sandbox: bool = False
+    fusion_tier: CopilotFusionTier | None = None
     # Worktree intent for a stored git workspace, resolved by ``resolve_cwd``
     # exactly like Codex; ignored for ad-hoc launches.
     worktree: bool = False
@@ -100,6 +110,14 @@ class CopilotOptions:
     # Set by Auto Scan, never by a client: its chats keep asking before
     # read-only shell commands when ``allow_all`` is off.
     auto_scan: bool = False
+
+
+def copilot_fusion_args(options: CopilotOptions) -> list[str]:
+    """The Copilot Fusion flags of a session. Always the pair: over ACP,
+    ``--model fusion`` alone runs plain Auto routing."""
+    if options.fusion_tier is None:
+        return []
+    return ["--model", "fusion", "--fusion-tier", options.fusion_tier]
 
 
 class CopilotLauncher:
@@ -127,7 +145,7 @@ class CopilotLauncher:
     def capability_flags(self) -> dict[str, object]:
         """Launch options of this agent that clients show only behind a
         ``capabilities.cli.copilot`` key (see ``build_cli_capabilities``)."""
-        return {"sandbox": True}
+        return {"sandbox": True, "fusion_tier": True}
 
     async def build(
         self,
@@ -139,6 +157,9 @@ class CopilotLauncher:
         # Copilot has no per-session hooks.
         argv = self._build_argv(options)
         env = self.build_env(target)
+        if options.fusion_tier is not None:
+            # Before the worktree, like the missing-binary check.
+            await self.check_fusion_version(env)
         cwd = await self.resolve_cwd(target, options)
         return LaunchSpec(argv=argv, cwd=cwd, env=env, created_files=[])
 
@@ -148,11 +169,25 @@ class CopilotLauncher:
             argv.append("--allow-all")
         if options.sandbox:
             argv.append("--sandbox")
+        argv += copilot_fusion_args(options)
         if options.initial_prompt:
             # One element with ``=``: a prompt that starts with ``-`` can
             # never be read as another flag.
             argv.append(f"--interactive={options.initial_prompt}")
         return argv
+
+    async def check_fusion_version(self, env: dict[str, str]) -> None:
+        """Fail with a clear message on a Copilot too old for ``--fusion-tier``.
+        A version that cannot be read does not block the launch."""
+        await require_feature_version(
+            self.resolve_binary(),
+            env,
+            COPILOT_FUSION_MIN_VERSION,
+            feature="Copilot Fusion",
+            product="GitHub Copilot CLI",
+            update_command="copilot update",
+            alternative="set Copilot Fusion to Off",
+        )
 
     async def resolve_cwd(self, target: LaunchTarget, options: CopilotOptions) -> str:
         """The session folder: the workspace root, a new git worktree when

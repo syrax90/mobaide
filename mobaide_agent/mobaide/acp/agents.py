@@ -31,21 +31,25 @@ from mobaide.core.antigravity_auth import (
 )
 from mobaide.core.codex_auth import codex_login_with_api_key, sanitize_codex_output
 from mobaide.core.claude_launcher import (
+    CHAT_MIN_VERSION,
     CLAUDE_SESSION_PRESET_ENV,
     CODE_MODE_ENV,
     claude_executable,
     is_npm_global_shim,
 )
 from mobaide.core.hook_settings import HOOK_TOKEN_ENV
+from mobaide.core.copilot_launcher import copilot_fusion_args
 from mobaide.core.host_path import which_first
 from mobaide.core.pi_launcher import PI_CODE_MODE_ARGS
 from mobaide.core.cli_launcher import (
     WINDOWS_NO_WINDOW,
     CliBinaryNotFoundError,
     LaunchTarget,
+    outdated_version,
     posix_npm_fallbacks,
     prepend_path_dir,
     shim_safe_argv,
+    version_text,
     windows_npm_fallbacks,
 )
 from mobaide.core.workspaces_config import WorkspaceConfig
@@ -91,10 +95,10 @@ if TYPE_CHECKING:
 # A bump checks a fork at an answer again: both adapters read a vendor field
 # (``_meta.jetbrains.air.fork``, see :mod:`.fork`) that a release can drop.
 CLAUDE_ADAPTER = NpmAdapter(
-    "@agentclientprotocol/claude-agent-acp", "0.110.1", "claude-agent-acp", "2026-11-24T00:00:00Z"
+    "@agentclientprotocol/claude-agent-acp", "0.118.1", "claude-agent-acp", "2026-12-17T00:00:00Z"
 )
 CODEX_ADAPTER = NpmAdapter(
-    "@agentclientprotocol/codex-acp", "2.13.0", "codex-acp", "2026-12-03T00:00:00Z"
+    "@agentclientprotocol/codex-acp", "2.16.1", "codex-acp", "2026-12-17T00:00:00Z"
 )
 CLAUDE_ACP_PACKAGE = CLAUDE_ADAPTER.spec
 CLAUDE_ACP_BIN = CLAUDE_ADAPTER.bin_name
@@ -112,6 +116,10 @@ PI_ACP_COMMAND_ENV = "MOBAIDE_ACP_PI_COMMAND"
 REAL_IN_TEST_ENV = "MOBAIDE_ACP_REAL"
 AVAILABILITY_TTL = 30.0
 NODE_HINT = "The chat view needs Node.js 22 or later on the PC."
+CLAUDE_OUTDATED_HINT = (
+    "The chat view needs Claude Code {minimum} or later. The PC has {version}. "
+    "Run `claude update` on the PC, then try again."
+)
 CLAUDE_BATCH_FILE_HINT = (
     "The chat view cannot start Claude Code from {path}: it is a batch file, and "
     "no working claude.exe was found for it. On the PC, {repair}set "
@@ -144,6 +152,15 @@ COPILOT_HINT = (
     "GitHub Copilot CLI is not installed on the PC. Install it with "
     "`npm install -g @github/copilot`, then try again."
 )
+# Part of the error with which ``copilot --acp`` refuses a Copilot Fusion tier
+# that the account cannot use (``session/new`` and ``session/load``).
+COPILOT_TIER_REFUSED = 'Auto preference "'
+COPILOT_TIER_HINT = (
+    "GitHub Copilot did not accept Copilot Fusion {tier} for your account. Your "
+    "Copilot plan may not include it. Close this chat. Then, in New session, set "
+    "Copilot Fusion to another tier or to Off, and start or continue the session "
+    "again."
+)
 CURSOR_HINT = (
     "Cursor CLI is not installed on the PC. Install it with "
     "`curl https://cursor.com/install -fsS | bash` (on Windows, in PowerShell: "
@@ -160,6 +177,9 @@ JUNIE_SIGN_IN_HINT = (
     "and turn on Terminal UI. Sign in on Junie's welcome screen, then come back "
     "and tap Restart, or start a new Junie session with Terminal UI off."
 )
+# codex-acp streams the provider's reason as text, then fails the prompt with
+# "Internal error" and this ``data.message``.
+CODEX_ERROR_HINTS = {"Codex turn failed.": "The Codex turn failed."}
 # What ``junie --acp=true`` answers a prompt with when no model can take it.
 JUNIE_ERROR_HINTS = {
     "model_not_available": (
@@ -207,6 +227,10 @@ PI_KEY_PROVIDERS = (
 # fake login removes it.
 FAKE_SIGNED_OUT_ENV = "MOBAIDE_FAKE_ACP_SIGNED_OUT"
 CODEX_USER_CODE_PATTERN = r"\b[A-Z0-9]{4}-[A-Z0-9]{4,6}\b"
+# ``pi auth login github-copilot`` first asks for a GitHub Enterprise domain:
+# "GitHub Enterprise URL/domain (blank for github.com) (company.ghe.com): ".
+# Matched by what an empty answer means, so it is never sent to another question.
+PI_COPILOT_HOST_QUESTION = r"(?i)\bblank for github\.com\b[^\n]*:\s*$"
 # GitHub's device code, as ``copilot login --device-code`` prints it.
 COPILOT_USER_CODE_PATTERN = r"\b[A-Z0-9]{4}-[A-Z0-9]{4}\b"
 # The config option of ``copilot --acp`` that turns its approval requests off.
@@ -264,6 +288,10 @@ class ChatLaunchPlan:
     # Blocking; installs the adapter on first use and returns the argv to
     # run. Set only while ``argv`` is not known yet.
     ensure_argv: Callable[[], list[str]] | None = None
+    # Blocking; raises ChatAgentUnavailableError when the agent cannot start
+    # now. Asked before each later start (Restart, a chat that comes back
+    # after a restart of the PC agent): the chat shows the reason.
+    check_start: Callable[[], None] | None = field(default=None, repr=False)
     # The agent session lives in a process other clients share (Codex's
     # shared app-server): closing the chat leaves it to them.
     shared_host: bool = False
@@ -298,8 +326,10 @@ class ChatLaunchPlan:
     # The agent writes its tool titles in Markdown (code spans).
     markdown_titles: bool = False
     # What to tell the user instead of an agent error, by the error's
-    # ``data.reason``.
+    # ``data.reason`` or ``data.message``.
     error_hints: Mapping[str, str] = field(default_factory=dict)
+    # The same for an error without a ``data.reason``, by a text in its message.
+    error_text_hints: Mapping[str, str] = field(default_factory=dict)
     # Tool call id prefixes of permission requests that are the user's own
     # decision (a plan to accept): never accepted by ``auto_approve``, and
     # never shown as tool cards.
@@ -349,6 +379,15 @@ class ChatLaunchPlan:
     # blocks next to the text. Off for an agent that mishandles them: it then
     # gets the ``@path`` in the text only.
     prompt_links: bool = True
+    # Lend the ``show_card`` tool to the session (see :mod:`.cards.lend`):
+    # the agent can then add a card to its answer. The user's choice at
+    # create time (``SessionConfig.rich_answers``), for an agent whose spec
+    # has ``rich_answers``.
+    rich_answers: bool = False
+    # The agent takes the Agent SDK's ``allowedTools`` (claude-agent-acp): a
+    # tool that Mobaide lends is named there, so the agent runs it without
+    # asking. A deny or ask rule in the user's own settings still wins.
+    sdk_allowed_tools: bool = False
     # The least time the agent process gets to exit once its input is closed,
     # on every close but the user's Force stop (seconds).
     min_close_grace: float = 0.0
@@ -366,12 +405,16 @@ class ChatAgentSpec(Protocol):
     lists_all_folders: bool
     # ``session/list`` matches its ``cwd`` filter to the exact real path.
     lists_real_folder: bool
+    # A chat of this agent may get the ``show_card`` tool
+    # (``ChatLaunchPlan.rich_answers``): checked with the real agent.
+    rich_answers: bool
 
     def available(self) -> bool: ...
 
     def check_ready(self) -> None:
         """Raise :class:`ChatAgentUnavailableError` for a chat that is known
-        not to start, before anything is created for it. Reads files only."""
+        not to start, before anything is created for it. Blocking: call it off
+        the event loop."""
         ...
 
     async def prepare(self, target: LaunchTarget, options: Any) -> ChatLaunchPlan: ...
@@ -466,6 +509,10 @@ AGY_KEY_CHOOSE_TEXT = {
 }
 COPILOT_SIGN_IN_TEXT = (
     "Open the sign-in page, sign in to GitHub and enter the code below. "
+    "The chat continues when you are done."
+)
+RADIUS_SIGN_IN_TEXT = (
+    "Open the sign-in page, sign in to Radius and enter the code below. "
     "The chat continues when you are done."
 )
 CURSOR_SIGN_IN_TEXT = (
@@ -710,12 +757,10 @@ def cursor_sign_in_methods(
 def pi_sign_in_methods(
     pi_bin: str | None, env: Mapping[str, str], *, fake: bool = False
 ) -> list[SignInMethod]:
-    """``pi auth login <provider> --no-browser`` for the two account logins
-    that need nothing but a browser on any device: ChatGPT prints a device
-    page and a one-time code, Claude prints a sign-in page and reads the code
-    that page shows. ``pi auth login <provider> --api-key`` saves the API key
-    of a few common providers: Pi reads it at its own prompt, in a PTY. Every
-    other provider is set up in Pi itself."""
+    """The account logins of ``pi auth login`` that need only a browser on any
+    device, and the API keys of a few common providers. Copilot is github.com
+    only: its question for a GitHub Enterprise domain gets an empty answer.
+    Every other provider is set up in Pi itself."""
     if pi_bin is None and not fake:
         return []
     home = os.path.expanduser("~")
@@ -764,6 +809,27 @@ def pi_sign_in_methods(
             cwd=home,
             reads_code=True,
         ),
+        SignInMethod(
+            "github-copilot",
+            "GitHub Copilot",
+            "The Copilot plan of your github.com account",
+            COPILOT_SIGN_IN_TEXT,
+            argv=login("github-copilot", "--device", "--host-question"),
+            env=dict(env),
+            cwd=home,
+            user_code_pattern=CODEX_USER_CODE_PATTERN,
+            skip_question=PI_COPILOT_HOST_QUESTION,
+        ),
+        SignInMethod(
+            "radius",
+            "Radius",
+            "Pi's model gateway. Also adds the Radius MCP server to Pi on the PC",
+            RADIUS_SIGN_IN_TEXT,
+            argv=login("radius", "--device"),
+            env=dict(env),
+            cwd=home,
+            user_code_pattern=CODEX_USER_CODE_PATTERN,
+        ),
         *keys,
     ]
 
@@ -809,6 +875,8 @@ class _Resolution:
     bin_dir: str | None = None
     # (npm, node) when the pinned adapter still has to be installed.
     install_with: tuple[str, str] | None = None
+    # The pinned adapter runs, not one of the user's own.
+    pinned: bool = False
 
 
 class _ChatSpecBase:
@@ -823,6 +891,7 @@ class _ChatSpecBase:
     live_sessions = False
     lists_all_folders = False
     lists_real_folder = False
+    rich_answers = False
     command_env = ""
     fake_flavor: str | None = None
 
@@ -893,11 +962,11 @@ class _AdapterSpec(_ChatSpecBase):
         node_dir = os.path.dirname(node)
         entry = self._installer.entry()
         if entry is not None:
-            return _Resolution([node, str(entry)], node_dir)
+            return _Resolution([node, str(entry)], node_dir, pinned=True)
         npm = _which_with_fallbacks("npm")
         if npm is None:
             return _Resolution(None)
-        return _Resolution(None, node_dir, install_with=(npm, node))
+        return _Resolution(None, node_dir, install_with=(npm, node), pinned=True)
 
     def _resolved(self) -> _Resolution:
         now = time.monotonic()
@@ -954,6 +1023,7 @@ class ClaudeChatSpec(_AdapterSpec):
 
     kind = "claude"
     display_name = "Claude Code"
+    rich_answers = True
     supports_code_mode = True
     adapter = CLAUDE_ADAPTER
     command_env = CLAUDE_ACP_COMMAND_ENV
@@ -994,7 +1064,25 @@ class ClaudeChatSpec(_AdapterSpec):
         )
 
     def check_ready(self) -> None:
-        self._launch(self._adapter_env(os.environ))
+        env = self._adapter_env(os.environ)
+        self._launch(env)
+        self._check_version(env)
+
+    def _check_version(self, env: Mapping[str, str]) -> None:
+        """Refuse a Claude Code too old for the pinned adapter. For an adapter
+        or a ``CLAUDE_CODE_EXECUTABLE`` of the user's own, the adapter's error
+        says what to do. A version that cannot be read does not block."""
+        if not self._resolved().pinned or "CLAUDE_CODE_EXECUTABLE" in os.environ:
+            return
+        claude_bin = self._claude_bin()
+        version = outdated_version(claude_bin, env, CHAT_MIN_VERSION) if claude_bin else None
+        if version is not None:
+            raise ChatAgentUnavailableError(
+                self.kind,
+                CLAUDE_OUTDATED_HINT.format(
+                    minimum=version_text(CHAT_MIN_VERSION), version=version_text(version)
+                ),
+            )
 
     async def catalog_plan(self) -> ChatLaunchPlan:
         env = self._adapter_env(os.environ)
@@ -1004,7 +1092,7 @@ class ClaudeChatSpec(_AdapterSpec):
         return ChatLaunchPlan(argv=argv, env=env, cwd=home, process_cwd=home)
 
     async def prepare(self, target: LaunchTarget, options: ClaudeOptions) -> ChatLaunchPlan:
-        self.check_ready()  # fail before the launcher creates a worktree
+        self._launch(self._adapter_env(os.environ))  # fail before the launcher creates a worktree
         fake = self.uses_fake_agent()
         if options.code_mode and not fake:
             await self._launcher.check_code_mode(target, chat=True)
@@ -1042,6 +1130,7 @@ class ClaudeChatSpec(_AdapterSpec):
                 )
             ),
             ensure_argv=ensure,
+            check_start=functools.partial(self._check_version, env),
             sign_in=claude_sign_in_methods(
                 self._claude_bin(), spec.env, fake=self.uses_fake_agent()
             ),
@@ -1056,6 +1145,7 @@ class ClaudeChatSpec(_AdapterSpec):
             ),
             subagents=True,
             fork_at_answer=True,
+            sdk_allowed_tools=True,
         )
 
     def _claude_bin(self) -> str | None:
@@ -1092,6 +1182,7 @@ class CodexChatSpec(_AdapterSpec):
 
     kind = "codex"
     display_name = "Codex"
+    rich_answers = True
     adapter = CODEX_ADAPTER
     command_env = CODEX_ACP_COMMAND_ENV
     fake_flavor = "codex"
@@ -1141,6 +1232,10 @@ class CodexChatSpec(_AdapterSpec):
         spec = await self._launcher.build(target, options, session_id=None, require_auth=False)
         codex_bin = self._codex_bin()
         env = self._adapter_env(spec.env, codex_bin)
+        # Without it the adapter reports the mode nearest to the thread's own
+        # permissions and, until a mode is set, keeps their approval policy and
+        # reviewer: a required mode that looks applied already would not be.
+        env["INITIAL_AGENT_MODE"] = codex_mode(options)
         shared = False
         if codex_bin:
             bridge = await asyncio.get_running_loop().run_in_executor(
@@ -1168,6 +1263,7 @@ class CodexChatSpec(_AdapterSpec):
             subagents=True,
             fork_at_answer=True,
             fork_aside=True,
+            error_hints=CODEX_ERROR_HINTS,
         )
 
     def _shared_codex_path(
@@ -1521,12 +1617,21 @@ class CopilotChatSpec(_ChatSpecBase):
         # Before the launcher can create a worktree.
         argv = self._argv()
         fake = argv == fake_agent_argv(self.fake_flavor)
-        if options.sandbox and self._fixed_command() is None:
-            # Copilot 1.0.103+ honours it in ACP, also on session/load. The
-            # sandbox grants the session/new folder, not the process cwd.
-            argv.append("--sandbox")
-        cwd = await self._launcher.resolve_cwd(target, options)
         env = self._launcher.build_env(target)
+        error_text_hints: dict[str, str] = {}
+        if self._fixed_command() is None:
+            if options.sandbox:
+                # Copilot 1.0.103+ honours it in ACP, also on session/load. The
+                # sandbox grants the session/new folder, not the process cwd.
+                argv.append("--sandbox")
+            if options.fusion_tier is not None:
+                await self._launcher.check_fusion_version(env)
+                # Honoured on session/load too.
+                argv += copilot_fusion_args(options)
+                error_text_hints[COPILOT_TIER_REFUSED] = COPILOT_TIER_HINT.format(
+                    tier=options.fusion_tier.capitalize()
+                )
+        cwd = await self._launcher.resolve_cwd(target, options)
         return ChatLaunchPlan(
             argv=argv,
             env=env,
@@ -1547,6 +1652,7 @@ class CopilotChatSpec(_ChatSpecBase):
             ),
             client_meta=COPILOT_CLIENT_META if options.auto_scan else COPILOT_USER_CLIENT_META,
             wakes_after_turn=True,
+            error_text_hints=error_text_hints,
         )
 
 
@@ -2109,9 +2215,12 @@ def build_chat_agents(
     return specs
 
 
-def build_chat_capabilities(specs: Mapping[str, ChatAgentSpec]) -> dict[str, dict[str, bool]]:
+def build_chat_capabilities(
+    specs: Mapping[str, ChatAgentSpec], *, rich_answers: bool = True
+) -> dict[str, dict[str, bool]]:
     """``capabilities.chat`` for ``GET /api/version``: one entry per agent
-    kind that can start in the chat UI on this host."""
+    kind that can start in the chat UI on this host. ``rich_answers`` False
+    (the relay's kill switch) turns that key off for every kind."""
     caps: dict[str, dict[str, bool]] = {}
     for kind, spec in specs.items():
         try:
@@ -2119,6 +2228,7 @@ def build_chat_capabilities(specs: Mapping[str, ChatAgentSpec]) -> dict[str, dic
                 caps[kind] = {
                     "resume": spec.supports_resume,
                     "live": bool(getattr(spec, "live_sessions", False)),
+                    "rich_answers": rich_answers and bool(getattr(spec, "rich_answers", False)),
                     "code_mode": bool(getattr(spec, "supports_code_mode", False)),
                 }
         except Exception:

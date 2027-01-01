@@ -23,10 +23,19 @@ import { CopilotOptionsPanel } from './panels/CopilotOptionsPanel';
 import { CursorOptionsPanel } from './panels/CursorOptionsPanel';
 import { JunieOptionsPanel } from './panels/JunieOptionsPanel';
 import { PiOptionsPanel } from './panels/PiOptionsPanel';
+import { RichAnswersIcon } from './panels/RichAnswersIcon';
 import { SessionViewField } from './panels/SessionViewField';
+import { CheckboxField } from '../../../components/form/CheckboxField';
 import type { BaseBranchStatus } from './panels/BaseBranchPicker';
 import { WorktreeSection } from './panels/WorktreeSection';
-import { chatAgentKind, terminalUiOf, usesChatView, type ChatAgentKind } from './buildCreateRequest';
+import {
+  chatAgentKind,
+  richAnswersOf,
+  richAnswersOffered,
+  terminalUiOf,
+  usesChatView,
+  type ChatAgentKind,
+} from './buildCreateRequest';
 import { autoScanAgentOptions, autoScanBlocker, autoScanSources } from './autoScanSetup';
 import type { AutoScanSourcesView } from './useAutoScanSources';
 import type { AutoScanTemplatesView } from './useAutoScanTemplates';
@@ -80,6 +89,8 @@ interface ConfigStepProps {
   autoScanSources?: AutoScanSourcesView;
   /** The Auto Scan templates saved on the PC (newer agents only). */
   autoScanTemplates?: AutoScanTemplatesView;
+  /** The central server's `capabilities.rich_answers`; absent reads as off. */
+  richAnswersAllowed?: boolean;
 }
 
 export function modeTitle(
@@ -111,6 +122,18 @@ export function modeTitle(
       const id = customSessionTypeId(mode);
       return customTypes.find((type) => type.id === id)?.name ?? 'Terminal session';
     }
+  }
+}
+
+/** The wizard action that stores the "Rich answers (beta)" choice of a kind that has one. */
+function richAnswersAction(kind: ChatAgentKind, value: boolean): WizardAction | null {
+  switch (kind) {
+    case 'claude':
+      return { type: 'setClaudeFlag', bucket: 'claude', flag: 'richAnswers', value };
+    case 'codex':
+      return { type: 'setCodexRichAnswers', value };
+    default:
+      return null;
   }
 }
 
@@ -175,12 +198,19 @@ export function ConfigStep({
   capabilitiesPending = false,
   autoScanSources: sourcesView,
   autoScanTemplates,
+  richAnswersAllowed = false,
 }: ConfigStepProps) {
   const startHintId = useId();
   const chatKind = chatAgentKind(mode);
   const chat = chatSupport(capabilities, chatKind ?? 'claude');
   const usesChat = chatKind !== null && usesChatView(terminalUiOf(state, chatKind), chat);
   const canResume = usesChat && chat.kind === 'available' && chat.resume;
+  const richAnswers =
+    chatKind !== null &&
+    usesChat &&
+    richAnswersOffered(state, chatKind, capabilities, richAnswersAllowed)
+      ? richAnswersOf(state, chatKind)
+      : null;
   // A worktree needs a stored git workspace; a one-off path has no repo to branch.
   const showsGitOptions =
     selection.kind === 'stored' && workspace?.is_git === true && mode !== 'auto_scan';
@@ -259,6 +289,21 @@ export function ConfigStep({
         />
       )}
 
+      {richAnswers !== null && chatKind !== null && (
+        <div className="option-group">
+          <CheckboxField
+            label="Rich answers (beta)"
+            icon={<RichAnswersIcon />}
+            checked={richAnswers}
+            hint="The agent can add cards with figures, choices and buttons to its answers."
+            onChange={(value) => {
+              const action = richAnswersAction(chatKind, value);
+              if (action !== null) dispatch(action);
+            }}
+          />
+        </div>
+      )}
+
       {canResume && onContinueSession !== undefined && (
         <div className="option-group resume-entry">
           <div className="resume-entry-text">
@@ -327,6 +372,7 @@ export function ConfigStep({
         <CopilotOptionsPanel
           bucket={state.copilot}
           sandboxSupported={cliFeature(capabilities, 'copilot', 'sandbox')}
+          fusionSupported={cliFeature(capabilities, 'copilot', 'fusion_tier')}
           dispatch={dispatch}
         />
       )}

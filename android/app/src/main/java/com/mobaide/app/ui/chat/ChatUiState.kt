@@ -2,6 +2,7 @@ package com.mobaide.app.ui.chat
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.ImageBitmap
+import com.mobaide.app.data.chat.ChatCardViewState
 import com.mobaide.app.data.chat.ChatConfigOption
 import com.mobaide.app.data.chat.ChatFieldType
 import com.mobaide.app.data.chat.ChatFormField
@@ -61,6 +62,8 @@ data class ChatUiState(
     val queueBusy: Set<String> = emptySet(),
     /** Subagent id → its card as it was when this client sent Stop; Stop waits while the card is unchanged. */
     val stoppingSubagents: Map<String, ChatItem.Subagent> = emptyMap(),
+    /** Item id → the view state of its rich-answer card; an item with none has the empty state. */
+    val cards: Map<String, ChatCardViewState> = emptyMap(),
 ) {
     val status: String get() = if (sessionClosed) ChatStatus.STOPPED else state.status
 
@@ -104,14 +107,22 @@ data class ChatUiState(
 
     /**
      * The agent's predicted next prompt, while the chat can take it now: ready,
-     * live, not restarting, with no request card, no queued message and no picked image.
+     * live, not restarting, with no request card, no picked image and no queued message,
+     * except those that wait for the user after a restart.
      */
     val promptSuggestion: String?
         get() = state.promptSuggestions.firstOrNull()?.takeIf {
             live && !sessionClosed && !restarting && !startingNew && state.status == ChatStatus.READY &&
                 state.requests.isEmpty() &&
-                state.queue.isEmpty() && images.isEmpty() && !imagesLoading
+                (state.queue.isEmpty() || state.queueHeld) && images.isEmpty() && !imagesLoading
         }
+
+    /**
+     * "Send now" on a queued message: into the running turn, or at once when the queue
+     * waits for the user after a restart.
+     */
+    val canSendQueuedNow: Boolean
+        get() = if (running) state.steering else state.queueHeld && !sessionClosed && state.status == ChatStatus.READY
 
     /** Whether a draft of [text] (plus the picked images) can go out now. */
     fun canSend(text: String): Boolean = canAct && !imagesLoading && (text.isNotBlank() || images.isNotEmpty())

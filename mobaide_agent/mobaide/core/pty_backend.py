@@ -180,14 +180,16 @@ class WindowsPtyBackend:
     def wait_exit(self, timeout: float) -> int | None:
         import time
 
-        if self._process is None:
+        # Another thread can call close() meanwhile, which clears the attribute.
+        process = self._process
+        if process is None:
             return None
         deadline = time.monotonic() + timeout
-        while self._process.isalive():  # type: ignore[union-attr]
+        while process.isalive():  # type: ignore[attr-defined]
             if time.monotonic() >= deadline:
                 return None
             time.sleep(0.05)
-        return self._process.exitstatus  # type: ignore[union-attr]
+        return process.exitstatus  # type: ignore[attr-defined]
 
     def line_clear_keys(self) -> bytes | None:
         # cmd.exe edits its prompt with the console's line input, which has no

@@ -16,6 +16,12 @@ final class AgentSettingsRepository {
     private(set) var previewsSettingOffered = false
     /// The agent has the "Allow previews" switch and has sent its value.
     var offersPreviewsSetting: Bool { previewsSettingOffered && settings?.previews != nil }
+    /// The last probe found `capabilities.agent_settings.previews_strict`: the
+    /// switch also works in strict mode. Cleared with `settings`.
+    private(set) var previewsStrictOffered = false
+    /// The last probe found `capabilities.agent_settings.continue_interrupted_chats`.
+    /// Cleared with `settings`.
+    private(set) var continueChatsOffered = false
 
     @ObservationIgnored private let agentAPI: AgentAPI
     @ObservationIgnored private let agentEventBus: AgentEventBus
@@ -49,6 +55,8 @@ final class AgentSettingsRepository {
                 self?.settings = nil
                 self?.antigravityKeyOffered = false
                 self?.previewsSettingOffered = false
+                self?.previewsStrictOffered = false
+                self?.continueChatsOffered = false
             }
         })
     }
@@ -74,6 +82,8 @@ final class AgentSettingsRepository {
         )
         antigravityKeyOffered = found.antigravityKey
         previewsSettingOffered = found.previews
+        previewsStrictOffered = version.previewsStrictCapability
+        continueChatsOffered = version.continueInterruptedChatsCapability
         return found
     }
 
@@ -95,11 +105,21 @@ final class AgentSettingsRepository {
         return answer
     }
 
-    /// Turning previews off closes every preview of the agent.
+    /// Whether a chat whose turn a restart of the agent cut continues by itself.
     @discardableResult
-    func setPreviewsAllowed(_ allowed: Bool) async throws -> AgentSettingsResponse {
+    func setContinueInterruptedChats(_ enabled: Bool) async throws -> AgentSettingsResponse {
         let before = events
-        let answer = try await agentAPI.setPreviewsAllowed(allowed)
+        let answer = try await agentAPI.setContinueInterruptedChats(enabled: enabled)
+        if events == before { settings = answer }
+        return answer
+    }
+
+    /// Turning previews off closes every preview of the agent. In strict mode
+    /// the agent allows them only with `acceptUnencrypted`, after the user said so.
+    @discardableResult
+    func setPreviewsAllowed(_ allowed: Bool, acceptUnencrypted: Bool = false) async throws -> AgentSettingsResponse {
+        let before = events
+        let answer = try await agentAPI.setPreviewsAllowed(allowed, acceptUnencrypted: acceptUnencrypted)
         if events == before { settings = answer }
         return answer
     }

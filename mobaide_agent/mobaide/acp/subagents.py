@@ -21,6 +21,7 @@ is ignored, an unknown state counts as idle.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -45,6 +46,11 @@ _DRAFT_END = {
 }
 # Tool calls a child leaves running when it stops this way end with it.
 ENDED_TOOL_STATUS = {"cancelled": "cancelled", "error": "failed"}
+
+# The line that Claude Code stores above a subagent's answer, for the model.
+_TOOLS_USED_LINE = re.compile(
+    r"\A\s*<tools-used-before-summary>[^<\n]*</tools-used-before-summary>\s*"
+)
 
 ITEM_PREFIX = "sa:"
 DEFAULT_TITLE = "Subagent"
@@ -302,7 +308,7 @@ class Subagents:
         ):
             if text is None:
                 return None
-            result = nz.cap_text(text.strip(), RESULT_MAX)[0]
+            result = nz.cap_text(_TOOLS_USED_LINE.sub("", text).strip(), RESULT_MAX)[0]
             if result == sender.result:
                 return None
             sender.result = result

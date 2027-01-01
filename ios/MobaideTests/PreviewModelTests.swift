@@ -13,7 +13,11 @@ final class PreviewModelTests: XCTestCase {
 
     private let relayYes = PreviewTestStack.versionJSON(capabilities: #"{"preview":true}"#)
     private let relayNo = PreviewTestStack.versionJSON(capabilities: "{}")
-    private let agentYes = PreviewTestStack.versionJSON(capabilities: #"{"preview":true}"#)
+    private let agentYes = PreviewTestStack.versionJSON(
+        capabilities: #"{"preview":true,"agent_settings":{"previews":true,"previews_strict":true}}"#
+    )
+    /// Previews, but no way to allow them in strict mode.
+    private let agentBeforeConsent = PreviewTestStack.versionJSON(capabilities: #"{"preview":true}"#)
     private let agentNo = PreviewTestStack.versionJSON(capabilities: "{}")
     private let candidate = PreviewCandidate(port: 5173, process_name: "node", session_id: "s1")
 
@@ -22,12 +26,11 @@ final class PreviewModelTests: XCTestCase {
         StubURLProtocol.reset()
     }
 
-    private func makeModel(_ stack: PreviewTestStack, strict: Flag = Flag(), blocked: Flag = Flag()) -> PreviewModel {
+    private func makeModel(_ stack: PreviewTestStack, blocked: Flag = Flag()) -> PreviewModel {
         PreviewModel(
             repository: stack.repository,
             agentId: PreviewTestStack.agentId,
             sessionId: "s1",
-            agentStrict: { strict.value },
             accessBlocked: { blocked.value }
         )
     }
@@ -55,23 +58,22 @@ final class PreviewModelTests: XCTestCase {
     func testTheSheetShowsTheStateOfTheAgentAndItsPreviews() async throws {
         let grant = PreviewTestStack.grant("g1", port: 3000)
         let enabled = try list(enabled: true, candidates: [candidate], grants: [grant])
-        let cases: [(name: String, strict: Bool, agent: String, list: String?, expected: PreviewModel.Content)] = [
-            ("strict computer", true, agentYes, enabled, .strict),
-            ("older agent", false, agentNo, nil, .outdated),
-            ("switch off", false, agentYes, try list(enabled: false, reason: "previews_off"), .off),
-            ("strict reason", false, agentYes, try list(enabled: false, reason: "strict_mode"), .strict),
-            ("relay without previews", false, agentYes, try list(enabled: false, reason: "relay_unsupported"), .relayUnsupported),
-            ("unknown reason", false, agentYes, try list(enabled: false, reason: "brand_new"), .relayUnsupported),
-            ("enabled", false, agentYes, enabled, .ready(candidates: [candidate], grants: [grant])),
+        let strict = try list(enabled: false, reason: "strict_mode")
+        let cases: [(name: String, agent: String, list: String?, expected: PreviewModel.Content)] = [
+            ("older agent", agentNo, nil, .outdated),
+            ("switch off", agentYes, try list(enabled: false, reason: "previews_off"), .off),
+            ("strict mode", agentYes, strict, .strict(canAllow: true)),
+            ("strict mode, agent from before the consent", agentBeforeConsent, strict, .strict(canAllow: false)),
+            ("relay without previews", agentYes, try list(enabled: false, reason: "relay_unsupported"), .relayUnsupported),
+            ("unknown reason", agentYes, try list(enabled: false, reason: "brand_new"), .relayUnsupported),
+            ("enabled", agentYes, enabled, .ready(candidates: [candidate], grants: [grant])),
         ]
         for testCase in cases {
             StubURLProtocol.reset()
             StubURLProtocol.enqueue(status: 200, body: relayYes)
             StubURLProtocol.enqueue(status: 200, body: testCase.agent)
             if let body = testCase.list { StubURLProtocol.enqueue(status: 200, body: body) }
-            let strict = Flag()
-            strict.value = testCase.strict
-            let model = makeModel(PreviewTestStack(), strict: strict)
+            let model = makeModel(PreviewTestStack())
 
             await openSheet(model)
 
@@ -93,6 +95,24 @@ final class PreviewModelTests: XCTestCase {
         await openSheet(model)
 
         XCTAssertEqual(model.content, .ready(candidates: [candidate], grants: []))
+    }
+
+    func testAnAgentFromBeforeTheConsentIsAskedAgainAndAFailedProbeKeepsWhatIsKnown() async throws {
+        let model = makeModel(PreviewTestStack())
+        StubURLProtocol.enqueue(status: 200, body: relayYes)
+        StubURLProtocol.enqueue(status: 200, body: agentBeforeConsent)
+        StubURLProtocol.enqueue(status: 200, body: try list(enabled: false, reason: "strict_mode"))
+        await openSheet(model)
+        XCTAssertEqual(model.content, .strict(canAllow: false))
+
+        StubURLProtocol.enqueue(status: 502, body: #"{"detail":"Agent is offline"}"#)
+        await model.refresh()
+        XCTAssertEqual(model.content, .strict(canAllow: false))
+
+        // The user updated the agent and came back to the screen.
+        StubURLProtocol.enqueue(status: 200, body: agentYes)
+        await model.refresh()
+        XCTAssertEqual(model.content, .strict(canAllow: true))
     }
 
     func testOpenPreviewsFollowPreviewsChanged() async throws {
@@ -119,23 +139,28 @@ final class PreviewModelTests: XCTestCase {
         XCTAssertEqual(model.content, .off)
     }
 
-    func testTheMenuNeedsTheRelayAndChatLinksAlsoNeedTheAgentAndNoStrictMode() async {
+    func testTheMenuNeedsTheRelayAndChatLinksAlsoNeedTheAgentAndNoStrictReason() async throws {
         let link = URL(string: "http://localhost:5173/path?x=1")!
-        let cases: [(name: String, relay: String, agent: String?, strict: Bool, menu: Bool, links: Bool)] = [
-            ("relay without previews", relayNo, nil, false, false, false),
-            ("older agent", relayYes, agentNo, false, true, false),
-            ("strict computer", relayYes, agentYes, true, true, false),
-            ("both offer previews", relayYes, agentYes, false, true, true),
+        let strict = try list(enabled: false, reason: "strict_mode")
+        let cases: [(name: String, relay: String, agent: String?, list: String?, menu: Bool, links: Bool)] = [
+            ("relay without previews", relayNo, nil, nil, false, false),
+            ("older agent", relayYes, agentNo, nil, true, false),
+            ("strict mode without the consent", relayYes, agentYes, strict, true, false),
+            ("previews on", relayYes, agentYes, try list(enabled: true), true, true),
+            ("no list yet", relayYes, agentYes, nil, true, true),
         ]
         for testCase in cases {
             StubURLProtocol.reset()
             StubURLProtocol.enqueue(status: 200, body: testCase.relay)
             if let agent = testCase.agent { StubURLProtocol.enqueue(status: 200, body: agent) }
-            let strict = Flag()
-            strict.value = testCase.strict
-            let model = makeModel(PreviewTestStack(), strict: strict)
+            let stack = PreviewTestStack()
+            let model = makeModel(stack)
 
             await model.refresh()
+            if let body = testCase.list {
+                StubURLProtocol.enqueue(status: 200, body: body)
+                try await stack.repository.list(sessionId: "s1")
+            }
 
             XCTAssertEqual(model.menuVisible, testCase.menu, testCase.name)
             XCTAssertEqual(model.linksOffered, testCase.links, testCase.name)
@@ -206,6 +231,28 @@ final class PreviewModelTests: XCTestCase {
         XCTAssertNil(model.error, "the notice of the screen says why")
         XCTAssertNil(model.link)
         XCTAssertFalse(model.menuVisible)
+    }
+
+    func testARefusedStopNamesThePortUnlessThePreviewIsClosedAlready() async throws {
+        let model = makeModel(PreviewTestStack())
+        StubURLProtocol.enqueue(status: 200, body: relayYes)
+        StubURLProtocol.enqueue(status: 200, body: agentYes)
+        await model.refresh()
+        model.sheetOpen = true
+        let cases: [(status: Int, code: String, text: String?)] = [
+            (500, "internal", PreviewCopy.stopFailed(5173)),
+            (404, "grant_not_found", nil),
+        ]
+
+        for (status, code, text) in cases {
+            StubURLProtocol.enqueue(status: status, body: #"{"detail":{"code":"\#(code)","message":"No."}}"#)
+            StubURLProtocol.enqueue(status: 200, body: try list(enabled: true))
+            let asked = StubURLProtocol.requests.count
+            model.stop(PreviewTestStack.grant("g1", port: 5173))
+            await waitUntil { model.stoppingGrant == nil && StubURLProtocol.requests.count == asked + 2 }
+
+            XCTAssertEqual(model.error, text, code)
+        }
     }
 
     func testAChatLinkOpensItsPathInSafariAndThePollWaitsMeanwhile() async throws {

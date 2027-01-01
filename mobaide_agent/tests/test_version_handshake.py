@@ -14,6 +14,16 @@ from mobaide.relay.envelope import (
 )
 
 
+async def test_version_reports_no_rich_answers_while_the_relay_switch_is_off(app, client) -> None:
+    app.state.session_manager.rich_answers_allowed = False
+
+    response = await client.get("/api/version")
+
+    chat = response.json()["capabilities"]["chat"]
+    assert chat
+    assert {kind: caps["rich_answers"] for kind, caps in chat.items()} == dict.fromkeys(chat, False)
+
+
 async def test_get_version(client) -> None:
     response = await client.get("/api/version")
     assert response.status_code == 200
@@ -37,7 +47,7 @@ async def test_get_version(client) -> None:
             "codex": {"available": True, "auto_review": True},
             "antigravity": {"available": True},
             "opencode": {"available": True},
-            "copilot": {"available": True, "sandbox": True},
+            "copilot": {"available": True, "sandbox": True, "fusion_tier": True},
             "cursor": {"available": True},
             "junie": {"available": True},
             "pi": {"available": True},
@@ -76,15 +86,18 @@ async def test_get_version(client) -> None:
             "cleanup_kinds": ["claude", "codex", "antigravity", "opencode", "copilot", "cursor", "junie", "pi"],
         },
         "fs": {"dirs": True, "windows_paths": sys.platform == "win32"},
-        "agent_settings": {"keep_awake": True, "antigravity_key": True, "previews": True},
+        "agent_settings": {
+            "keep_awake": True, "antigravity_key": True, "previews": True, "previews_strict": True,
+            "continue_interrupted_chats": True,
+        },
         "chat": {
-            "claude": {"resume": True, "live": False, "code_mode": True},
-            "codex": {"resume": True, "live": sys.platform != "win32", "code_mode": False},
-            "opencode": {"resume": True, "live": False, "code_mode": True},
-            "copilot": {"resume": True, "live": False, "code_mode": False},
-            "cursor": {"resume": True, "live": False, "code_mode": False},
-            "junie": {"resume": True, "live": False, "code_mode": False},
-            "pi": {"resume": True, "live": False, "code_mode": True},
+            "claude": {"resume": True, "live": False, "code_mode": True, "rich_answers": True},
+            "codex": {"resume": True, "live": sys.platform != "win32", "code_mode": False, "rich_answers": True},
+            "opencode": {"resume": True, "live": False, "code_mode": True, "rich_answers": False},
+            "copilot": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "cursor": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "junie": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "pi": {"resume": True, "live": False, "code_mode": True, "rich_answers": False},
         },
         "preview": True,
     }
@@ -180,7 +193,7 @@ async def test_get_version_all_clis_missing_still_returns_200(
         "codex": {"available": False, "auto_review": True},
         "antigravity": {"available": False},
         "opencode": {"available": True},
-        "copilot": {"available": False, "sandbox": True},
+        "copilot": {"available": False, "sandbox": True, "fusion_tier": True},
         "cursor": {"available": False},
         "junie": {"available": False},
         "pi": {"available": False},
@@ -368,7 +381,7 @@ async def test_get_version_lists_copilot_even_when_it_is_not_installed(
 
     assert response.status_code == 200
     cli = response.json()["capabilities"]["cli"]
-    assert cli["copilot"] == {"available": False, "sandbox": True}
+    assert cli["copilot"] == {"available": False, "sandbox": True, "fusion_tier": True}
     assert cli["claude"] == {"available": True}
 
 

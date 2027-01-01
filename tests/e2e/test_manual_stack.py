@@ -225,7 +225,6 @@ def test_shutdown_save_keeps_a_concurrent_installers_record(tmp_path):
     # What the concurrent `ios --install-app` process wrote.
     on_disk = ms.default_state()
     on_disk["ios"]["installed_urls"] = {SIM_A: LOOPBACK_URL}
-    on_disk["ios"]["enrolled"] = {SIM_A: "agent-1"}
     ms.save_state(tmp_path, on_disk)
 
     # What `up` still holds: it synced the URL but never installed anything.
@@ -237,7 +236,6 @@ def test_shutdown_save_keeps_a_concurrent_installers_record(tmp_path):
 
     reloaded = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
     assert reloaded["ios"]["installed_urls"] == {SIM_A: LOOPBACK_URL}
-    assert reloaded["ios"]["enrolled"] == {SIM_A: "agent-1"}
     assert reloaded["ios"]["baked_url"] == LOOPBACK_URL  # up's own writes survive
 
 
@@ -304,6 +302,7 @@ def test_build_web_env_targets_the_stack_and_sanitizes(monkeypatch):
     monkeypatch.setenv("MOBAIDE_WEB_PROXY_TARGET", "http://stale:1")
     monkeypatch.setenv("MOBAIDE_WEB_DEV_LOGIN_EMAIL", "stale@test.local")
     monkeypatch.setenv("MOBAIDE_WEB_DEV_LOGIN_PASSWORD", "stale-pass")
+    monkeypatch.setenv("MOBAIDE_WEB_DEV_ENROL_CODE", "stale-code")
     monkeypatch.setenv("NODE_ENV", "production")
     monkeypatch.setenv("MOBAIDE_ENV", "test")
     state = {"email": "dev@test.local", "password": "Qwe>1234"}
@@ -312,6 +311,7 @@ def test_build_web_env_targets_the_stack_and_sanitizes(monkeypatch):
     assert env["MOBAIDE_WEB_PROXY_TARGET"] == "http://127.0.0.1:9123"
     assert env["MOBAIDE_WEB_DEV_LOGIN_EMAIL"] == "dev@test.local"
     assert env["MOBAIDE_WEB_DEV_LOGIN_PASSWORD"] == "Qwe>1234"
+    assert "MOBAIDE_WEB_DEV_ENROL_CODE" not in env
     assert "NODE_ENV" not in env
     assert "MOBAIDE_ENV" not in env
 
@@ -326,23 +326,19 @@ def test_open_web_client_is_best_effort(monkeypatch):
     monkeypatch.setattr(ms.sys, "platform", "linux")
     opened = []
     monkeypatch.setattr(ms.webbrowser, "open_new_tab", lambda url: opened.append(url) or True)
-    assert ms.open_web_client("http://localhost:5180") is True
+    ms.open_web_client(5180)
     assert opened == ["http://localhost:5180/login"]
 
     def explode(url):
         raise RuntimeError("no browser here")
 
     monkeypatch.setattr(ms.webbrowser, "open_new_tab", explode)
-    assert ms.open_web_client("http://localhost:5180") is False
+    ms.open_web_client(5180)  # must return normally
 
 
-def test_open_web_client_hands_the_browser_a_pairing_link_and_never_logs_it(
-    monkeypatch, capsys
-):
-    """On macOS `open` is used: webbrowser's osascript route can fail silently
-    from a background shell. The link holds a pairing secret."""
-    from mobaide.agent.pairing_qr import format_pairing_link
-
+def test_open_web_client_uses_open_on_macos(monkeypatch):
+    """webbrowser's osascript route can fail silently from a background shell;
+    `open` both opens the tab and brings the browser to the front."""
     monkeypatch.setattr(ms.sys, "platform", "darwin")
     calls = []
     monkeypatch.setattr(
@@ -350,13 +346,8 @@ def test_open_web_client_hands_the_browser_a_pairing_link_and_never_logs_it(
         lambda cmd, **_: calls.append(cmd) or argparse.Namespace(returncode=0),
     )
     monkeypatch.setattr(ms.webbrowser, "open_new_tab", lambda url: pytest.fail(url))
-    monkeypatch.setenv("MOBAIDE_AGENT_PAIR_WEB_ORIGIN", "http://localhost:5180")
-    link = format_pairing_link("MOBA2|a code with a secret")
-
-    assert ms.open_web_client("http://localhost:5180", "MOBA2|a code with a secret")
-    assert calls == [["open", link]]
-    shown = capsys.readouterr()
-    assert link.partition("#")[2] not in shown.out + shown.err
+    ms.open_web_client(5180)
+    assert calls == [["open", "http://localhost:5180/login"]]
 
 
 def test_build_agent_env_fake_voice_is_opt_in_and_sanitized(monkeypatch, tmp_path):
@@ -526,38 +517,24 @@ def test_agent_is_reused_only_when_the_stacks_device_can_reach_it():
     assert (before["agent_id"], removed) == (None, ["agent-1"])
 
 
-def test_each_app_gets_an_enrolment_code_once_for_each_agent(monkeypatch, tmp_path):
-    """A second code would ask the user to enrol a device that is enrolled. A
-    launch that failed used no code, so the next one gets one again."""
-    commands = []
+@pytest.mark.parametrize(
+    ("flags", "strict"),
+    [([], True), (["--compatible"], False)],
+)
+def test_up_agents_accept_only_encrypted_devices_unless_asked(tmp_path, flags, strict):
+    """The mode of an earlier run in the same prefix must not leak into this one,
+    and browsers stay allowed: `--web` needs them."""
+    from mobaide.secure_channel.store import SecureSettings, secure_channel_dir
 
-    def fake_cli(prefix, *cli_args):
-        commands.append((prefix, cli_args))
-        return "Pairing code (copy this entire line):\nMOBA2|code\n"
-
-    monkeypatch.setattr(ms, "agent_cli_output", fake_cli)
-    state = {**ms.default_state(), "agent_id": "agent-1"}
-
-    def code(device: str = SIM_A, launched: bool = True) -> str | None:
-        codes = []
-        ms.open_app(state, tmp_path, "ios", device,
-                    lambda code: codes.append(code) or launched)
-        return codes[0]
-
-    assert code() is None  # no stack runs
-    state["runtime"] = {"agent_pid": 1}
-    assert code(launched=False) == "MOBA2|code"
-    commands.clear()
-    assert code() == "MOBA2|code"
-    assert commands == [(tmp_path / ms.AGENT_DIR_NAME, ("devices", "add", "--no-wait"))]
-    assert code() is None
-    assert code(SIM_B) == "MOBA2|code"
-    state["agent_id"] = "agent-2"
-    assert code() == "MOBA2|code"
-    # `up --unpaired`: the app pairs that agent itself.
-    state["agent_id"] = "agent-3"
-    state["runtime"]["unpaired_prefix"] = "x"
-    assert code() is None
+    args = ms.build_parser().parse_args(["up", *flags])
+    stored = SecureSettings(secure_channel_dir(tmp_path))
+    for earlier in (None, not strict):
+        if earlier is not None:
+            stored.set_strict_mode(earlier)
+        ms.set_agent_mode(tmp_path, strict=ms.wants_strict_mode(args), allow_previews=False)
+        settings = SecureSettings(secure_channel_dir(tmp_path))
+        assert settings.strict_mode is strict
+        assert settings.refuse_browsers is False
 
 
 def _record_calls(monkeypatch) -> list:
@@ -808,30 +785,46 @@ def test_runtime_version_orders_numerically():
     assert sorted(ids, key=ms._runtime_version, reverse=True)[0].endswith("iOS-26-0")
 
 
-def test_android_launch_command_survives_the_device_shell(monkeypatch):
+def test_android_enrolment_code_survives_the_shell_and_never_reaches_a_log(
+    monkeypatch, capsys
+):
     """The device's sh reads the line from stdin: the default password's `>`
     and the `|` of a code must stay inside a quoted word. No argument of adb
-    holds them, because adbd logs its arguments."""
-    state = ms.default_state()
+    holds them, because adbd logs its arguments. `am` can echo the code."""
+    code = "MOBA2|http://127.0.0.1:9000||fp|1|key|secret-0f3a|agent-id"
     sent = []
 
     def fake_tool(cmd, *, stdin_text):
         sent.append((cmd, stdin_text))
-        return ms.subprocess.CompletedProcess(cmd, 0, "", "")
+        return ms.subprocess.CompletedProcess(cmd, 1, "", f"adb failed: {stdin_text}")
 
     monkeypatch.setattr(ms, "_run_tool", fake_tool)
     emulator = SimpleNamespace(adb="adb", serial="emulator-5554")
-    assert ms.launch_android_app(
-        emulator, state, pairing_code="MOBA2|http://127.0.0.1:9000|n-1")
+    state = ms.default_state()
+    assert ms.launch_android_app(emulator, state, code) is False
     ((command, line),) = sent
     assert command == ["adb", "-s", "emulator-5554", "shell"]
     words = shlex.split(line)
-    assert words[words.index(ms.ANDROID_DEV_PAIRING_CODE_EXTRA) + 1] == (
-        "MOBA2|http://127.0.0.1:9000|n-1")
+    assert words[words.index(ms.ANDROID_DEV_ENROL_CODE_EXTRA) + 1] == code
     assert words[words.index(ms.ANDROID_DEV_LOGIN_PASSWORD_EXTRA) + 1] == "Qwe>1234"
     assert words[words.index(ms.ANDROID_DEV_LOGIN_EMAIL_EXTRA) + 1] == ms.DEFAULT_EMAIL
     assert words[words.index("-n") + 1] == "com.mobaide.app/.MainActivity"
     assert {"-S", "--activity-clear-task"} <= set(words)
+    shown = capsys.readouterr()
+    assert "secret-0f3a" not in shown.out + shown.err
+    assert ms.ANDROID_DEV_ENROL_CODE_EXTRA not in shlex.split(ms.android_launch_command(state))
+
+
+@pytest.mark.parametrize("flags,expected", [
+    ([], True),
+    (["--all"], True),
+    (["--no-enrol"], False),
+    (["--compatible"], True),
+    (["--unpaired"], False),
+])
+def test_up_enrols_its_clients_only_with_a_paired_agent(flags, expected):
+    args = ms.build_parser().parse_args(["up", *flags])
+    assert ms.wants_auto_enrol(args) is expected
 
 
 def test_dev_login_keys_match_the_apps():
@@ -842,9 +835,12 @@ def test_dev_login_keys_match_the_apps():
     swift = (root / "ios/Mobaide/UI/Onboarding/LoginScreen.swift").read_text(encoding="utf-8")
     assert f'"{ms.ANDROID_DEV_LOGIN_EMAIL_EXTRA}"' in kotlin
     assert f'"{ms.ANDROID_DEV_LOGIN_PASSWORD_EXTRA}"' in kotlin
-    assert f'"{ms.ANDROID_DEV_PAIRING_CODE_EXTRA}"' in kotlin
     assert f'"{ms.IOS_DEV_LOGIN_EMAIL_ARG.lstrip("-")}"' in swift
     assert f'"{ms.IOS_DEV_LOGIN_PASSWORD_ARG.lstrip("-")}"' in swift
+    enrolment = (root / "ios/Mobaide/Data/SecureChannel/DevEnrolment.swift").read_text(
+        encoding="utf-8")
+    assert f'"{ms.ANDROID_DEV_ENROL_CODE_EXTRA}"' in kotlin
+    assert f'"{ms.IOS_DEV_ENROL_CODE_ARG.lstrip("-")}"' in enrolment
 
 
 def test_ios_pairing_code_reaches_the_app_at_launch_and_never_the_log(

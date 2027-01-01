@@ -2,12 +2,22 @@
   "components": {
     "schemas": {
       "AgentSettingsResponse": {
-        "description": "``GET /api/agent/settings``, every settings write, and the\n``agent_settings.changed`` event payload. ``antigravity`` is null on\nan agent without the key store, ``previews`` on an agent without\ndev-server previews.",
+        "description": "``GET /api/agent/settings``, every settings write, and the\n``agent_settings.changed`` event payload. ``antigravity`` is null on\nan agent without the key store, ``previews`` on an agent without\ndev-server previews, ``continue_interrupted_chats`` on an agent that does\nnot reopen chats (``RESTORE_CHAT_SESSIONS=false``).",
         "properties": {
           "antigravity": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/AntigravityKeyStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "continue_interrupted_chats": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContinueInterruptedChatsStatus"
               },
               {
                 "type": "null"
@@ -59,6 +69,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/AntigravityKeyStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "continue_interrupted_chats": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContinueInterruptedChatsStatus"
               },
               {
                 "type": "null"
@@ -1532,6 +1552,34 @@
         "title": "CodexScanOptionsModel",
         "type": "object"
       },
+      "ContinueInterruptedChatsRequest": {
+        "description": "``PUT /api/agent/settings/continue_interrupted_chats``: after a short\nrestart of the agent, a chat whose turn was cut sends one message to\ncontinue it, or waits for the user.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "ContinueInterruptedChatsRequest",
+        "type": "object"
+      },
+      "ContinueInterruptedChatsStatus": {
+        "description": "The \"Continue interrupted chats after a restart\" switch. Off by default:\na continue uses tokens, and a command that was cut can run again.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "ContinueInterruptedChatsStatus",
+        "type": "object"
+      },
       "CopilotOptionsModel": {
         "description": "Wire DTO for GitHub Copilot CLI launch options (see :class:`CopilotOptions`).",
         "properties": {
@@ -1561,6 +1609,22 @@
               }
             ],
             "title": "Branch Name"
+          },
+          "fusion_tier": {
+            "anyOf": [
+              {
+                "enum": [
+                  "standard",
+                  "high",
+                  "max"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fusion Tier"
           },
           "sandbox": {
             "default": false,
@@ -1841,6 +1905,17 @@
               }
             ],
             "title": "Resolved Name"
+          },
+          "rich_answers": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rich Answers"
           },
           "rows": {
             "default": 24,
@@ -4341,8 +4416,13 @@
         "type": "object"
       },
       "PreviewsSettingsRequest": {
-        "description": "``PUT /api/agent/settings/previews``: allow dev-server previews on this\ncomputer, or turn them off and close every open preview.",
+        "description": "``PUT /api/agent/settings/previews``: allow dev-server previews on this\ncomputer, or turn them off and close every open preview. In strict mode,\n``allowed: true`` needs ``accept_unencrypted: true``: the user accepts that\npreview pages pass the relay without end-to-end encryption.",
         "properties": {
+          "accept_unencrypted": {
+            "default": false,
+            "title": "Accept Unencrypted",
+            "type": "boolean"
+          },
           "allowed": {
             "title": "Allowed",
             "type": "boolean"
@@ -4355,7 +4435,7 @@
         "type": "object"
       },
       "PreviewsSettingsStatus": {
-        "description": "The \"Allow previews\" switch. On by default: each grant still needs\nan explicit user action for its port.",
+        "description": "The \"Allow previews\" switch, with the value of the current mode. In\ncompatible mode it is on by default: each grant still needs an explicit\nuser action for its port. In strict mode it is off until the user accepts\nthat preview pages are not end-to-end encrypted.",
         "properties": {
           "allowed": {
             "title": "Allowed",
@@ -5925,6 +6005,47 @@
           }
         },
         "summary": "Put Antigravity Use For",
+        "tags": [
+          "agent-settings"
+        ]
+      }
+    },
+    "/api/agent/settings/continue_interrupted_chats": {
+      "put": {
+        "operationId": "put_continue_interrupted_chats_api_agent_settings_continue_interrupted_chats_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContinueInterruptedChatsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSettingsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Continue Interrupted Chats",
         "tags": [
           "agent-settings"
         ]

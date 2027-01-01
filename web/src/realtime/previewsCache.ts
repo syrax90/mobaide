@@ -18,6 +18,19 @@ import {
 
 /** The last `previews.changed` of each agent, per cache. */
 const lastEvent = new WeakMap<QueryClient, Map<string, PreviewsChanged>>();
+const listeners = new Set<() => void>();
+
+/** Why the agent says previews are off; `undefined` while they are on or before its first event. */
+export function lastPreviewsReason(client: QueryClient, agentId: string): string | undefined {
+  return lastEvent.get(client)?.get(agentId)?.reason;
+}
+
+export function subscribePreviewsReason(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
 
 function withEvent(answer: PreviewsResponse, event: PreviewsChanged): PreviewsResponse {
   const { enabled, reason, grants } = event;
@@ -35,6 +48,9 @@ export function applyPreviewsSnapshot(
   const byAgent = lastEvent.get(client) ?? new Map<string, PreviewsChanged>();
   byAgent.set(agentId, event);
   lastEvent.set(client, byAgent);
+  listeners.forEach((listener) => {
+    listener();
+  });
   client.setQueriesData<PreviewsResponse>(
     { queryKey: queryKeys.previewsOfAgent(agentId) },
     (current) => (current === undefined ? undefined : withEvent(current, event)),

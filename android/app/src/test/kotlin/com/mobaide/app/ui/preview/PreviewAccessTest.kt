@@ -11,7 +11,7 @@ import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.dto.PreviewsChangedPayload
 import com.mobaide.app.data.network.dto.PreviewsResponse
-import com.mobaide.app.data.repository.AgentRepository
+import com.mobaide.app.data.repository.AgentPreviewSupport
 import com.mobaide.app.data.repository.PreviewRepository
 import com.mobaide.app.data.securechannel.AgentSecurityState
 import com.mobaide.app.data.securechannel.SecureRequestInterceptor
@@ -48,13 +48,12 @@ class PreviewAccessTest {
         val repository = mockk<PreviewRepository> {
             every { state } returns MutableStateFlow(PreviewsChangedPayload(enabled = true))
             coEvery { relaySupported() } returns true
-            coEvery { agentSupported() } answers { answer(true) }
+            coEvery { agentSupport() } answers { answer(AgentPreviewSupport(offered = true, strictOptIn = true)) }
             coEvery { list(any()) } answers { answer(PreviewsResponse(enabled = true)) }
         }
         val viewModel = PreviewViewModel(
             SavedStateHandle(mapOf("sessionId" to "s-1")),
             repository,
-            mockk<AgentRepository> { every { observeAgents() } returns MutableStateFlow(emptyList()) },
             mockk<TokenStore> { every { getAgentId() } returns "a1b2c3d4e5f6" },
         )
         composeRule.setContent {

@@ -56,6 +56,8 @@ function restoreClaudeBucket(
     terminalUi: bucketId === 'claude' ? saved.terminalUi : base.terminalUi,
     // Claude Code only, like the Terminal UI toggle it goes with.
     codeMode: bucketId === 'claude' ? saved.codeMode : base.codeMode,
+    // Auto Scan never sends it (PROTOCOL.md "Rich answers").
+    richAnswers: bucketId === 'claude' ? saved.richAnswers : base.richAnswers,
   };
   // Display-only clamp, and the one place web improves on mobile: the effort
   // ladder narrows with the model, and both mobile clients restore the stored
@@ -89,6 +91,7 @@ export function applyLaunchPrefs(base: WizardState, prefs: LaunchPrefs): WizardS
             autoReview: prefs.codex.autoReview,
             reasoningEffort: prefs.codex.reasoningEffort,
             terminalUi: prefs.codex.terminalUi,
+            richAnswers: prefs.codex.richAnswers,
           },
     antigravity:
       antigravity === null
@@ -118,6 +121,7 @@ export function applyLaunchPrefs(base: WizardState, prefs: LaunchPrefs): WizardS
         : {
             allowAll: prefs.copilot.allowAll,
             sandbox: prefs.copilot.sandbox,
+            fusionTier: prefs.copilot.fusionTier,
             terminalUi: prefs.copilot.terminalUi,
           },
     cursor:
@@ -156,6 +160,7 @@ function claudePrefsFrom(bucket: ClaudeBucket): ClaudeLaunchPrefs {
     focusMode: bucket.focusMode,
     terminalUi: bucket.terminalUi,
     codeMode: bucket.codeMode,
+    richAnswers: bucket.richAnswers,
   };
 }
 
@@ -194,6 +199,7 @@ export function launchPrefsFromState(
           autoReview: state.codex.autoReview,
           reasoningEffort: state.codex.reasoningEffort,
           terminalUi: state.codex.terminalUi,
+          richAnswers: state.codex.richAnswers,
         },
       };
     case 'antigravity':
@@ -221,6 +227,7 @@ export function launchPrefsFromState(
         prefs: {
           allowAll: state.copilot.allowAll,
           sandbox: state.copilot.sandbox,
+          fusionTier: state.copilot.fusionTier,
           terminalUi: state.copilot.terminalUi,
         },
       };

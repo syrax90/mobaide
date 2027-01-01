@@ -8,6 +8,7 @@ import {
   type AntigravityKeyStatus,
   type AntigravityKeyUse,
 } from '../../protocol/dto/agentSettings';
+import { AgentSettingsSection } from './AgentSettingsSection';
 import {
   useAntigravityKeyRemove,
   useAntigravityKeySave,
@@ -16,7 +17,7 @@ import {
 
 /** Android `AntigravityKeyCopy` and iOS `AntigravityKeyCopy` hold the same text. */
 export const ANTIGRAVITY_KEY_COPY = {
-  title: 'Antigravity',
+  title: 'Antigravity API key',
   description:
     "Use a Gemini API key instead of your Google login. Every token is billed to the key's Google Cloud project.",
   noKey: 'No key saved',
@@ -35,7 +36,7 @@ export const ANTIGRAVITY_KEY_COPY = {
   removeText: 'Antigravity uses your Google login everywhere again.',
   remove: 'Remove',
   useForHeader: 'Use the key for',
-  useForDisabled: 'Save a key to turn these on.',
+  useForNone: 'Choose at least one. Until then, Antigravity uses your Google login.',
   useFor: {
     chat: 'Chats',
     terminal: 'Terminal sessions',
@@ -75,7 +76,7 @@ export function AntigravityKeySetting({
   agentName: string;
   status: AntigravityKeyStatus;
 }) {
-  const titleId = useId();
+  const useForTitleId = useId();
   const confirmTitleId = useId();
   const save = useAntigravityKeySave(agentId);
   const remove = useAntigravityKeyRemove(agentId);
@@ -133,11 +134,8 @@ export function AntigravityKeySetting({
   else if (useFor.isError) sectionError = agentMessage(useFor.error, saveFailed);
 
   return (
-    <section className="agent-settings-section" aria-labelledby={titleId}>
-      <h3 className="agent-settings-title" id={titleId}>
-        {ANTIGRAVITY_KEY_COPY.title}
-      </h3>
-      <p>{ANTIGRAVITY_KEY_COPY.description}</p>
+    <AgentSettingsSection title={ANTIGRAVITY_KEY_COPY.title}>
+      <p className="field-hint">{ANTIGRAVITY_KEY_COPY.description}</p>
       <p role="status">{keySaved ? ANTIGRAVITY_KEY_COPY.keySaved : ANTIGRAVITY_KEY_COPY.noKey}</p>
 
       {formOpen ? (
@@ -207,25 +205,29 @@ export function AntigravityKeySetting({
         </p>
       )}
 
-      <div className="agent-settings-group" role="group" aria-labelledby={`${titleId}-use-for`}>
-        <p className="agent-settings-group-title" id={`${titleId}-use-for`}>
-          {ANTIGRAVITY_KEY_COPY.useForHeader}
-        </p>
-        {!keySaved && <p className="field-hint">{ANTIGRAVITY_KEY_COPY.useForDisabled}</p>}
-        {ANTIGRAVITY_KEY_USES.map((use) => (
-          <CheckboxField
-            key={use}
-            label={ANTIGRAVITY_KEY_COPY.useFor[use]}
-            {...(use === 'terminal' ? { hint: ANTIGRAVITY_KEY_COPY.terminalHint } : {})}
-            {...(use === 'auto_scan' ? { hint: ANTIGRAVITY_KEY_COPY.autoScanHint } : {})}
-            checked={keySaved && shownUseFor.includes(use)}
-            disabled={!keySaved || busy}
-            onChange={(on) => {
-              toggle(use, on);
-            }}
-          />
-        ))}
-      </div>
+      {keySaved && (
+        <div className="agent-settings-group" role="group" aria-labelledby={useForTitleId}>
+          <p className="agent-settings-group-title" id={useForTitleId}>
+            {ANTIGRAVITY_KEY_COPY.useForHeader}
+          </p>
+          {shownUseFor.length === 0 && (
+            <p className="field-hint">{ANTIGRAVITY_KEY_COPY.useForNone}</p>
+          )}
+          {ANTIGRAVITY_KEY_USES.map((use) => (
+            <CheckboxField
+              key={use}
+              label={ANTIGRAVITY_KEY_COPY.useFor[use]}
+              {...(use === 'terminal' ? { hint: ANTIGRAVITY_KEY_COPY.terminalHint } : {})}
+              {...(use === 'auto_scan' ? { hint: ANTIGRAVITY_KEY_COPY.autoScanHint } : {})}
+              checked={shownUseFor.includes(use)}
+              disabled={busy}
+              onChange={(on) => {
+                toggle(use, on);
+              }}
+            />
+          ))}
+        </div>
+      )}
 
       {sectionError !== null && (
         <p className="agent-settings-error" role="alert">
@@ -269,6 +271,6 @@ export function AntigravityKeySetting({
           </div>
         </Modal>
       )}
-    </section>
+    </AgentSettingsSection>
   );
 }

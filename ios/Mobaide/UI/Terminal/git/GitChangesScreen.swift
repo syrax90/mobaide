@@ -387,12 +387,13 @@ private struct GitChangesContent: View {
                 }
             } header: {
                 HStack {
-                    PixelSectionHeader("Resolved")
+                    Text("Resolved").sectionHeading()
                     Spacer()
                     Text("\(paths.count)")
                         .chromeText()
                         .foregroundStyle(colors.textMuted)
                 }
+                .pixelPinnedHeader()
             }
         }
     }
@@ -485,7 +486,7 @@ private struct GitChangesContent: View {
 
     private func sectionHeader(_ section: GitChangesSection) -> some View {
         HStack {
-            PixelSectionHeader(section.title)
+            Text(section.title).sectionHeading()
             Spacer()
             Text("\(section.rows.count)")
                 .chromeText()
@@ -502,6 +503,7 @@ private struct GitChangesContent: View {
                 .accessibilityLabel("\(action.label) \(section.title)")
             }
         }
+        .pixelPinnedHeader()
     }
 
     private func headerCard(repo: GitRepoInfo, cwd: String?) -> some View {

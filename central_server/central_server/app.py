@@ -34,6 +34,8 @@ from .marketing.loader import (
     render_agent_pages,
     render_auto_scan,
     render_landing,
+    render_localhost_preview,
+    render_rich_answers,
     render_robots,
     render_sitemap,
     render_voice_input,
@@ -560,6 +562,12 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
     app.state.auto_scan_html = render_auto_scan(
         _site_origin, app.state.web_app_origin, app.state.asset_version
     )
+    app.state.localhost_preview_html = render_localhost_preview(
+        _site_origin, app.state.web_app_origin, app.state.asset_version
+    )
+    app.state.rich_answers_html = render_rich_answers(
+        _site_origin, app.state.web_app_origin, app.state.asset_version
+    )
     app.state.agent_pages_html = render_agent_pages(
         _site_origin, app.state.web_app_origin, app.state.asset_version
     )
@@ -570,6 +578,8 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
             "/": app.state.marketing_html,
             "/voice-input": app.state.voice_input_html,
             "/auto-scan": app.state.auto_scan_html,
+            "/localhost-preview": app.state.localhost_preview_html,
+            "/rich-answers": app.state.rich_answers_html,
             **{
                 f"/agents/{slug}": html
                 for slug, html in app.state.agent_pages_html.items()
@@ -668,8 +678,12 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
             "server_version": __version__,
             "protocol_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
             "min_client_version": MIN_CLIENT_PROTOCOL_VERSION,
+            # "rich_answers": the kill switch of cards in chat answers.
             # "preview": the launch route and preview hosts are on.
-            "capabilities": {"preview": True} if app.state.config.preview_on else {},
+            "capabilities": {
+                "rich_answers": app.state.config.rich_answers_enabled,
+                **({"preview": True} if app.state.config.preview_on else {}),
+            },
             # The browser SPA needs these to initialise Google Identity Services
             # and Sign in with Apple JS, and it has no build-time config channel.
             # A client id for a public client is not a secret: both providers

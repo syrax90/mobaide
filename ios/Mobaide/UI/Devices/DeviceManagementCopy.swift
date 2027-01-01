@@ -183,11 +183,16 @@ enum SecureDevicesCopy {
 
     static let strictMode = "Encrypted devices only"
     static let strictModeHint = "This computer refuses every connection that is not encrypted end to end."
+    static let strictModeHintWithPreviews =
+        "This computer refuses every connection that is not encrypted end to end, "
+        + "except the previews that you allowed."
     static let strictOnTitle = "Turn on encrypted devices only?"
     /// The name of an account device without one, as on the Devices screen.
     static let unnamedDevice = "Unnamed device"
     /// A device can turn strict mode on, but not off.
     static let strictOffAtComputer = "Only the computer can turn it off: run mobaide-agent mode compatible there."
+    static let strictPreviewsNeedConsent =
+        "Previews of dev servers stop working for this computer, unless you allow them for encrypted devices only."
     static let strictPreviewsStop = "Previews of dev servers stop working for this computer."
     static let turnOn = "Turn on"
     static let turnOnKeepBrowsers = "Turn on, keep browsers"
@@ -274,11 +279,13 @@ enum WaitingOrdersCopy {
 
     static func signOutOrders(_ count: Int) -> String {
         count == 1
-            ? "1 order has not reached your computers. It is lost when you log out."
-            : "\(count) orders have not reached your computers. They are lost when you log out."
+            ? "1 order has not reached your computers. This device sends it only after you log in to this account "
+                + "here again."
+            : "\(count) orders have not reached your computers. This device sends them only after you log in to this "
+                + "account here again."
     }
 
-    /// What the sign-out question adds after its body while orders wait; nil with none.
+    /// What the sign-out question says while orders wait; nil with none.
     static func signOutAddition(_ count: Int) -> String? {
         count > 0 ? signOutOrders(count) + " " + signOutOtherWay : nil
     }

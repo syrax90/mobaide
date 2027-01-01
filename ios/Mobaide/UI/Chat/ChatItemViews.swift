@@ -14,15 +14,21 @@ struct ChatItemRow: View, Equatable {
     var forkable = false
     var forkEnabled = true
     var forkingHere = false
+    /// The view state of the item's card; nil for an item with no card.
+    var cardState: ChatCardState? = nil
+    /// The chat can send a card's tap now.
+    var cardsEnabled = false
     let onToggle: () -> Void
     let onRestart: () -> Void
     var onFork: () -> Void = {}
+    var onCardPress: (ChatCard, String) -> Void = { _, _ in }
 
     nonisolated static func == (lhs: ChatItemRow, rhs: ChatItemRow) -> Bool {
         lhs.item == rhs.item && lhs.streaming == rhs.streaming && lhs.expanded == rhs.expanded
             && lhs.waitingForApproval == rhs.waitingForApproval && lhs.canRestart == rhs.canRestart
             && lhs.forkable == rhs.forkable && lhs.forkEnabled == rhs.forkEnabled
-            && lhs.forkingHere == rhs.forkingHere
+            && lhs.forkingHere == rhs.forkingHere && lhs.cardState === rhs.cardState
+            && lhs.cardsEnabled == rhs.cardsEnabled
     }
 
     var body: some View {
@@ -41,13 +47,24 @@ struct ChatItemRow: View, Equatable {
         case .thought(let text):
             ChatThoughtRow(id: item.id, text: text, streaming: streaming, expanded: expanded, onToggle: onToggle)
         case .tool(let tool):
-            ChatToolRow(
-                id: item.id,
-                tool: tool,
-                expanded: expanded,
-                waitingForApproval: waitingForApproval,
-                onToggle: onToggle
-            )
+            if let card = tool.card, let cardState {
+                ChatCardView(
+                    itemId: item.id,
+                    card: card,
+                    text: tool.cardText,
+                    state: cardState,
+                    enabled: cardsEnabled,
+                    onPress: { onCardPress(card, $0) }
+                )
+            } else {
+                ChatToolRow(
+                    id: item.id,
+                    tool: tool,
+                    expanded: expanded,
+                    waitingForApproval: waitingForApproval,
+                    onToggle: onToggle
+                )
+            }
         case .notice(let severity, let title, let text):
             ChatNoticeRow(severity: severity, title: title, text: text)
         case .compaction(let status, let text):

@@ -36,6 +36,9 @@ class _Flags:
     def __init__(self) -> None:
         self.strict = False
         self.enrolled = False
+        # The stored "Allow previews" choice of each mode.
+        self.allowed = True
+        self.allowed_strict = False
 
 
 def _ipv6_loopback() -> bool:
@@ -94,13 +97,14 @@ async def previews(flags, clock):
     events: list[tuple[str, dict]] = []
     service = PreviewService(
         agent_port=AGENT_PORT,
+        allowed=lambda strict: flags.allowed_strict if strict else flags.allowed,
         strict_mode=lambda: flags.strict,
         enrolled_devices=lambda: flags.enrolled,
         publish=lambda kind, payload: events.append((kind, payload)),
         clock=clock,
         wall=lambda: clock.now + 1_700_000_000,
     )
-    service.set_relay_supported(True)
+    service.set_relay_supported(True, strict=True)
     service.events = events
     yield service
     await service.shutdown()
@@ -209,7 +213,7 @@ class TestCreate:
         ("setup", "status", "code"),
         [
             (lambda s, f: setattr(f, "strict", True), 403, "strict_mode"),
-            (lambda s, f: s.set_allowed(False), 403, "previews_off"),
+            (lambda s, f: setattr(f, "allowed", False), 403, "previews_off"),
             (lambda s, f: s.set_relay_supported(False), 409, "relay_unsupported"),
         ],
         ids=["strict", "switch off", "relay without previews"],
@@ -222,12 +226,39 @@ class TestCreate:
 
         assert (refused.value.status, refused.value.code) == (status, code)
 
-    async def test_strict_mode_wins_over_the_other_reasons(self, previews, flags):
-        previews.set_allowed(False)
-        previews.set_relay_supported(False)
+    @pytest.mark.parametrize(
+        ("consent", "relay", "relay_strict", "reason"),
+        [
+            (False, True, True, "strict_mode"),
+            (False, False, False, "strict_mode"),
+            (True, True, True, None),
+            (True, True, False, "strict_mode"),
+            (True, False, False, "relay_unsupported"),
+        ],
+        ids=[
+            "no consent", "no consent, relay without previews", "consent",
+            "consent, relay that refuses a strict agent", "consent, relay without previews",
+        ],
+    )
+    async def test_a_strict_agent_opens_a_grant_only_with_the_consent_and_a_relay_that_takes_it(
+        self, previews, flags, servers, consent, relay, relay_strict, reason
+    ):
+        port = await servers()
         flags.strict = True
+        # The switch of compatible mode is on, and never counts as the consent.
+        assert flags.allowed is True
+        flags.allowed_strict = consent
+        previews.set_relay_supported(relay, strict=relay_strict)
 
-        assert previews.reason() == "strict_mode"
+        if reason is None:
+            await previews.create(port, None)
+        else:
+            with pytest.raises(PreviewError) as refused:
+                await previews.create(port, None)
+            assert refused.value.code == reason
+
+        assert previews.reason() == reason
+        assert [grant.port for grant in previews.public_grants()] == ([port] if reason is None else [])
 
     async def test_a_mode_that_cannot_be_read_counts_as_strict(self, servers):
         def broken() -> bool:
@@ -247,7 +278,7 @@ class TestClose:
         ("turn_off", "reason"),
         [
             (lambda s, f: setattr(f, "strict", True), "strict_mode"),
-            (lambda s, f: s.set_allowed(False), "previews_off"),
+            (lambda s, f: setattr(f, "allowed", False), "previews_off"),
             (lambda s, f: s.set_relay_supported(False), "relay_unsupported"),
         ],
         ids=["strict", "switch off", "relay without previews"],
@@ -375,7 +406,7 @@ class TestCandidates:
         assert failed.candidates == []
         assert scans == [4242, 4242]
 
-    async def test_previews_that_are_off_list_no_candidates(self, previews, monkeypatch):
+    async def test_previews_that_are_off_list_no_candidates(self, previews, flags, monkeypatch):
         monkeypatch.setattr(
             preview_service, "listening_ports", lambda pid, *, agent_port: [(5173, "node")]
         )
@@ -384,7 +415,7 @@ class TestCandidates:
             return 4242
 
         previews._session_pid = session_pid
-        previews.set_allowed(False)
+        flags.allowed = False
 
         status = await previews.status("s1")
 

@@ -241,7 +241,7 @@ class PermissionActionReceiverTest {
             "This computer accepts only encrypted devices." to
                 "This computer accepts only encrypted devices. " +
                 "Approve this device from a phone that this computer already accepts. " +
-                "Or run mobaide-agent devices add on the computer and scan the code.",
+                "Or run mobaide-agent devices add on the computer (on Windows, as administrator) and scan the code.",
             "Agent is offline" to "Your computer is offline. Tap to open.",
         )) {
             showAlertFor(OLDER)

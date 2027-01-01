@@ -16,7 +16,10 @@ enum PreviewCopy {
     static let note =
         "Preview pages pass the Mobaide relay without end-to-end encryption. Only your account can open them."
     static let outdated = "Update Mobaide on the computer to use previews."
-    static let strict = "Previews are off while Encrypted devices only is on for this computer."
+    static let strict = "Previews are off while “Encrypted devices only” is on for this computer."
+    static let strictOptIn =
+        "Previews are off: this computer accepts only encrypted connections, and preview pages are not "
+        + "end-to-end encrypted. You can allow them in the agent settings."
     static let off = "Previews are turned off for this computer."
     static let offAction = "Agent settings"
     static let relayUnsupported = "This server does not offer previews."
@@ -30,6 +33,15 @@ enum PreviewCopy {
     static let openLink = "Open link"
     static let allowLabel = "Allow previews"
     static let settingTitle = "Previews"
+    static let openHint =
+        "A preview stays open after its session closes. It stops by itself after 2 hours without use, "
+        + "and at most 24 hours after you opened it."
+    static let sessionClosed = "Session closed"
+    static let consentTitle = "Allow previews?"
+    static let consent =
+        "Preview pages are not end-to-end encrypted. While a preview is open, the Mobaide server can read "
+        + "its pages and send requests to its port. Your sessions stay end-to-end encrypted."
+    static let consentConfirm = "Allow"
 
     static func linkHint(_ port: Int) -> String {
         "It points at port \(port) on the computer. Open preview shows that page through Mobaide; "
@@ -37,11 +49,20 @@ enum PreviewCopy {
     }
 
     static func allowHint(_ agent: String) -> String {
-        "Lets you open a dev server that runs on \(agent) in a browser tab. Each preview still needs "
-            + "your tap for its port. Turning this off closes every preview."
+        "Lets you open a website that runs on \(agent), such as a dev server, in a browser tab. "
+            + "Turning this off stops every open preview."
     }
 
     static func allowSaveFailed(_ agent: String) -> String { "Couldn’t save this setting on \(agent). Try again." }
+
+    static func portName(_ port: Int) -> String { "Port \(port)" }
+
+    /// `time` is a relative time such as "5 min ago" or "Just now".
+    static func opened(_ time: String) -> String { "Opened \(time.prefix(1).lowercased())\(time.dropFirst())" }
+
+    static func stopLabel(_ port: Int) -> String { "Stop the preview of port \(port)" }
+
+    static func stopFailed(_ port: Int) -> String { "Couldn’t stop the preview of port \(port). Try again." }
 
     /// The `code` of a `{"detail": {"code", "message"}}` refusal, or a bare code as the detail.
     private static func errorCode(_ error: Error) -> String? {
@@ -52,6 +73,14 @@ enum PreviewCopy {
         else { return nil }
         return detail
     }
+
+    /// A Stop that failed; nil when the preview was closed already, which is what the user asked for.
+    static func stopErrorText(_ error: Error, port: Int) -> String? {
+        errorCode(error) == "grant_not_found" ? nil : stopFailed(port)
+    }
+
+    /// The agent is in strict mode and asks for the user's consent to previews first.
+    static func isConsentRequired(_ error: Error) -> Bool { errorCode(error) == "unencrypted_consent_required" }
 
     /// One short text for each refusal of the agent and the relay; the server's own message otherwise.
     static func errorText(_ error: Error, port: Int?) -> String {

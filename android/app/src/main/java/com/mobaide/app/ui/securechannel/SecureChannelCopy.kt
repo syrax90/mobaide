@@ -54,7 +54,8 @@ object SecureChannelCopy {
     const val FINGERPRINT_HINT = "To check it, run mobaide-agent key on the computer. The text must match."
 
     const val SECURE_ACTION = "Secure this computer"
-    const val STEP_RUN = "1. On the computer, run: mobaide-agent devices add"
+    const val STEP_RUN = "1. On the computer, run: mobaide-agent devices add\n" +
+        "On Windows, run it in a terminal that you opened as administrator."
     const val STEP_SCAN = "2. Scan the code that it shows."
     const val SCAN_ACTION = "Scan code"
     const val GET_APPROVAL_ACTION = "Approve from another device"
@@ -69,7 +70,7 @@ object SecureChannelCopy {
 
     fun approvalPendingDetail(approverName: String) =
         "It arrives when $approverName next connects to this computer while the computer is online. " +
-            "Or run mobaide-agent devices add on the computer and scan the code."
+            "Or run mobaide-agent devices add on the computer (on Windows, as administrator) and scan the code."
 
     fun approvalCarried(approverName: String, online: Boolean) =
         if (online) {
@@ -83,10 +84,10 @@ object SecureChannelCopy {
     fun approvalNeedsUpdateDetail(approverName: String) =
         "$approverName approved this device, but this computer runs a Mobaide that cannot read the approval. " +
             "After the update, this device connects by itself. " +
-            "Or run mobaide-agent devices add on the computer and scan the code."
+            "Or run mobaide-agent devices add on the computer (on Windows, as administrator) and scan the code."
 
     const val APPROVAL_REFUSED_STEPS = "Approve this device again from a phone that this computer already accepts, " +
-        "or run mobaide-agent devices add on the computer and scan the code."
+        "or run mobaide-agent devices add on the computer (on Windows, as administrator) and scan the code."
 
     const val BROWSERS_REFUSED = "This computer does not accept browsers."
     const val BROWSERS_REFUSED_STEPS =
@@ -94,7 +95,8 @@ object SecureChannelCopy {
             "or run mobaide-agent devices browsers allow on the computer."
 
     const val KEY_CHANGED = "This computer's key changed."
-    const val KEY_CHANGED_STEPS = "Pair again at the computer: run mobaide-agent devices add and scan the code."
+    const val KEY_CHANGED_STEPS = "Pair again at the computer: run mobaide-agent devices add " +
+        "(on Windows, as administrator) and scan the code."
 
     const val KEYS_UNREADABLE = "Cannot read the encryption keys on this device."
 
@@ -102,18 +104,17 @@ object SecureChannelCopy {
 
     const val NOT_ENROLLED = SecureRequestInterceptor.NOT_ENROLLED_DETAIL
     const val NOT_ENROLLED_STEPS = "$GET_APPROVAL_HINT " +
-        "Or run mobaide-agent devices add on the computer and scan the code."
+        "Or run mobaide-agent devices add on the computer (on Windows, as administrator) and scan the code."
     const val TRY_AGAIN = "Try again"
 
     const val LOGOUT_TITLE = "Log out?"
-    const val LOGOUT_TEXT = "This device loses its encrypted access to your computers. To get it back, " +
-        "approve this device from another phone, or run mobaide-agent devices add on the computer."
     const val LOGOUT_CONFIRM = "Log out"
 
     fun logoutOrders(count: Int) = if (count == 1) {
-        "1 order has not reached your computers. It is lost when you log out."
+        "1 order has not reached your computers. This device sends it only after you log in to this account here again."
     } else {
-        "$count orders have not reached your computers. They are lost when you log out."
+        "$count orders have not reached your computers. This device sends them only after you log in to this account " +
+            "here again."
     }
 
     const val LOGOUT_OTHER_WAY = "To remove a device another way, open the devices of that computer on another " +
@@ -189,6 +190,8 @@ object DeviceApprovalCopy {
         "To keep every browser out, also turn on Encrypted devices only."
     const val STRICT_MODE = "Encrypted devices only"
     const val STRICT_MODE_HINT = "This computer refuses every connection that is not encrypted end to end."
+    const val STRICT_MODE_HINT_WITH_PREVIEWS = "This computer refuses every connection that is not encrypted " +
+        "end to end, except the previews that you allowed."
     const val STRICT_CONFIRM_TITLE = "Turn on encrypted devices only?"
     const val STRICT_CHECKING = "Checking the devices of your account…"
     const val STRICT_LOSE_ACCESS =
@@ -197,6 +200,8 @@ object DeviceApprovalCopy {
     const val STRICT_DEVICES_FAILED = "Could not read the devices of your account. A device that is not " +
         "on this list loses access to this computer until it is enrolled."
     const val STRICT_OLD_APPS = "Mobaide apps from before encryption cannot reach this computer."
+    const val STRICT_PREVIEWS_NEED_CONSENT =
+        "Previews of dev servers stop working for this computer, unless you allow them for encrypted devices only."
     const val STRICT_PREVIEWS_STOP = "Previews of dev servers stop working for this computer."
     const val STRICT_REFUSE_BROWSERS = "Also refuse browsers"
     const val STRICT_REFUSE_BROWSERS_HINT =

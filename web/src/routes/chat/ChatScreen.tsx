@@ -52,6 +52,7 @@ import { RequestDock } from './RequestCard';
 import { ForkDialog } from './ForkDialog';
 import { NewConversationDialog } from './NewConversationDialog';
 import { SessionInfoDialog } from './SessionInfoDialog';
+import { useNow } from './useNow';
 import { PreviewLinkContext } from '../../previews/previewLinkContext';
 import { usePreviewEntry } from '../preview/usePreviewEntry';
 
@@ -110,22 +111,6 @@ function ChatRoute({ agentId, sessionId }: { agentId: string; sessionId: string 
       worktreeShared={session !== undefined && worktreeInUse(session, sessionRows)}
     />
   );
-}
-
-/** Ticks once a second while `active`, for the running turn's elapsed time. */
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const id = setInterval(() => {
-      setNow(Date.now());
-    }, 1000);
-    return () => {
-      clearInterval(id);
-    };
-  }, [active]);
-  return now;
 }
 
 function dotTone(line: StatusLine, state: ChatState, live: boolean, closed: boolean): string {
@@ -188,6 +173,8 @@ interface ChatViewProps {
   worktreeShared: boolean;
 }
 
+const NOTHING_REMOVED: ReadonlySet<string> = new Set();
+
 function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps) {
   const navigate = useNavigate();
   const state = useStore(model.store, (view) => view.timeline.state);
@@ -204,6 +191,23 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
   const kindLabel = session === undefined ? 'the agent' : sessionKindLabel(session, new Map());
   const title = state.title !== null && state.title !== '' ? state.title : headerLabel;
   const composerRef = useRef<ComposerHandle>(null);
+  // Queued messages this view removed: a card whose tap one of them was takes
+  // taps again. Per epoch: a restarted agent counts its queue ids from the start.
+  const epoch = useStore(model.store, (view) => view.timeline.epoch);
+  const [removed, setRemoved] = useState<{ epoch: string | null; ids: ReadonlySet<string> }>(() => ({
+    epoch: null,
+    ids: new Set(),
+  }));
+  const removedFromQueue = removed.epoch === epoch ? removed.ids : NOTHING_REMOVED;
+  const noteRemovedFromQueue = useCallback(
+    (queueId: string) => {
+      setRemoved((current) => ({
+        epoch,
+        ids: new Set(current.epoch === epoch ? current.ids : []).add(queueId),
+      }));
+    },
+    [epoch],
+  );
 
   const { handOff, toggle: sessionsToggle, rail: sessionsRail } = useSessionsPanelHost({
     agentId: model.agentId,
@@ -249,7 +253,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
     !startingNew &&
     state.status === 'ready' &&
     state.requests.length === 0 &&
-    state.queue.length === 0
+    (state.queue.length === 0 || state.queue_held)
       ? (state.prompt_suggestions[0]?.text ?? null)
       : null;
   const focusView = useChatPrefsStore((prefs) => prefs.focusView);
@@ -489,7 +493,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
             reconnecting={block !== null && block.message !== '' ? block.message : undefined}
           />
           <span className="terminal-bar-spacer" />
-          <UsageIndicator usage={state.usage} />
+          <UsageIndicator usage={state.usage} planUsage={state.plan_usage} />
           {fullscreen.supported && (
             <button
               type="button"
@@ -533,6 +537,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
             onFork={state.fork.at_answer && !closed ? requestFork : undefined}
             forkDisabled={!canFork}
             accessBlocked={accessBlock !== null}
+            removedFromQueue={removedFromQueue}
           >
             <ConnectionOverlay
               message={overlay}
@@ -561,8 +566,13 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
               model={model}
               queue={state.queue}
               live={live}
-              canSteer={state.steering && state.status === 'running'}
+              canSteer={
+                state.status === 'running'
+                  ? state.steering
+                  : state.queue_held && state.status === 'ready'
+              }
               limitWait={state.limit_wait}
+              onRemoved={noteRemovedFromQueue}
             />
             <ConfigChips
               model={model}

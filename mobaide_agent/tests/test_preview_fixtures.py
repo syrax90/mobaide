@@ -1,8 +1,8 @@
 """Python arm of the dev-server preview golden fixtures shared with the iOS,
 Android and web clients.
 
-Every case survives ``model_validate`` → ``model_dump(mode="json")`` unchanged,
-the list golden names every reason the agent gives for previews being off,
+Every case survives ``model_validate`` → ``model_dump(mode="json")`` unchanged
+(but for a request field that an older client leaves out), the list golden names every reason the agent gives for previews being off,
 and the version golden's preview capabilities are what the agent advertises.
 """
 from __future__ import annotations
@@ -60,7 +60,9 @@ def _strip_nulls(value):
 def test_wire_round_trips_through_model(model, case):
     decoded = model.model_validate(case["wire"])
 
-    assert decoded.model_dump(mode="json") == case["wire"]
+    assert decoded.model_dump(
+        mode="json", exclude_unset=model is PreviewsSettingsRequest
+    ) == case["wire"]
 
 
 @pytest.mark.parametrize(("model", "case"), list(_cases()))

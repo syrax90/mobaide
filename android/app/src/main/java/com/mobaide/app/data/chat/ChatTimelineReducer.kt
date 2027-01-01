@@ -230,11 +230,13 @@ class ChatTimelineReducer(
         reindex()
     }
 
-    private val ChatItem.isStep: Boolean get() = this is ChatItem.Tool || this is ChatItem.Thought
+    /** A tool call with a card is part of the answer, not a step (PROTOCOL.md "Rich answers"). */
+    private val ChatItem.isStep: Boolean
+        get() = this is ChatItem.Thought || (this is ChatItem.Tool && !hasCard)
 
     private val ChatItem.isFinishedStep: Boolean
         get() = this is ChatItem.Thought ||
-            (this is ChatItem.Tool && status != ToolStatus.PENDING && status != ToolStatus.IN_PROGRESS)
+            (this is ChatItem.Tool && !hasCard && status != ToolStatus.PENDING && status != ToolStatus.IN_PROGRESS)
 
     companion object {
         const val MAX_ITEMS = 1500

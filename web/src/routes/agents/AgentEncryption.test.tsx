@@ -80,7 +80,7 @@ describe('the notice of a computer that this browser is not enrolled with', () =
       expect(notice).toHaveTextContent('This computer accepts only encrypted devices.');
       expect(within(notice).getAllByRole('listitem').map((way) => way.textContent)).toEqual([
         'Approve this browser from a phone that this computer already accepts.',
-        'Or run on the computer: mobaide-agent devices add. Then paste the code line under Secure this computer, or open its link.',
+        'Or run on the computer (on Windows, as administrator): mobaide-agent devices add. Then paste the code line under Secure this computer, or open its link.',
       ]);
       // Set apart, so the user sees exactly what to type at the computer.
       for (const command of ['mobaide-agent devices add', 'mobaide-agent devices browsers allow']) {

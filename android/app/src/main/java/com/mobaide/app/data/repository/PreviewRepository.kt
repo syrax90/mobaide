@@ -9,6 +9,7 @@ import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.dto.PreviewsChangedPayload
 import com.mobaide.app.data.network.dto.PreviewsResponse
 import com.mobaide.app.data.network.dto.previewCapability
+import com.mobaide.app.data.network.dto.previewsStrictCapability
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,6 +20,13 @@ import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+
+/** What the connected agent's version says about previews. */
+data class AgentPreviewSupport(
+    val offered: Boolean,
+    /** The user can allow previews in strict mode; without it they stay off there. */
+    val strictOptIn: Boolean,
+)
 
 /**
  * [state] holds the grants, `enabled` and `reason`: `previews.changed` keeps it
@@ -42,8 +50,8 @@ class PreviewRepository(
     /** The relay's answer, per relay URL: it moves only with a relay deploy. */
     private val relaySupport = ConcurrentHashMap<String, Boolean>()
 
-    /** Agents that offer previews. Only a yes is kept: an agent update can turn a no into a yes. */
-    private val agentSupport = ConcurrentHashMap.newKeySet<String>()
+    /** Agents with full [AgentPreviewSupport]. Only that is kept: an agent update can add what is missing. */
+    private val fullSupport = ConcurrentHashMap.newKeySet<String>()
 
     init {
         scope.launch {
@@ -66,11 +74,13 @@ class PreviewRepository(
         return relayApi.getVersion().previewCapability().also { relaySupport[relay] = it }
     }
 
-    /** `capabilities.preview` of the connected agent. */
-    suspend fun agentSupported(): Boolean {
-        val agentId = tokenStore.getAgentId() ?: return false
-        if (agentId in agentSupport) return true
-        return restApi.getAgentVersion().previewCapability().also { if (it) agentSupport.add(agentId) }
+    suspend fun agentSupport(): AgentPreviewSupport {
+        val agentId = tokenStore.getAgentId() ?: return AgentPreviewSupport(offered = false, strictOptIn = false)
+        if (agentId in fullSupport) return AgentPreviewSupport(offered = true, strictOptIn = true)
+        val version = restApi.getAgentVersion()
+        val support = AgentPreviewSupport(version.previewCapability(), version.previewsStrictCapability())
+        if (support.offered && support.strictOptIn) fullSupport.add(agentId)
+        return support
     }
 
     /** The grants of the agent and the port hints of [sessionId]. A snapshot that arrived meanwhile wins. */

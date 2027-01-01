@@ -110,14 +110,17 @@ NO_CREDENTIALS_MARKERS = (
     'Authentication failed for "',
     # A subscription login that Pi could not renew.
     "OAuth refresh failed for ",
+    # The login was removed on the PC while the chat was open.
+    "Provider is not configured: ",
     # A provider that refused a saved API key (Pi saves any key unchecked).
     "API key not valid",
     "invalid_api_key",
     "authentication_error",
 )
 # The provider's HTTP 401 at the start of the error: "401: {...}" (OpenRouter),
-# "401 {...}" (Anthropic), "OpenAI API error (401): ...".
-UNAUTHORIZED_ERROR = re.compile(r"^[^\d\n]{0,40}(?:\(401\)|401:?\s*\{)")
+# "401 {...}" (Anthropic), "OpenAI API error (401): ...",
+# "401 Unauthorized: ..." (Radius).
+UNAUTHORIZED_ERROR = re.compile(r"^[^\d\n]{0,40}(?:\(401\)|401:?\s*\{|401(?: Unauthorized)?\s*:)")
 SHELL_TOOLS = frozenset({"bash", "powershell"})
 TOOL_KINDS = {
     "read": "read",

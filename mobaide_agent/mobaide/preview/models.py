@@ -7,7 +7,8 @@ from pydantic import BaseModel, Field
 
 PREVIEWS_EVENT = "previews.changed"
 
-# Why previews are off on this agent, in the order the agent checks them.
+# Why previews are off on this agent. ``strict_mode``: strict mode without the
+# user's consent to previews, or with a relay that refuses a strict agent.
 PreviewsOffReason = Literal["strict_mode", "previews_off", "relay_unsupported"]
 
 

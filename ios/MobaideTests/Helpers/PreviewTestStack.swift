@@ -25,6 +25,7 @@ struct PreviewTestStack {
     }
 
     let repository: PreviewRepository
+    let agentAPI: AgentAPI
     let bus: AgentEventBus
     let factory: FakeWebSocketTransportFactory
     let session: SessionHarness
@@ -41,7 +42,7 @@ struct PreviewTestStack {
         let address = AddressBox(RelayRouting.AgentAddress(relayServerURL: "https://relay.test", agentId: Self.agentId))
         self.address = address
         let client = HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
-        let agentAPI = AgentAPI(
+        agentAPI = AgentAPI(
             agent: { address.address },
             tokens: FakeAgentTokens(),
             secure: HTTPBackedAgentChannel(client: client)

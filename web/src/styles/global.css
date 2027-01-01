@@ -1070,6 +1070,7 @@ input[type='radio']:checked {
   display: flex;
   flex: 1;
   flex-direction: column;
+  /* A long session title is cut: it does not widen the page. */
   min-width: 0;
   min-height: 0;
   background: var(--bg);
@@ -2780,6 +2781,28 @@ body.sortable-dragging * {
   display: flex;
   align-items: flex-start;
   gap: 0.5rem;
+}
+
+.rich-answers-icon {
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+}
+
+.rich-answers-icon-pie {
+  fill: var(--accent);
+}
+
+.rich-answers-icon-slice {
+  fill: var(--warning);
+}
+
+.rich-answers-icon-bars {
+  fill: var(--ok);
+}
+
+.rich-answers-icon-text {
+  fill: var(--gray);
 }
 
 .check-row-text {
@@ -4680,11 +4703,19 @@ body:has(dialog[open]) {
   justify-content: flex-end;
 }
 
-/* Agent settings dialog: one column of settings, laid out like the voice panel. */
+/* Agent settings dialog: one titled plate for each setting. */
+.agent-settings-dialog {
+  width: min(36rem, calc(100vw - 32px));
+}
+
 .agent-settings {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+}
+
+.agent-settings-dialog .agent-settings {
+  gap: 1.25rem;
 }
 
 .agent-settings p {
@@ -4699,7 +4730,7 @@ body:has(dialog[open]) {
   justify-content: flex-end;
 }
 
-.agent-settings-section,
+.agent-settings-plate,
 .agent-settings-form,
 .agent-settings-group {
   display: flex;
@@ -4708,16 +4739,52 @@ body:has(dialog[open]) {
 }
 
 .agent-settings-section {
-  margin-top: 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
 }
 
-.agent-settings-title {
+.agent-settings-section > h3 {
   margin: 0;
-  font-family: var(--font-chrome);
-  font-size: var(--pix-sm);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text);
+  font-weight: 400;
+}
+
+.agent-settings-plate {
+  padding: 1rem;
+  box-shadow: inset 0 0 0 2px var(--surface-2);
+}
+
+.agent-settings-group {
+  padding-top: 0.75rem;
+  border-top: 2px solid var(--surface-2);
+}
+
+.agent-settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-settings-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.agent-settings-row-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.agent-settings-row-title {
+  font-weight: 600;
 }
 
 .agent-settings-group-title {
@@ -5693,6 +5760,417 @@ body:has(dialog[open]) {
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--danger) 45%, var(--surface-2));
 }
 
+/*
+ * A rich-answer card: the request card's frame, ringed in --brand-2 so the
+ * two never look alike. Everything in it is card text: --font-body only.
+ */
+.chat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  /* `.chat-row` paints nothing outside itself: room for the hard shadow. */
+  margin: 0 var(--px) var(--px) 0;
+  padding: 0.25rem 1rem 1rem;
+  background: var(--bg-2);
+  box-shadow: inset 0 0 0 2px var(--brand-2), var(--px) var(--px) 0 0 var(--btn-shadow);
+  font-family: var(--font-body);
+  overflow-wrap: anywhere;
+}
+
+.chat-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 44px;
+}
+
+.chat-card-title {
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.chat-card-head .chat-link-button,
+.chat-card-plain .chat-link-button {
+  flex: none;
+  min-height: 44px;
+}
+
+.chat-card-plain {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.4rem;
+}
+
+.card-col,
+.card-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.card-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.card-col > :is(.card-button, .card-tag, .card-stat),
+.card-box > :is(.card-button, .card-tag, .card-stat),
+.card-tab-panel > :is(.card-button, .card-tag, .card-stat) {
+  align-self: flex-start;
+}
+
+.card-box {
+  padding: 0.65rem 0.8rem;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 2px var(--surface-2);
+}
+
+.card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.card-divider {
+  height: 2px;
+  margin: 0;
+  border: 0;
+  background: var(--surface-2);
+}
+
+.card-h {
+  color: var(--accent);
+  font-family: var(--font-body);
+  line-height: 1.3;
+}
+
+.card-h-1 {
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+
+.card-h-2 {
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.card-h-3 {
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.card-text-caption {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.card-stat {
+  display: flex;
+  flex-direction: column;
+  min-width: 6.5rem;
+  padding: 0.45rem 0.75rem;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 2px var(--card-tone, var(--gray));
+}
+
+.card-stat-figure {
+  display: block;
+  color: var(--card-tone, var(--text));
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.card-stat-label {
+  display: block;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.card-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.55rem;
+  color: var(--card-tone, var(--text));
+  box-shadow: inset 0 0 0 2px var(--card-tone, var(--gray));
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.card-tone-ok {
+  --card-tone: var(--ok);
+}
+
+.card-tone-warn {
+  --card-tone: var(--warning);
+}
+
+.card-tone-bad {
+  --card-tone: var(--danger);
+}
+
+.card-icon {
+  display: inline-flex;
+  color: var(--text-muted);
+}
+
+.card-button {
+  min-height: 44px;
+}
+
+.card-check {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.card-check input[type='radio'] {
+  margin: 0;
+}
+
+.card-check:has(input:disabled) {
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.card-check input[type='radio']:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.card-field .field-input:disabled {
+  color: var(--gray);
+  cursor: not-allowed;
+}
+
+.card-choices {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.card-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.card-field-label {
+  padding: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.card-field .field-input {
+  min-height: 44px;
+}
+
+.card-field textarea.field-input {
+  resize: vertical;
+}
+
+/* Safari sizes a native date control by its content, wider than a phone. */
+.card-date-time {
+  min-width: 0;
+  max-width: 20rem;
+}
+
+/* A label with its figure at the end of the line. */
+.card-figure-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-weight: 600;
+}
+
+.card-figure {
+  flex: none;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A vertical drag that starts on the slider still scrolls the chat. */
+.card-slider {
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  accent-color: var(--accent);
+  touch-action: pan-y;
+  cursor: pointer;
+}
+
+.card-slider:disabled {
+  cursor: not-allowed;
+}
+
+.card-options {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.card-filter {
+  min-height: 44px;
+  margin-top: 0.35rem;
+}
+
+.card-chips .chip {
+  min-height: 44px;
+  font-size: 0.9rem;
+}
+
+.card-chips .chip input[type='radio'] {
+  margin: 0;
+}
+
+.card-chips .chip:has(input:disabled) {
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.card-chips .chip input[type='radio']:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.card-no-match {
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.card-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.card-tab-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.card-tab {
+  min-height: 44px;
+  padding: 0.3rem 0.8rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+  box-shadow: inset 0 0 0 2px var(--gray);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.card-tab:hover {
+  color: var(--text);
+}
+
+.card-tab[aria-selected='true'] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: inset 0 0 0 2px var(--brand-2);
+}
+
+.card-tab-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.card-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+  font-size: 0.9rem;
+}
+
+.card-row > .card-progress,
+.card-row > .card-field:has(> .card-slider) {
+  flex: 1 1 12rem;
+}
+
+.card-progress-bar {
+  display: block;
+  height: 10px;
+  padding: 2px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 2px var(--gray);
+}
+
+.card-progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--card-tone, var(--accent));
+}
+
+.card-table-wrap {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+/* The card breaks a long word anywhere; a column would shrink to one letter. */
+.card-table {
+  width: max-content;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  overflow-wrap: break-word;
+}
+
+.card-table th,
+.card-table td {
+  min-width: 5rem;
+  max-width: 18rem;
+  padding: 0.3rem 0.6rem;
+  box-shadow: inset 0 0 0 1px var(--surface-2);
+  text-align: left;
+  vertical-align: top;
+}
+
+.card-table th {
+  background: var(--surface);
+  font-weight: 600;
+}
+
+@media (forced-colors: active) {
+  .card-tab,
+  .card-progress-bar {
+    border: 1px solid currentColor;
+  }
+
+  .card-tab[aria-selected='true'] {
+    border-color: Highlight;
+    color: Highlight;
+  }
+
+  .card-progress-fill {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+}
+
 /* A subagent card: the tool card's frame, with its sections stacked inside. */
 .chat-subagent {
   display: flex;
@@ -6351,6 +6829,7 @@ body:has(dialog[open]) {
 
 .chat-request-kicker,
 .chat-request-actions,
+.chat-signin-error,
 .chat-request-body > * {
   flex: none;
 }
@@ -6467,6 +6946,8 @@ body:has(dialog[open]) {
 }
 
 .chat-signin-error {
+  max-height: 15vh;
+  overflow-y: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -6573,8 +7054,10 @@ body:has(dialog[open]) {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
+  max-height: 40vh;
   margin: 0;
   padding: 0;
+  overflow-y: auto;
   list-style: none;
 }
 
@@ -6680,7 +7163,8 @@ body:has(dialog[open]) {
   overflow-y: auto;
 }
 
-.chat-usage {
+.chat-usage,
+.chat-usage-context {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
@@ -6718,6 +7202,7 @@ body:has(dialog[open]) {
   border: 0;
   padding: 0.6rem 0.8rem;
   max-width: min(20rem, calc(100vw - 16px));
+  overflow-y: auto;
   color: var(--text);
   background: var(--bg-2);
   box-shadow: inset 0 0 0 2px var(--surface-2), var(--px) var(--px) 0 0 var(--modal-shadow);
@@ -6726,6 +7211,60 @@ body:has(dialog[open]) {
 
 .chat-popover-muted {
   color: var(--text-muted);
+}
+
+.chat-quota-chip {
+  padding: 0.05rem 0.35rem;
+  color: var(--warning);
+  box-shadow: inset 0 0 0 2px var(--warning);
+  text-transform: none;
+  white-space: nowrap;
+}
+
+.chat-quota-chip-danger {
+  color: var(--danger);
+  box-shadow: inset 0 0 0 2px var(--danger);
+}
+
+.chat-quota {
+  width: 15rem;
+  max-width: 100%;
+}
+
+* + .chat-quota {
+  margin-top: 0.7rem;
+}
+
+.chat-quota ul {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  margin: 0.4rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-quota li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  color: var(--text);
+}
+
+.chat-quota .chat-usage-meter {
+  width: 100%;
+}
+
+.chat-quota-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.chat-quota-percent {
+  flex: none;
+  white-space: nowrap;
 }
 
 /* ---- composer ---- */
@@ -7722,6 +8261,19 @@ body:has(dialog[open]) {
   .chat-bar {
     gap: 0.5rem;
     padding: 0.5rem 0.75rem;
+  }
+
+  /* The chip goes under the context use, so the bar gets no wider with it. */
+  .chat-bar .chat-usage:has(.chat-usage-context + .chat-quota-chip) {
+    flex-direction: column;
+    gap: 2px;
+    padding-block: 4px;
+    line-height: 1;
+  }
+
+  .chat-bar .chat-usage-context + .chat-quota-chip {
+    padding: 0;
+    box-shadow: none;
   }
 
   .chat-bar .terminal-back {

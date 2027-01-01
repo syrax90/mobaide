@@ -312,6 +312,22 @@ export function previewsSettingCapability(info: AgentVersionInfo | undefined): b
 }
 
 /**
+ * `capabilities.agent_settings.previews_strict`: the user can allow previews
+ * in strict mode, from an enrolled phone or at the computer. Explicit `true` only.
+ */
+export function previewsStrictCapability(info: AgentVersionInfo | undefined): boolean {
+  return agentSettingsCapability(info, 'previews_strict');
+}
+
+/**
+ * `capabilities.agent_settings.continue_interrupted_chats`: the agent has the
+ * "Continue interrupted chats after a restart" switch. Explicit `true` only.
+ */
+export function continueInterruptedChatsCapability(info: AgentVersionInfo | undefined): boolean {
+  return agentSettingsCapability(info, 'continue_interrupted_chats');
+}
+
+/**
  * `capabilities.preview`: the agent can open dev-server previews
  * (`/api/previews`). Explicit `true` only; an older agent gets the
  * update text in the preview dialog.
@@ -404,6 +420,21 @@ export type ChatSupport =
   | { kind: 'available'; resume: boolean; live: boolean; codeMode: boolean }
   | { kind: 'outdated' }
   | { kind: 'unavailable' };
+
+/**
+ * `capabilities.chat.<kind>.rich_answers` (PROTOCOL.md "Rich answers"): the
+ * agent can lend this kind's chat sessions the card tool. Explicit `true`
+ * only; the central server's switch must allow it too.
+ */
+export function chatRichAnswers(info: AgentVersionInfo | undefined, agentKind: string): boolean {
+  if (info === undefined) return false;
+  const chat = info.capabilities.chat;
+  if (typeof chat !== 'object' || chat === null || Array.isArray(chat) || !Object.hasOwn(chat, agentKind)) {
+    return false;
+  }
+  const entry = (chat as Record<string, unknown>)[agentKind];
+  return typeof entry === 'object' && entry !== null && (entry as Record<string, unknown>).rich_answers === true;
+}
 
 export function chatSupport(info: AgentVersionInfo | undefined, agentKind: string): ChatSupport {
   if (info === undefined) return { kind: 'unknown' };

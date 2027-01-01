@@ -64,7 +64,7 @@ struct DeleteAccountSheet: View {
         }
 
         Text(mode == .scheduled
-            ? "Your account is disabled now and permanently deleted after 14 days. Sign in any time before then to cancel."
+            ? "Your account is disabled now and permanently deleted after 14 days. To cancel before then, sign in and use the banner, or follow the emailed link."
             : "Your account and all data are deleted right away. There is no grace period.")
             .font(.footnote)
             .foregroundStyle(colors.textMuted)

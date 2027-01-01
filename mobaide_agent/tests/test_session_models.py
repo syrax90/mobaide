@@ -434,14 +434,25 @@ class TestCopilotOptionsModel:
             base_branch="origin/main",
         )
 
-    def test_sandbox_reaches_the_launcher_but_not_the_auto_scan_options(self):
+    def test_sandbox_and_fusion_reach_the_launcher_but_not_the_auto_scan_options(self):
         from mobaide.agent.sessions.models import CopilotOptionsModel, CopilotScanOptionsModel
 
         wire = self._cases("CopilotOptionsModel")["full"]["wire"]
 
-        assert CopilotOptionsModel.model_validate(wire).to_options().sandbox is True
+        options = CopilotOptionsModel.model_validate(wire).to_options()
+        assert options.sandbox is True
+        assert options.fusion_tier == "high"
         # An Auto Scan keeps only the options its sessions share.
-        assert "sandbox" not in CopilotScanOptionsModel.model_fields
+        assert not {"sandbox", "fusion_tier"} & set(CopilotScanOptionsModel.model_fields)
+
+    @pytest.mark.parametrize("tier", ["", "High", "auto", "--yolo", ["high"]])
+    def test_only_a_known_fusion_tier_can_reach_the_argv(self, tier):
+        import pydantic
+
+        from mobaide.agent.sessions.models import CopilotOptionsModel
+
+        with pytest.raises(pydantic.ValidationError):
+            CopilotOptionsModel.model_validate({"fusion_tier": tier})
 
 
 class TestCursorOptionsModel:

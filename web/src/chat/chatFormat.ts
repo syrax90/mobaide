@@ -1,4 +1,4 @@
-import type { BackgroundWork, ChatRetry, ChatState } from './chatWire';
+import type { BackgroundWork, ChatPlanMeter, ChatRetry, ChatState } from './chatWire';
 
 /** "12s", "3m 05s", "1h 02m". */
 export function formatElapsed(ms: number): string {
@@ -39,6 +39,28 @@ export function formatClockTime(iso: string, now: number): string | null {
   if (date.toDateString() === new Date(now).toDateString()) return time;
   const day = date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   return `${day}, ${time}`;
+}
+
+/** The plan limits that have not reset yet: after its reset, a used percent is out of date. */
+export function currentPlanMeters(meters: readonly ChatPlanMeter[], now: number): ChatPlanMeter[] {
+  // An unreadable time compares false, so the meter stays.
+  return meters.filter((meter) => !(meter.resets_at !== null && Date.parse(meter.resets_at) <= now));
+}
+
+/** The limit the top bar warns about: the fullest one at warning level. */
+export function planAlert(meters: readonly ChatPlanMeter[]): ChatPlanMeter | null {
+  let alert: ChatPlanMeter | null = null;
+  for (const meter of meters) {
+    if (meter.level !== 'ok' && (alert === null || meter.percent > alert.percent)) alert = meter;
+  }
+  return alert;
+}
+
+/** "5h", "7d". */
+export function shortWindow(minutes: number): string {
+  if (minutes % 1440 === 0) return `${String(minutes / 1440)}d`;
+  if (minutes % 60 === 0) return `${String(minutes / 60)}h`;
+  return `${String(minutes)}m`;
 }
 
 export function formatTokens(value: number): string {

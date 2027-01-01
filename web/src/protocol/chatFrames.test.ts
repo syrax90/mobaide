@@ -18,6 +18,7 @@ import {
 } from '../chat/chatWire';
 import { INITIAL_CHAT_TIMELINE, applyEvents, applySnapshot, chatOpened } from '../chat/chatTimeline';
 import { subagentTree } from '../chat/focusView';
+import { actionMessage } from '../chat/cards/cardModel';
 
 interface CommandCase {
   name: string;
@@ -467,6 +468,42 @@ describe('chat frame golden fixtures', () => {
     expect(cleared.state.retry).toBeNull();
   });
 
+  it('shows the plan limits until a patch clears them', () => {
+    const loaded = applySnapshot(INITIAL_CHAT_TIMELINE, decodeServer('snapshot_full') as SnapshotFrame).timeline;
+    expect(loaded.state.plan_usage).toEqual([]);
+    const before = { ...loaded, seq: 64 };
+
+    const shown = applyEvents(before, decodeServer('events_plan_usage') as EventsFrame);
+
+    expect(shown.sync).toBeUndefined();
+    expect(shown.timeline.seq).toBe(65);
+    expect(shown.timeline.state.plan_usage).toEqual([
+      {
+        label: '5-hour limit',
+        percent: 91,
+        window_minutes: 300,
+        level: 'warning',
+        resets_at: '2026-11-07T17:00:00+00:00',
+      },
+      {
+        label: 'Weekly limit',
+        percent: 64,
+        window_minutes: 10080,
+        level: 'ok',
+        resets_at: '2026-11-10T09:00:00+00:00',
+      },
+      { label: 'Opus weekly', percent: 0, window_minutes: 10080, level: 'ok', resets_at: null },
+    ]);
+
+    const { timeline: cleared } = applyEvents(
+      shown.timeline,
+      decodeServer('events_plan_usage_cleared') as EventsFrame,
+    );
+
+    expect(cleared.seq).toBe(66);
+    expect(cleared.state.plan_usage).toEqual([]);
+  });
+
   it('reads an agent that does not say mentions as one without them', () => {
     // An agent from before `@` mentions has no files route and ignores `mentions`.
     const patch = normalizeStatePatch({ prompt_caps: { image: true } });
@@ -498,6 +535,99 @@ describe('chat frame golden fixtures', () => {
     for (const type of [0x62, 0x6f, 0x65]) {
       expect(decodeChatInbound(new Uint8Array([type, 0x41]))).toBeNull();
     }
+  });
+});
+
+describe('rich-answer card frames', () => {
+  const toolOf = (frame: ChatFrame) => {
+    const event = frame.t === 'events' ? frame.events.find((entry) => entry.type === 'item') : undefined;
+    const item = event?.type === 'item' ? event.item : undefined;
+    if (item?.type !== 'tool') throw new Error('no tool item');
+    return item;
+  };
+
+  it('decodes a card with the first 14 blocks of the catalog, its inputs in tree order', () => {
+    const card = toolOf(decodeServer('events_card')).card;
+
+    expect(card?.title).toBe('Release check');
+    expect(new Set([...(card?.blocks.values() ?? [])].map((block) => block.component))).toEqual(
+      new Set([
+        'Column',
+        'Heading',
+        'Text',
+        'Row',
+        'Stat',
+        'Card',
+        'Icon',
+        'Tag',
+        'Divider',
+        'List',
+        'ChoicePicker',
+        'CheckBox',
+        'TextField',
+        'Button',
+      ]),
+    );
+    expect(card?.inputs.map((input) => [input.kind, input.path, input.start])).toEqual([
+      ['choice', 'next', ['fix']],
+      ['checkbox', 'notify', true],
+      ['text', 'note', ''],
+    ]);
+  });
+
+  it('decodes a card with the newer blocks and options, its inputs in tree order', () => {
+    const card = toolOf(decodeServer('events_card_more_blocks')).card;
+
+    expect(new Set([...(card?.blocks.values() ?? [])].map((block) => block.component))).toEqual(
+      new Set([
+        'Column',
+        'Text',
+        'Progress',
+        'Table',
+        'Tabs',
+        'Slider',
+        'DateTimeInput',
+        'ChoicePicker',
+        'TextField',
+        'Button',
+      ]),
+    );
+    expect(card?.blocks.get('regions')).toMatchObject({ displayStyle: 'chips', filterable: true });
+    expect(card?.blocks.get('budget')).toMatchObject({ variant: 'number', placeholder: 'For example 250' });
+    expect(card?.blocks.get('go')).toMatchObject({ variant: 'primary' });
+    expect(card?.inputs.map((input) => [input.kind, input.path, input.start])).toEqual([
+      ['slider', 'share', 25],
+      ['dateTime', 'start', '2027-01-15T09:30'],
+      ['choice', 'regions', ['frankfurt', 'us_east']],
+      ['text', 'budget', ''],
+      ['text', 'notes', 'Watch the error rate.\nStop at 1%.'],
+    ]);
+  });
+
+  it('ignores the keys it does not know and still draws the card', () => {
+    const card = toolOf(decodeServer('events_card_unknown_fields')).card;
+
+    expect(card?.blocks.get('moons')?.['@accessibility']).toEqual({ label: 'Show the moons' });
+    expect(card ? actionMessage(card, 'pick', { planet: ['mercury'] }) : null).toBe(
+      'Pick\nPlanet: Mercury\nShow moons: Yes',
+    );
+  });
+
+  it('keeps a refused call as a tool row with its text version', () => {
+    const tool = toolOf(decodeServer('events_card_failed'));
+
+    expect(tool.card).toBeUndefined();
+    expect(tool.content).toEqual([{ type: 'text', text: 'A map of the office.', truncated: false }]);
+  });
+
+  it('draws a card replayed in a reloaded chat', () => {
+    const { timeline } = applySnapshot(
+      INITIAL_CHAT_TIMELINE,
+      decodeServer('snapshot_card_replayed') as SnapshotFrame,
+    );
+
+    const tool = timeline.items[timeline.positions.get('toolu_c3') ?? -1];
+    expect(tool?.type === 'tool' ? tool.card?.title : null).toBe('Pick a planet');
   });
 });
 

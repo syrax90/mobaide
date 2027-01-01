@@ -1,12 +1,13 @@
 import XCTest
 @testable import Mobaide
 
-/// Which teardown deletes the secure channel keys of an account: only a
-/// sign-out or an account deletion that the user asked for on this device.
+/// Which teardown deletes the secure channel keys of an account: only an
+/// account deletion that the user asked for on this device.
 final class SessionManagerSecureChannelKeysTests: XCTestCase {
     private let user = "u1"
     private let agent = "A1"
     private var identity: UserIdentityStore!
+    private var keychain: InMemoryKeychainStore!
     private var keyring: SecureChannelKeyring!
     private var sessionManager: SessionManager!
 
@@ -18,10 +19,8 @@ final class SessionManagerSecureChannelKeysTests: XCTestCase {
     private func makeSession() {
         identity = UserIdentityStore(keychain: InMemoryKeychainStore())
         identity.saveUserSession(accessToken: "token", email: "user@test.local", userId: user, role: "user")
-        keyring = SecureChannelKeyring(
-            keychain: InMemoryKeychainStore(accessibility: .afterFirstUnlockThisDeviceOnly),
-            userIdentityStore: identity
-        )
+        keychain = InMemoryKeychainStore(accessibility: .afterFirstUnlockThisDeviceOnly)
+        keyring = SecureChannelKeyring(keychain: keychain, userIdentityStore: identity)
         sessionManager = SessionManager(
             tokenStore: TokenStore(keychain: InMemoryKeychainStore()),
             userIdentityStore: identity,
@@ -43,18 +42,50 @@ final class SessionManagerSecureChannelKeysTests: XCTestCase {
         )
     }
 
-    func testASignInMakesTheDeviceKeyAndAnExplicitSignOutDeletesTheKeys() async throws {
-        await sessionManager.userLogout()
+    private func signIn(_ userId: String) async throws {
         let identity = try XCTUnwrap(self.identity)
-        await sessionManager.markUserLoggedIn(userId: "u1") {
-            identity.saveUserSession(accessToken: "token", email: "user@test.local", userId: "u1", role: "user")
+        await sessionManager.markUserLoggedIn(userId: userId) {
+            identity.saveUserSession(accessToken: "token", email: "user@test.local", userId: userId, role: "user")
         }
-        XCTAssertNotNil(try keyring.existingDeviceKey(userId: user))
-        try makeKeys()
+    }
+
+    /// The reported bug: after a sign-out, a session of another account and a
+    /// new sign-in, every computer of the first account was "Not encrypted".
+    func testASignOutKeepsTheComputersOfTheAccountEncryptedAlsoAfterAnotherAccountUsedTheDevice() async throws {
+        await sessionManager.userLogout()
+        try await signIn(user)
+        let deviceKey = try XCTUnwrap(try keyring.existingDeviceKey(userId: user), "a sign-in makes the device key")
+        let agentKey = X25519KeyPair().publicKey
+        try keyring.pinAgentKey(agentKey, userId: user, agentId: agent, replacing: false)
+        let queue = SecureOrderQueue(keychain: keychain)
+        let order = SecureQueuedOrder(
+            agent_id: agent, path: "/api/secure/devices/remove", body: Data("{}".utf8), request_id: "r-1",
+            created_at: Date()
+        )
+        try queue.append(order, userId: user)
 
         await sessionManager.userLogout()
+        guard case .blocked(.signedOut) = keyring.access(agentId: agent) else {
+            return XCTFail("a signed-out device opens no connection")
+        }
 
-        try assertKeys(exist: false)
+        // The other account gets nothing of the first one, and no plaintext to its computer.
+        try await signIn("u2")
+        XCTAssertTrue(try keyring.pinnedAgentKeys().isEmpty)
+        XCTAssertTrue(try queue.allEntries(userId: "u2").isEmpty)
+        guard case .blocked(.otherAccount) = keyring.access(agentId: agent) else {
+            return XCTFail("the computer of another account must stay blocked")
+        }
+        await sessionManager.userLogout()
+
+        try await signIn(user)
+        guard case .secure(let deviceKeyNow, let agentKeyNow) = keyring.access(agentId: agent) else {
+            return XCTFail("the computer must still be encrypted")
+        }
+        XCTAssertEqual(agentKeyNow, agentKey)
+        // The computer knows this device by its key: a new one is not enrolled there.
+        XCTAssertEqual(deviceKeyNow.publicKey, deviceKey.publicKey)
+        XCTAssertEqual(try queue.allEntries(userId: user).map(\.request_id), ["r-1"])
     }
 
     /// The relay sends the close code and the 401. Neither is a reason to
@@ -72,10 +103,10 @@ final class SessionManagerSecureChannelKeysTests: XCTestCase {
         }
     }
 
-    /// The computers that the enrolment prompt named and the notification name
-    /// cache (session titles, computer names) belong to the account: the
-    /// teardown that deletes the keys deletes them, a rejected token keeps them.
-    func testOnlyTheTeardownThatDeletesTheKeysDeletesThePromptNamesAndTheNotificationNames() async throws {
+    /// The notification name cache (session titles, computer names) goes at a
+    /// sign-out; a rejected token keeps it. The computers that the enrolment
+    /// prompt named go only with the keys.
+    func testASignOutDeletesTheNotificationNamesAndOnlyAnAccountDeletionDeletesThePromptNames() async throws {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("NotificationCache-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -96,10 +127,12 @@ final class SessionManagerSecureChannelKeysTests: XCTestCase {
         XCTAssertEqual(try keyring.enrolmentAskedAgents(userId: user), ["A2"])
         XCTAssertEqual(files.read(userId: user)?.agents, [agent: "Studio Mac"])
 
-        await sessionManager.userLogout(rememberedUserId: user)
-
-        XCTAssertEqual(try keyring.enrolmentAskedAgents(userId: user), [])
+        await sessionManager.userLogout()
+        XCTAssertEqual(try keyring.enrolmentAskedAgents(userId: user), ["A2"])
         XCTAssertNil(files.read(userId: user))
+
+        await sessionManager.logoutDeletedAccount(userId: user)
+        XCTAssertEqual(try keyring.enrolmentAskedAgents(userId: user), [])
     }
 
     /// After the server accepts an account deletion, the relay can close the
@@ -111,7 +144,7 @@ final class SessionManagerSecureChannelKeysTests: XCTestCase {
         await sessionManager.invalidateUserSession(.accountRemoved)
         XCTAssertNil(identity.getUserId())
         try assertKeys(exist: true)
-        await sessionManager.userLogout(rememberedUserId: user)
+        await sessionManager.logoutDeletedAccount(userId: user)
 
         try assertKeys(exist: false)
     }

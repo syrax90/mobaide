@@ -44,7 +44,7 @@ final class PermissionActionHandlerTests: XCTestCase {
         let refused = APIError(code: 503, errorBody: SecureRequestChannel.blockedBody(.notEnrolled))
         let bothWays = "This computer accepts only encrypted devices. "
             + "Approve this device from a phone that this computer already accepts. "
-            + "Or run mobaide-agent devices add on the computer and scan the code."
+            + "Or run mobaide-agent devices add on the computer (on Windows, as administrator) and scan the code."
         let cases: [(state: SecureChannelState?, error: any Error, body: String)] = [
             (.notEnrolled, refused, bothWays),
             (nil, refused, bothWays),

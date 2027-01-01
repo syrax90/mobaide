@@ -532,10 +532,11 @@ class TestAllFoldersLister:
 
 
 # Advertises ``session/delete`` and refuses every call to it with the
-# JSON-RPC error code in DELETE_ERROR_CODE.
+# JSON-RPC error code in DELETE_ERROR_CODE and the data in DELETE_ERROR_DATA.
 FAILING_DELETE_AGENT = r"""
 import json, os, sys
 code = int(os.environ["DELETE_ERROR_CODE"])
+data = json.loads(os.environ["DELETE_ERROR_DATA"])
 for line in sys.stdin:
     msg = json.loads(line)
     if "id" not in msg or "method" not in msg:
@@ -544,16 +545,17 @@ for line in sys.stdin:
         caps = {"loadSession": True, "sessionCapabilities": {"list": {}, "delete": {}}}
         reply = {"result": {"protocolVersion": 1, "agentCapabilities": caps}}
     else:
-        reply = {"error": {"code": code, "message": "Delete failed"}}
+        reply = {"error": {"code": code, "message": "Delete failed", "data": data}}
     reply.update({"jsonrpc": "2.0", "id": msg["id"]})
     sys.stdout.write(json.dumps(reply) + "\n")
     sys.stdout.flush()
 """
 
 
-def _failing_delete(code: int) -> StubSpec:
+def _failing_delete(code: int, data: dict[str, str] | None = None) -> StubSpec:
     return StubSpec(
-        [sys.executable, "-c", FAILING_DELETE_AGENT], env={"DELETE_ERROR_CODE": str(code)}
+        [sys.executable, "-c", FAILING_DELETE_AGENT],
+        env={"DELETE_ERROR_CODE": str(code), "DELETE_ERROR_DATA": json.dumps(data)},
     )
 
 
@@ -623,13 +625,24 @@ class TestChatCatalogDelete:
             (_failing_delete(-32602), "claude", 400, "Delete failed"),
             (_failing_delete(-32603), "claude", 502, "Delete failed"),
             (
+                _failing_delete(
+                    -32600, {"reason": "forked_history_in_use", "details": "A fork still uses this session"}
+                ),
+                "claude",
+                502,
+                "A fork still uses this session",
+            ),
+            (
                 _failing_delete(-32000),
                 "claude",
                 502,
                 "Stub Agent is not signed in on the PC. Start a new chat session to sign in.",
             ),
         ],
-        ids=["unknown-kind", "no-resume", "not-advertised", "invalid-params", "agent-error", "signed-out"],
+        ids=[
+            "unknown-kind", "no-resume", "not-advertised", "invalid-params", "agent-error",
+            "agent-reason", "signed-out",
+        ],
     )
     async def test_errors(self, make_catalog, spec, kind, status, detail):
         catalog = make_catalog(spec)
@@ -925,14 +938,14 @@ class TestChatRest:
         # The fake agent never joins a shared Codex app-server: not live.
         # Code Mode only where the chat honours the option.
         assert resp.json()["capabilities"]["chat"] == {
-            "claude": {"resume": True, "live": False, "code_mode": True},
-            "codex": {"resume": True, "live": False, "code_mode": False},
-            "antigravity": {"resume": True, "live": False, "code_mode": False},
-            "opencode": {"resume": True, "live": False, "code_mode": True},
-            "copilot": {"resume": True, "live": False, "code_mode": False},
-            "cursor": {"resume": True, "live": False, "code_mode": False},
-            "junie": {"resume": True, "live": False, "code_mode": False},
-            "pi": {"resume": True, "live": False, "code_mode": True},
+            "claude": {"resume": True, "live": False, "code_mode": True, "rich_answers": True},
+            "codex": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
+            "antigravity": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "opencode": {"resume": True, "live": False, "code_mode": True, "rich_answers": False},
+            "copilot": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "cursor": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "junie": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "pi": {"resume": True, "live": False, "code_mode": True, "rich_answers": False},
         }
 
     async def test_create_chat_session(self, client, auth_headers, tmp_path):
@@ -1085,7 +1098,7 @@ class TestChatRest:
             ("external-2222", str(tmp_path)),
         ]
         assert version.json()["capabilities"]["chat"]["copilot"] == {
-            "resume": True, "live": False, "code_mode": False,
+            "resume": True, "live": False, "code_mode": False, "rich_answers": False,
         }
 
 
@@ -1114,7 +1127,7 @@ class TestChatRest:
             ("external-2222", str(tmp_path)),
         ]
         assert version.json()["capabilities"]["chat"]["cursor"] == {
-            "resume": True, "live": False, "code_mode": False,
+            "resume": True, "live": False, "code_mode": False, "rich_answers": False,
         }
 
     async def test_junie_chat_session_and_its_stored_sessions(

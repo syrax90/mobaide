@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -64,8 +63,7 @@ import com.mobaide.app.ui.common.SecretTextField
 import com.mobaide.app.ui.common.pixel.PixelBlinkCursor
 import com.mobaide.app.ui.common.pixel.PixelButton
 import com.mobaide.app.ui.common.pixel.PixelButtonStyle
-import com.mobaide.app.ui.common.pixel.PixelCheckbox
-import com.mobaide.app.ui.common.pixel.PixelRadio
+import com.mobaide.app.ui.common.pixel.PixelOptionRow
 import com.mobaide.app.ui.common.pixel.PixelTextButton
 import com.mobaide.app.ui.common.pixel.PixelTextFieldDefaults
 import com.mobaide.app.ui.common.pixel.hardShadow
@@ -505,8 +503,9 @@ private fun FormFieldView(
             ChatFieldType.Select -> {
                 val selected = (value as? ChatFormValue.Choice)?.value
                 field.options.forEach { option ->
-                    OptionRow(
-                        option = option,
+                    PixelOptionRow(
+                        label = option.label,
+                        description = option.description,
                         selected = option.value == selected,
                         multi = false,
                         enabled = enabled,
@@ -518,8 +517,9 @@ private fun FormFieldView(
                 val selected = (value as? ChatFormValue.Choices)?.values.orEmpty()
                 field.options.forEach { option ->
                     val on = option.value in selected
-                    OptionRow(
-                        option = option,
+                    PixelOptionRow(
+                        label = option.label,
+                        description = option.description,
                         selected = on,
                         multi = true,
                         enabled = enabled,
@@ -578,40 +578,6 @@ private fun FormFieldView(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun OptionRow(
-    option: ChatFormOption,
-    selected: Boolean,
-    multi: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    val rowModifier = if (multi) {
-        Modifier.toggleable(value = selected, enabled = enabled, role = Role.Checkbox, onValueChange = { onClick() })
-    } else {
-        Modifier.selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(rowModifier)
-            .heightIn(min = 48.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (multi) {
-            PixelCheckbox(checked = selected, onCheckedChange = null, enabled = enabled)
-        } else {
-            PixelRadio(selected = selected, onClick = null, enabled = enabled)
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = option.label, style = MaterialTheme.typography.bodyMedium)
-            option.description?.takeIf { it.isNotBlank() }?.let {
-                Text(text = it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

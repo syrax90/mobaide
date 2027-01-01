@@ -143,6 +143,7 @@ struct SessionHarness {
         accessTokenExp: Int64? = nil,
         transport: FakeRefreshTransport = FakeRefreshTransport(),
         preferencesStore: PreferencesStore = SessionHarness.isolatedPreferencesStore(),
+        secureChannelKeys: (any SecureChannelAccountKeys)? = nil,
         now: Date = Date()
     ) {
         refreshTransport = transport
@@ -173,6 +174,7 @@ struct SessionHarness {
             userIdentityStore: userIdentityStore,
             preferencesStore: preferencesStore,
             connectionStore: connectionStore,
+            secureChannelKeys: secureChannelKeys,
             refreshTransport: transport.transport()
         )
     }

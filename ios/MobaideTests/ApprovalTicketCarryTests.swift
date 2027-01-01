@@ -410,7 +410,7 @@ final class ApprovalTicketCarryTests: XCTestCase {
     }
 
     /// A ticket was made for one pinned key of one account. It goes with a
-    /// different key, with the pin, at sign-out and 30 days after it was
+    /// different key, with the pin, at an account deletion and 30 days after it was
     /// stored, and none of these leaves it in the keychain.
     func testATicketLivesOnlyNextToItsPinAndFor30Days() throws {
         let ticket = try makeTicket()
@@ -441,7 +441,7 @@ final class ApprovalTicketCarryTests: XCTestCase {
         keyring.deleteAccount(userId: user)
         XCTAssertTrue(keyring.ensureDeviceKey(userId: user))
         try keyring.pinAgentKey(pinned, userId: user, agentId: agentId, replacing: false)
-        XCTAssertNil(held, "a sign-out")
+        XCTAssertNil(held, "an account deletion")
 
         try hold(ticket)
         clock.advance(by: ApprovalTicket.maxAge - 1)
@@ -541,9 +541,9 @@ final class ApprovalTicketCarryTests: XCTestCase {
     }
 
     /// A stored reason ends with the refusal: when a pin is written for the
-    /// computer, at the open result `ok`, at a new approval and at a sign-out.
+    /// computer, at the open result `ok`, at a new approval and at an account deletion.
     /// A restart after any of them does not bring the old reason back.
-    func testAStoredRefusalReasonGoesWithANewPinAnOpenResultOkANewApprovalAndASignOut() async throws {
+    func testAStoredRefusalReasonGoesWithANewPinAnOpenResultOkANewApprovalAndAnAccountDeletion() async throws {
         _ = try await refuse(reason: "approver_not_enrolled")
         XCTAssertEqual(try storedRefusals, [agentId: "approver_not_enrolled"])
         // The user pairs at the computer before this start read the reason.
@@ -585,13 +585,13 @@ final class ApprovalTicketCarryTests: XCTestCase {
         _ = try await refuse(reason: "approver_is_browser")
         XCTAssertEqual(try storedRefusals, [agentId: "approver_is_browser"])
         keyring.deleteAccount(userId: user)
-        let itemAfterSignOut = keychain.read(forKey: SecureOrderQueue.refusalsItem(user))
+        let itemAfterDeletion = keychain.read(forKey: SecureOrderQueue.refusalsItem(user))
         XCTAssertTrue(keyring.ensureDeviceKey(userId: user))
         try keyring.pinAgentKey(agent.key.publicKey, userId: user, agentId: agentId, replacing: false)
         let (signedInAgain, _) = statusAfterRestart()
         signedInAgain.refresh()
 
-        XCTAssertEqual(itemAfterSignOut, .notFound, "a sign-out")
+        XCTAssertEqual(itemAfterDeletion, .notFound, "an account deletion")
         XCTAssertEqual(signedInAgain.state(agentId: agentId, protocolVersion: 8), .encrypted(fingerprint: fingerprint))
     }
 }

@@ -1,7 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { stubWebStorage } from '../test/localStorageStub';
-import type { SecureChannelKeyStore } from '../securechannel/keyStore';
-import type { InvalidationReason } from './authState';
 import type { UserSession } from './sessionTransport';
 
 const { discardDevAutoLogin } = vi.hoisted(() => ({ discardDevAutoLogin: vi.fn() }));
@@ -14,7 +12,6 @@ stubWebStorage('localStorage');
 const { bootstrapSession, currentSession, resetSessionBootstrap, useSessionStore } =
   await import('./sessionStore');
 const { resetSessionTransport } = await import('./sessionTransport');
-const { installSecureChannelRuntime } = await import('../securechannel/runtime');
 
 const STORAGE_KEY = 'mobaide-session';
 
@@ -386,75 +383,5 @@ describe('the manual-stack dev sign-in', () => {
   it('survives a peer tab that only lost its token', async () => {
     await peerLogout('tokenRejected');
     expect(discardDevAutoLogin).not.toHaveBeenCalled();
-  });
-});
-
-describe('sessionStore secure channel keys', () => {
-  const deletedAccounts: string[] = [];
-  const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
-
-  beforeEach(() => {
-    deletedAccounts.length = 0;
-    const keyStore = {
-      deleteAccount: (userId: string) => {
-        deletedAccounts.push(userId);
-        return Promise.resolve();
-      },
-    } as unknown as SecureChannelKeyStore;
-    installSecureChannelRuntime({
-      keyStore,
-      userId: () => null,
-      x25519Supported: () => Promise.resolve(false),
-    });
-  });
-
-  afterEach(() => {
-    installSecureChannelRuntime(null);
-  });
-
-  it.each<InvalidationReason>(['manual', 'deletionScheduled'])(
-    'deletes the keys of the account when the user ends the session (%s)',
-    async (reason) => {
-      useSessionStore.getState().markUserLoggedIn(session());
-
-      useSessionStore.getState().invalidateUserSession(reason);
-      await flush();
-
-      expect(deletedAccounts).toEqual(['user-1']);
-    },
-  );
-
-  it.each<InvalidationReason>(['tokenRejected', 'accountRemoved'])(
-    'keeps the keys when the server ended the session (%s)',
-    async (reason) => {
-      useSessionStore.getState().markUserLoggedIn(session());
-
-      useSessionStore.getState().invalidateUserSession(reason);
-      await flush();
-
-      expect(deletedAccounts).toEqual([]);
-    },
-  );
-
-  it('deletes the keys when the user\'s own deletion follows the 4010 that it caused', async () => {
-    useSessionStore.getState().markUserLoggedIn(session());
-    useSessionStore.getState().invalidateUserSession('accountRemoved');
-
-    useSessionStore.getState().invalidateUserSession('deletionScheduled');
-    await flush();
-
-    expect(deletedAccounts).toEqual(['user-1']);
-  });
-
-  it('does not delete the keys of a removed account for a later sign-out of another one', async () => {
-    useSessionStore.getState().markUserLoggedIn(session());
-    useSessionStore.getState().invalidateUserSession('accountRemoved');
-    useSessionStore.getState().markUserLoggedIn(session({ userId: 'user-2' }));
-    useSessionStore.getState().invalidateUserSession('tokenRejected');
-
-    useSessionStore.getState().invalidateUserSession('deletionScheduled');
-    await flush();
-
-    expect(deletedAccounts).toEqual([]);
   });
 });

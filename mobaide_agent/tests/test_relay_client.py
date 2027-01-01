@@ -2219,6 +2219,32 @@ class TestPlaintextOnDemand:
         assert pumps.sent() == []
 
 
+class TestRichAnswersSwitch:
+    """The relay's kill switch in ``auth_ok.capabilities``: only an explicit
+    ``false`` stops the lending of the card tool, and a relay from before
+    the switch allows it again."""
+
+    @pytest.mark.parametrize(
+        ("capabilities", "allowed"),
+        [
+            ({"plaintext_streams": True, "rich_answers": False}, False),
+            ({"plaintext_streams": True, "rich_answers": True}, True),
+            ({"plaintext_streams": True}, True),
+            (None, True),
+            ({"rich_answers": "false"}, True),
+        ],
+        ids=["off", "on", "old relay", "no capabilities", "not a bool"],
+    )
+    async def test_only_an_explicit_false_turns_rich_answers_off(
+        self, client, mock_session_manager, capabilities, allowed
+    ):
+        mock_session_manager.rich_answers_allowed = not allowed
+
+        await _open_tunnel(client, capabilities)
+
+        assert mock_session_manager.rich_answers_allowed is allowed
+
+
 class TestAttentionUserEvent:
     def test_extracts_wire_fields_and_drops_null_optionals(self):
         session = _attention_session_wire(
@@ -4163,7 +4189,39 @@ class TestProxyCreateSessionChat:
             result = await client._dispatch_proxy("POST", "/api/sessions", body, None, AsyncMock())
 
         assert [(c.ui, c.chat_resume_id) for c in captured] == [("chat", "0b4e7c2a-11f0:main.v2")]
+        # A chat the user makes comes back after a restart of the agent.
+        assert captured[0].restorable is True
         assert (result["status"], result["body"]["ui"]) == (201, "chat")
+
+    @pytest.mark.parametrize(
+        ("value", "lent"), [(True, True), (None, False)], ids=["on", "absent"]
+    )
+    async def test_rich_answers_reach_the_session_config_only_when_true(
+        self, client, mock_session_manager, value, lent,
+    ):
+        captured = []
+
+        async def _capture(config):
+            captured.append(config)
+            session = MagicMock()
+            session.to_info.return_value = SessionInfo(
+                session_id="chat-sess", state=SessionState.RUNNING,
+                created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                pid=7, command=["claude"], cwd=None, kind=config.kind, ui=config.ui,
+            )
+            return session
+
+        mock_session_manager.chat_agents = {"claude": object()}
+        mock_session_manager.create_session = AsyncMock(side_effect=_capture)
+        body = {"cli": "claude", "ui": "chat"}
+        if value is not None:
+            body["rich_answers"] = value
+
+        with patch.object(client, "_bridge_session"):
+            result = await client._dispatch_proxy("POST", "/api/sessions", body, None, AsyncMock())
+
+        assert result["status"] == 201
+        assert [(c.ui, c.rich_answers) for c in captured] == [("chat", lent)]
 
 
 class TestHandleProxyRequestCodex:
@@ -4277,6 +4335,15 @@ class TestHandleProxyRequestCodex:
             "PATH:codex",
             "/usr/local/bin/codex",
         ]
+
+
+class _ChatSpec:
+    supports_resume = True
+    live_sessions = False
+    rich_answers = True
+
+    def available(self) -> bool:
+        return True
 
 
 class TestProxyVersionCapabilities:
@@ -4400,6 +4467,25 @@ class TestProxyVersionCapabilities:
             "gpt-5.6-luna", "gpt-5.6-sol",
         ]
         assert mock_app_state.cli_models_warmup is not startup
+
+    @pytest.mark.parametrize("allowed", [True, False], ids=["on", "switched off"])
+    async def test_version_reports_rich_answers_as_the_relay_switch_allows(
+        self, client, mock_app_state, mock_session_manager, allowed,
+    ):
+        mock_app_state.cli_launchers = {}
+        mock_app_state.chat_agents = {"claude": _ChatSpec()}
+        mock_session_manager.rich_answers_allowed = allowed
+
+        result = await client._dispatch_proxy(
+            "GET", "/api/version", None, None, AsyncMock(),
+        )
+
+        assert result["status"] == 200
+        assert result["body"]["capabilities"]["chat"] == {
+            "claude": {
+                "resume": True, "live": False, "code_mode": False, "rich_answers": allowed,
+            },
+        }
 
     @pytest.mark.parametrize(
         "published, reported",

@@ -14,11 +14,13 @@ import asyncio
 import itertools
 import json
 import sys
+from pathlib import Path
 from urllib.parse import quote
 
 import pytest
 import websockets
 
+from mobaide.acp.cards.checker import check_show_card
 from mobaide.acp.wire import FRAME_CHAT, FRAME_CHAT_COMMAND, LEGACY_CLIENT_NOTICE
 from mock_mobile_client import EnrolledApp, SecureConnection
 
@@ -153,14 +155,14 @@ def test_chat_session_over_the_relay(spawn_agent, tmp_path):
     version = app.call("GET", "/api/version")
     assert version.status == 200
     assert version.body["capabilities"]["chat"] == {
-        "claude": {"resume": True, "live": False, "code_mode": True},
-        "codex": {"resume": True, "live": False, "code_mode": False},
-        "antigravity": {"resume": True, "live": False, "code_mode": False},
-        "opencode": {"resume": True, "live": False, "code_mode": True},
-        "copilot": {"resume": True, "live": False, "code_mode": False},
-        "cursor": {"resume": True, "live": False, "code_mode": False},
-        "junie": {"resume": True, "live": False, "code_mode": False},
-        "pi": {"resume": True, "live": False, "code_mode": True},
+        "claude": {"resume": True, "live": False, "code_mode": True, "rich_answers": True},
+        "codex": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
+        "antigravity": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+        "opencode": {"resume": True, "live": False, "code_mode": True, "rich_answers": False},
+        "copilot": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+        "cursor": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+        "junie": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+        "pi": {"resume": True, "live": False, "code_mode": True, "rich_answers": False},
     }
 
     stored_path = f"/api/chat/claude/sessions?cwd={quote(cwd)}"
@@ -217,6 +219,71 @@ def test_chat_session_over_the_relay(spawn_agent, tmp_path):
     page = app.call("GET", stored_path).body
     assert page["can_delete"] is True
     assert [r["session_id"] for r in page["sessions"]] == ["external-1111"]
+
+
+def _fixture_tool(case: str) -> dict:
+    """The tool item of a ``chat_frames.json`` server case, without its id. Its
+    card is as the check sends it: an older card lacks the defaults of later
+    options."""
+    path = Path(__file__).resolve().parents[1] / "protocol_fixtures" / "frames" / "chat_frames.json"
+    [frame] = [e["frame"] for e in json.loads(path.read_text(encoding="utf-8"))["server"] if e["name"] == case]
+    items = frame["items"] if frame["t"] == "snapshot" else [ev["item"] for ev in frame["events"] if ev["type"] == "item"]
+    [item] = [item for item in items if item["type"] == "tool"]
+    if "card" in item:
+        card = item["card"]
+        body = {"components": card["components"], "dataModel": card["dataModel"]}
+        checked = check_show_card({"title": card["title"], "text": "The card as text.", "card": body}).card
+        assert checked is not None
+        item["card"] = {**card, **checked}
+    return {key: value for key, value in item.items() if key != "id"}
+
+
+async def _ask_for_cards(app: EnrolledApp, session_id: str) -> ChatSocket:
+    async with await app.attach(session_id) as io:
+        chat = ChatSocket(io)
+        await io.read_replay()
+        await chat.send("sync")
+        await chat.until(lambda: chat.snapshots > 0 and chat.status == "ready")
+
+        sent = await chat.command("prompt", text="card permission")
+        assert sent["ok"] is True
+        await chat.until(
+            lambda: chat.status == "ready" and "Pick a planet in the card." in chat.texts("agent")
+        )
+        return chat
+
+
+def test_card_answers_over_the_relay(spawn_agent, tmp_path):
+    """The fake agent's ``card`` scenario in a chat created with
+    ``rich_answers``: the checked cards reach the client on the relay session
+    socket, and the agent's ask to run the card tool is answered without a
+    request card."""
+    app = spawn_agent("e2e-card-agent", extra_env=_CHAT_AGENT_ENV).app
+    version = app.call("GET", "/api/version")
+    assert version.body["capabilities"]["chat"]["claude"]["rich_answers"] is True
+
+    session_id = asyncio.run(
+        app.create_session(
+            {
+                "cli": "claude",
+                "ui": "chat",
+                "cwd": str(tmp_path),
+                "claude_options": {"skip_permissions": False},
+                "rich_answers": True,
+            }
+        )
+    )
+    chat = asyncio.run(_ask_for_cards(app, session_id))
+
+    assert chat.state["rich_answers"] is True
+    assert chat.state["requests"] == []
+    tools = {item["title"]: item for item in chat.items.values() if item["type"] == "tool"}
+    assert {title: {k: v for k, v in item.items() if k != "id"} for title, item in tools.items()} == {
+        "Release check": _fixture_tool("events_card"),
+        "Rollout plan": _fixture_tool("events_card_more_blocks"),
+        "Office map": _fixture_tool("events_card_failed"),
+        "Pick a planet": _fixture_tool("snapshot_card_replayed"),
+    }
 
 
 async def _fail_a_turn(app: EnrolledApp, session_id: str) -> tuple[dict, dict]:

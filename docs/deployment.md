@@ -429,7 +429,7 @@ Headers are applied with `setdefault`, so a route that sets its own value still 
 | Surface | Policy |
 | --- | --- |
 | `/` (the landing page) | `default-src 'self'; script-src 'self' https://www.googletagmanager.com https://www.googleadservices.com https://www.google.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net; img-src 'self' https://www.googletagmanager.com https://googleads.g.doubleclick.net https://www.google.com https://www.googleadservices.com https://pagead2.googlesyndication.com; connect-src 'self' https://pagead2.googlesyndication.com https://www.googleadservices.com https://googleads.g.doubleclick.net https://ad.doubleclick.net https://www.google.com; frame-src https://www.googletagmanager.com; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'` (note 1) |
-| `/robots.txt`, `/sitemap.xml`, `/favicon.ico`, `/privacy.html`, `/voice-input`, `/agents/<slug>` | `default-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'` |
+| `/robots.txt`, `/sitemap.xml`, `/favicon.ico`, `/privacy.html`, `/voice-input`, `/auto-scan`, `/localhost-preview`, `/rich-answers`, `/agents/<slug>` | `default-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'` |
 | `/portal/*`, `/dashboard/*` | `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` (note 2) |
 | everything else — `/api/*`, `/proxy/*`, `/relay/*`, `/static/*`, 404s | `default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` |
 | `/docs`, `/redoc` | **no CSP** — see below |
@@ -713,6 +713,8 @@ Rejections that only happen during processing (such as an expired click, `EVENT_
 
 A preview shows a dev server that runs on the user's computer (`http://localhost:<port>`) in a browser tab, at `https://<label>.<PREVIEW_DOMAIN>/`. The relay passes each request to the user's agent over the agent's preview socket. The wire is in PROTOCOL.md, "Dev-server preview". Previews are **off** until both settings below are set.
 
+A computer in strict mode opens previews only after its user allowed them there (PROTOCOL.md, "Dev-server preview"). The relay cannot turn this on and does not check it. After an update of the relay from a version without `preview_strict`, such a computer offers previews at its next tunnel connect.
+
 #### Settings
 
 | Variable | Default | Meaning |
@@ -817,16 +819,17 @@ The mobile and web apps never talk to the agent directly; they always go through
 - `git`, `curl`
 - Claude CLI installed on the same machine (the agent spawns `claude` via PTY — see https://claude.ai/code).
   - **v2.1.108 or newer is recommended.** The agent presets `ENABLE_PROMPT_CACHING_1H=1` on every spawn to enable the 1-hour prompt-cache TTL introduced in that release ([release notes](https://github.com/anthropics/claude-code/releases/tag/v2.1.108)); older CLIs ignore the variable.
-  - The CLI must be on the agent's `PATH`. Windows installs auto-detect `claude.cmd` from the installing user's `%APPDATA%\npm` and pin it as `MOBAIDE_CLAUDE_BIN` in `<prefix>\mobaide_agent\.env`. Terminal sessions run that shim. Chat sessions need the `claude.exe` that npm installs with it, in Claude Code 2.1.113 or newer. The Linux/macOS unit files ship with `%h/.npm-global/bin` and `%h/.local/bin` already appended.
+  - **Chat sessions need v2.1.327 or newer.** With an older one a Claude chat does not start, and the error says to run `claude update`. Terminal sessions still work.
+  - The CLI must be on the agent's `PATH`. Windows installs auto-detect `claude.cmd` from the installing user's `%APPDATA%\npm` and pin it as `MOBAIDE_CLAUDE_BIN` in `<prefix>\mobaide_agent\.env`. Terminal sessions run that shim. Chat sessions need the `claude.exe` that npm installs with it. The Linux/macOS unit files ship with `%h/.npm-global/bin` and `%h/.local/bin` already appended.
   - For a non-standard location set `MOBAIDE_CLAUDE_BIN=/absolute/path/to/claude` in `<prefix>/agent.env`.
 - Codex CLI (optional — the second managed agent; install with `npm install -g @openai/codex`). Windows installs auto-detect `codex` the same way and pin `MOBAIDE_CODEX_BIN`; otherwise the agent probes the same npm-global locations on `PATH`. For a non-standard location set `MOBAIDE_CODEX_BIN=/absolute/path/to/codex` in `<prefix>/agent.env`.
 - Antigravity CLI (optional — the third managed agent; binary `agy`, a standalone install — **not** an npm package). Windows installs auto-detect `agy` from the installing user's `%USERPROFILE%\.local\bin` or the `Antigravity` program folders and pin `MOBAIDE_AGY_BIN`; otherwise the agent probes `~/.local/bin` and the standard install locations on `PATH`. For a non-standard location set `MOBAIDE_AGY_BIN=/absolute/path/to/agy` in `<prefix>/agent.env`.
-  - Antigravity auth is host-side — pre-authenticate `agy` on the host via Google Sign-In, or save an optional Gemini API key in the app (agent settings → Antigravity; see `docs/features.md`). Chat sessions also sign in from the chat card.
+  - Antigravity auth is host-side — pre-authenticate `agy` on the host via Google Sign-In, or save an optional Gemini API key in the app (agent settings → Antigravity API key; see `docs/features.md`). Chat sessions also sign in from the chat card.
 - OpenCode (optional — the fourth managed agent; install script, npm, Homebrew or Bun). The agent looks for the binary in `MOBAIDE_OPENCODE_BIN`, then on `PATH`, then in `~/.opencode/bin/opencode`, npm-global, Homebrew and `~/.bun/bin` (Windows: `%USERPROFILE%\.opencode\bin\opencode.exe`, npm shims, Bun). The Windows installer does **not** auto-detect OpenCode (no `--opencode-bin`): set `MOBAIDE_OPENCODE_BIN` in `<prefix>\mobaide_agent\.env` for a non-standard location. OpenCode needs no account to start. Chat sessions run `opencode acp` (override with `MOBAIDE_ACP_OPENCODE_COMMAND`), with no Node.js.
 - GitHub Copilot CLI (optional managed agent; binary `copilot`; install with `npm install -g @github/copilot`, or `winget install GitHub.Copilot` on Windows). The agent looks for the binary in `MOBAIDE_COPILOT_BIN`, then on `PATH`, then in the npm-global folders (Windows: also `%LOCALAPPDATA%\Microsoft\WinGet\Links\copilot.exe`). Windows installs auto-detect `copilot` the same way and pin `MOBAIDE_COPILOT_BIN`. Sign in with `copilot login` on the host, or from a chat session in the app. Chat sessions run `copilot --acp` (override with `MOBAIDE_ACP_COPILOT_COMMAND`), with no Node.js adapter.
 - Junie CLI (optional managed agent; binary `junie`; install with `curl -fsSL https://junie.jetbrains.com/install.sh | bash`). The agent looks for the binary in `MOBAIDE_JUNIE_BIN`, then on `PATH`, then in `~/.local/bin/junie` (Windows: `%USERPROFILE%\.local\bin\junie.bat`). Windows installs auto-detect `junie` the same way and pin `MOBAIDE_JUNIE_BIN`. Sign in from a Junie terminal session with **Open sessions in** set to **Terminal**: the chat has no sign-in. Chat sessions run `junie --acp=true` (override with `MOBAIDE_ACP_JUNIE_COMMAND`), with no Node.js adapter.
 - Cursor CLI (optional managed agent; binary `cursor-agent`; install with `curl https://cursor.com/install -fsS | bash`, or `irm 'https://cursor.com/install?win32=true' | iex` in PowerShell on Windows). The agent looks for the binary in `MOBAIDE_CURSOR_BIN`, then on `PATH`, then in `~/.local/bin` (Windows: also `%LOCALAPPDATA%\cursor-agent\cursor-agent.exe` and `.cmd`). Windows installs auto-detect `cursor-agent` the same way and pin `MOBAIDE_CURSOR_BIN`. Sign in with `cursor-agent login` on the host, or from a chat session in the app. Chat sessions run `cursor-agent acp` (override with `MOBAIDE_ACP_CURSOR_COMMAND`), with no Node.js adapter.
-- Pi (optional managed agent; binary `pi`; installer and docs at https://pi.dev/docs/latest/quickstart). The agent looks for the binary in `MOBAIDE_PI_BIN`, then on `PATH`, then in `~/.pi/agent/bin` (Pi's own installer), then in the npm fallback folders. Windows installs auto-detect `pi` the same way and pin `MOBAIDE_PI_BIN`. Sign in from a chat session in the app (ChatGPT or Claude account), or on the PC with `/login` in Pi. Chat sessions run the agent's own bridge over `pi --mode rpc` (override with `MOBAIDE_ACP_PI_COMMAND`; the override must speak ACP), with no Node.js adapter. Pi runs its tools without asking.
+- Pi (optional managed agent; binary `pi`; installer and docs at https://pi.dev/docs/latest/quickstart). The agent looks for the binary in `MOBAIDE_PI_BIN`, then on `PATH`, then in `~/.pi/agent/bin` (Pi's own installer), then in the npm fallback folders. Windows installs auto-detect `pi` the same way and pin `MOBAIDE_PI_BIN`. Sign in from a chat session in the app (ChatGPT, Claude, GitHub Copilot or Radius account, or an API key), or on the PC with `/login` in Pi. Chat sessions run the agent's own bridge over `pi --mode rpc` (override with `MOBAIDE_ACP_PI_COMMAND`; the override must speak ACP), with no Node.js adapter. Pi runs its tools without asking.
 - **`PATH` in sessions (macOS and Linux).** The service has a fixed `PATH`, so the agent asks the user's login shell for its `PATH` (`<shell> -l -i -c …`) when it starts and before it starts a coding agent. A session waits at most 5 s for the answer. A slower shell may go on for up to 60 s, and its answer serves the sessions after that. Chat, terminal and Auto Scan sessions get those folders first and the service's own folders after them, so a coding agent finds the same tools as a terminal. A workspace's conda environment still comes first. Only `PATH` is taken, no other variable. The agent reads it again for new sessions (one read serves 30 s), so a new tool needs no agent restart. If the shell does not answer, sessions keep the last known `PATH` and the agent tries again after 5 minutes. For fish and other shells that are not POSIX, `/bin/sh` is asked. The agent finds the CLIs themselves as the lines above say.
 - A paired agent: `RELAY_AGENT_ID` + `RELAY_AGENT_TOKEN` issued by `central-server`. Pairing writes them: run `mobaide-agent show-qr`, then scan the code with the app or open the link ([qr-pairing.md](qr-pairing.md)).
 
@@ -878,7 +881,7 @@ After the task starts, the script waits for the agent to report healthy and for 
 
 - `mobaide-agent show-qr`, `mobaide-agent re-pair` and the other maintenance verbs then work from any **new** terminal window. The elevated install window can use them right away.
 - The shim reads `<prefix>\current_version` on every call, so auto-updates and rollbacks never break it.
-- Verbs that change files under `%ProgramFiles%` (such as `re-pair`) need an elevated terminal, and the command says so when it hits that.
+- Verbs that change files under `%ProgramFiles%` (such as `re-pair` and `devices add`) need an elevated terminal, and the command says so when it hits that.
 
 > [!WARNING]
 > **Requires an interactive logon.** The task only runs while the installing user has an interactive session (the lock screen is fine; a full logoff stops the task). Headless / unattended Windows hosts (build agents, CI runners, Windows servers without a logged-in user) are out of scope for this installer — there is no service-account mode. Multi-user machines: each user re-runs the installer in their own session and gets their own task pinned to themselves (no shared agent state across local accounts).
@@ -913,6 +916,8 @@ The `svc\runtime` venv keeps the task's `Execute` path stable while the auto-upd
 
 `mobaide_launcher.py` is fetched from `https://get.mobaide.com/windows_launcher.py` during install and is co-versioned with `install.ps1`. For self-hosted distributions, override the URL via `MOBAIDE_AGENT_WINDOWS_LAUNCHER_URL`.
 
+Each agent release also brings its own copy. `mobaide.launcher` replaces the installed file when the shipped `SUPERVISOR_VERSION` is higher (see [Windows supervisor updates](versioning-and-updates.md#windows-supervisor-updates)). A self-hosted supervisor without that line counts as version 0 and is replaced; give it a higher version to keep it.
+
 ##### What happens on every task start
 
 On every task start, the supervisor (`mobaide_launcher.py`) is launched by `pythonw.exe` — the GUI-subsystem variant of CPython, which allocates no console window.
@@ -929,11 +934,27 @@ The agent's stderr is captured to `<prefix>\logs\agent.err.log` and its stdout (
 
 ##### Restart behaviour
 
-When the launcher subprocess exits with code 75 (`_EXIT_RESTART_REQUESTED` — emitted on successful pair or staged update), the supervisor re-resolves `current_version` and respawns immediately.
+The in-release launcher (`mobaide.launcher`) decides from the agent's exit code:
 
-- With any other code, the supervisor exits too. The agent then stays stopped until the next logon or a manual `Start-ScheduledTask`.
-- Task Scheduler's `-RestartCount` / `-RestartInterval` (1-minute floor) applies only when the task fails to start. It does not restart a supervisor that exited by itself, whatever the exit code.
-- So every restart request from the agent must end the process with exactly 75. The agent does this through `mobaide.agent.restart`.
+| Agent exit code | Meaning | What happens |
+|---|---|---|
+| `0` | Deliberate stop (self-uninstall) | The launcher and the supervisor exit `0`. Nothing restarts. |
+| `75` | Restart requested (pair, staged update) | The launcher exits `75` at once. |
+| Any other code | Crash | The launcher writes one line with the exit code and the delay to `logs\agent.err.log`, waits, then exits `75`. |
+
+The supervisor starts the launcher again only on exit `75` (`_EXIT_RESTART_REQUESTED`), and reads `current_version` again first. On any other code it exits, and the agent stays stopped until the next logon or a manual `Start-ScheduledTask`.
+
+**Restart delay.**
+
+- 5 s for the first 3 crashes in a row, then 10, 20, 40, … up to 300 s. The launcher never gives up.
+- An agent run of 10 minutes or longer sets the delay back to 5 s.
+- The launcher counts the boots of the same version in `<prefix>\.boot_journal` since the last gap of 10 minutes or more between two boots. A boot after logon or after a requested restart counts too, so a release that was restarted several times just before a crash can start with a longer delay. A new release starts with the 5 s delay.
+- Each restart is a full launcher boot, so a release that crashes at start reaches the 3 boots in 60 s of the rollback above. If the agent needs more than about 25 s to reach the crash, 3 boots do not fit in 60 s, and it only restarts with the growing delay.
+- A crash that the release did not cause, such as a busy port 8000, also counts for the rollback, as on Linux and macOS.
+
+**Stopping the agent.** Use `Stop-ScheduledTask`. It ends the supervisor, and its Job Object ends the launcher and the agent, also during a restart delay. If you kill only the agent process, it starts again after the delay.
+
+Task Scheduler's `-RestartCount` / `-RestartInterval` (1-minute floor) is only a backstop for a task that fails to start. It does not restart a supervisor that exited by itself, whatever the exit code.
 
 Task Scheduler settings:
 
@@ -964,7 +985,7 @@ Get-Content "$Prefix\logs\agent.err.log" -Tail 50
 Get-Content "$Prefix\logs\agent.out.log" -Tail 100
 ```
 
-A supervisor installed before the kill-on-close job leaves the launcher and agent running after `Stop-ScheduledTask`. Re-run the installer to replace it; it stops every process running from the prefix first. The `mobaide-agent` verbs that restart the agent (`re-pair`, `pair-qr --wait`) also stop such leftovers, but skip the restart when run from inside one of the agent's own terminal sessions.
+A supervisor installed before the kill-on-close job leaves the launcher and agent running after `Stop-ScheduledTask`. A `Start-ScheduledTask` then starts a second agent, which crashes on the busy port, restarts in a loop and rolls the release back while the first agent keeps serving. An agent release that ships a newer supervisor replaces the file at its first start, and the new file runs from the next task start, so this can happen once more after that update. Re-run the installer to replace the supervisor at once; it stops every process running from the prefix first. The `mobaide-agent` verbs that restart the agent (`re-pair`, `pair-qr --wait`) also stop such leftovers, but skip the restart when run from inside one of the agent's own terminal sessions.
 
 The task runs as the installing user (one task per user); no Group Managed Service Account / virtual account configuration is needed or supported.
 
@@ -1193,6 +1214,10 @@ The feature is on when the first three are set and `CLOUD_VOICE_ENABLED` is not 
 
 `tests/e2e/manual_stack.py up --fake-cloud-voice` starts a built-in fake speech service (transcript `fake cloud transcript <ms> ms`). Creating the file `fake-cloud-voice.down` in the state folder makes it answer 503, which shows the "unavailable" flows. `up --cloud-voice` uses the real service named by `CLOUD_VOICE_URL`, `CLOUD_VOICE_API_KEY` and `CLOUD_VOICE_MODEL` in your shell environment. See [manual-e2e-testing.md](manual-e2e-testing.md).
 
+### Rich answers (cards)
+
+Claude Code and Codex chat sessions can add a card to an answer (see "Rich answers" in [features.md](features.md)). The central server's `RICH_ANSWERS_ENABLED` (default `true`) is the kill switch. `false` tells clients and agents at their next connect: clients hide the opt-in, and agents lend the card tool to no chat session that starts, restarts or reloads from then on. A session that runs keeps the tool until its agent process restarts. Cards already in a conversation still show. The server reads it at startup, so a change needs a restart (`docker compose up -d`). An agent that clients reach only on the LAN never hears the switch.
+
 ### Threat model
 
 The agent runs with the developer's full UID privileges and has read/write access to `$HOME`. So whoever can send it commands has the same access the developer has interactively:
@@ -1256,10 +1281,9 @@ VERSION="0.1.0"      # replace with the actual agent version being installed
 RUN_USER="$(id -un)" # the user whose code the agent will manage
 
 sudo mkdir -p /opt/mobaide/releases/${VERSION}
-sudo cp -r mobaide_agent/. /opt/mobaide/releases/${VERSION}/
-
 sudo python3 -m venv /opt/mobaide/releases/${VERSION}/venv
-sudo /opt/mobaide/releases/${VERSION}/venv/bin/pip install /opt/mobaide/releases/${VERSION}
+# From the repo root: the build also needs deploy/windows_launcher.py.
+sudo /opt/mobaide/releases/${VERSION}/venv/bin/pip install ./mobaide_agent
 
 echo "${VERSION}" | sudo tee /opt/mobaide/current_version
 

@@ -8,6 +8,7 @@ functions never raise on malformed agent data; unknown shapes degrade to
 from __future__ import annotations
 
 import difflib
+import math
 import posixpath
 import re
 import shlex
@@ -39,6 +40,9 @@ PLAN_MAX = 100
 PROMPT_SUGGESTIONS_MAX = 3
 PROMPT_SUGGESTION_TEXT_MAX = 2000
 CONFIG_OPTIONS_MAX = 40
+PLAN_POOLS_MAX = 20
+PLAN_METERS_MAX = 12
+PLAN_LABEL_MAX = 60
 # An agent's own session id, as a client or the agent names it (``session/fork``
 # answers, ``chat_resume_id``): a path part on the PC, so no ``/``.
 CHAT_RESUME_ID_PATTERN = r"^[A-Za-z0-9._:-]+$"
@@ -845,6 +849,102 @@ def usage(update: Mapping[str, Any]) -> dict[str, Any] | None:
     return result
 
 
+# An ISO 8601 duration; a year and a month count as 365 and 30 days.
+_DURATION = re.compile(
+    r"P(?:([0-9]{1,3})Y)?(?:([0-9]{1,4})M)?(?:([0-9]{1,4})W)?(?:([0-9]{1,5})D)?"
+    r"(?:T(?:([0-9]{1,6})H)?(?:([0-9]{1,7})M)?(?:([0-9]{1,8})S)?)?"
+)
+_DURATION_SECONDS = (365 * 86400, 30 * 86400, 7 * 86400, 86400, 3600, 60, 1)
+_MINUTES_PER_DAY = 24 * 60
+_WINDOW_NAMES = {
+    _MINUTES_PER_DAY: "Daily limit",
+    7 * _MINUTES_PER_DAY: "Weekly limit",
+    30 * _MINUTES_PER_DAY: "Monthly limit",
+}
+PLAN_WARNING_PERCENT = 80
+PLAN_DANGER_PERCENT = 95
+
+
+def plan_usage(snapshot: Any) -> list[dict[str, Any]] | None:
+    """The plan limits in an ACP quota snapshot (``{pools: [{meters}]}``),
+    shortest window first; ``None`` for a malformed snapshot.
+
+    Parsed as untrusted data into the wire's agent-neutral ``{label, percent,
+    window_minutes, level, resets_at?}``. A meter without a percent or a time
+    window (a credit balance, a spend cap) is left out."""
+    pools = snapshot.get("pools") if isinstance(snapshot, Mapping) else None
+    if not isinstance(pools, list):
+        return None
+    out: list[dict[str, Any]] = []
+    for index, pool in enumerate(pools[:PLAN_POOLS_MAX]):
+        raw = pool.get("meters") if isinstance(pool, Mapping) else None
+        if not isinstance(raw, list):
+            continue
+        meters = [(m, meter) for m in raw[:PLAN_METERS_MAX] if (meter := _plan_meter(m)) is not None]
+        pool_name = _plain_line(pool.get("label") or pool.get("poolId"), PLAN_LABEL_MAX) or ""
+        windows = Counter(meter["window_minutes"] for _, meter in meters)
+        for source, meter in meters:
+            name = _window_name(meter["window_minutes"])
+            if windows[meter["window_minutes"]] > 1:
+                name = _plain_line(source.get("label"), PLAN_LABEL_MAX) or name
+            if name.split(" ")[0].lower() in pool_name.lower():
+                # "Opus weekly" says its window itself.
+                name = pool_name
+            elif pool_name and index > 0:
+                # The first pool is the plan itself; the next ones limit a part of it.
+                name = f"{pool_name} · {name}"
+            out.append({"label": _one_line(name, PLAN_LABEL_MAX), **meter})
+    out.sort(key=lambda meter: meter["window_minutes"])
+    return out[:PLAN_METERS_MAX]
+
+
+def _plan_meter(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, Mapping):
+        return None
+    used = raw.get("usedPercent")
+    if isinstance(used, bool) or not isinstance(used, int | float):
+        return None
+    if isinstance(used, float) and not math.isfinite(used):
+        return None
+    window = _duration_minutes(raw.get("window"))
+    if window is None:
+        return None
+    percent = round(min(100, max(0, used)))
+    # The provider can warn earlier than these percents (a fast pace), but its
+    # "ok" does not lower them: Claude sends a status only once a turn has run,
+    # and a warning shown before that turn must not go away with it.
+    status = raw.get("status")
+    if status == "exceeded" or percent >= PLAN_DANGER_PERCENT:
+        level = "danger"
+    elif status == "warning" or percent >= PLAN_WARNING_PERCENT:
+        level = "warning"
+    else:
+        level = "ok"
+    meter: dict[str, Any] = {"percent": percent, "window_minutes": window, "level": level}
+    resets_at = _utc_iso(raw.get("resetsAt"))
+    if resets_at is not None:
+        meter["resets_at"] = resets_at
+    return meter
+
+
+def _duration_minutes(value: Any) -> int | None:
+    match = _DURATION.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return None
+    seconds = sum(int(n) * size for n, size in zip(match.groups(), _DURATION_SECONDS) if n)
+    return seconds // 60 or None
+
+
+def _window_name(minutes: int) -> str:
+    name = _WINDOW_NAMES.get(minutes)
+    if name is not None:
+        return name
+    for size, unit in ((_MINUTES_PER_DAY, "day"), (60, "hour")):
+        if minutes % size == 0:
+            return f"{minutes // size}-{unit} limit"
+    return f"{minutes}-minute limit"
+
+
 # The option kinds a notification answers with: Allow and Deny.
 QUICK_CHOICES = ("allow_once", "reject_once")
 # Longest request title a session row carries for a notification.
@@ -1214,7 +1314,7 @@ def retry_status(update: Mapping[str, Any], key: str) -> tuple[bool, dict[str, A
     retry_at = _utc_iso(raw.get("nextRetryAt"))
     if retry_at is not None:
         value["retry_at"] = retry_at
-    message = _retry_message(error.get("message"), RETRY_MESSAGE_MAX)
+    message = _plain_line(error.get("message"), RETRY_MESSAGE_MAX)
     if message:
         value["message"] = message
     return True, value
@@ -1242,7 +1342,8 @@ def _utc_iso(value: Any) -> str | None:
         return None
 
 
-def _retry_message(value: Any, limit: int) -> str | None:
+def _plain_line(value: Any, limit: int) -> str | None:
+    """Text an agent sent, on one line and without control characters."""
     if not isinstance(value, str):
         return None
     # Bounded before the work: provider text can be long.

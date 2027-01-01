@@ -24,6 +24,7 @@ import tarfile
 import threading
 import time
 import zipfile
+from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -50,6 +51,7 @@ from mobaide.agent.updater import (
     _version_tuple,
     _wheel_basename_from_url,
 )
+from mobaide.core.models import SessionInfo, SessionState
 from mobaide.launcher import __main__ as launcher
 from mobaide.manifest_signing import canonical_json
 
@@ -1058,6 +1060,81 @@ async def test_deferred_release_installs_once_the_agent_stays_idle(
     assert exits == [75]
     assert updater._idle_retry_task is not None
     assert updater._idle_retry_task.done()
+
+
+class _OpenChat:
+    """One running chat; ``busy`` is a turn, a request or a queued message."""
+
+    def __init__(self, *, busy: bool) -> None:
+        self.busy = busy
+
+    def list_sessions(self) -> list[SessionInfo]:
+        return [
+            SessionInfo(
+                session_id="chat", state=SessionState.RUNNING, created_at=datetime.now(UTC),
+                pid=1, command=[], cwd=None, ui="chat", blocks_update=self.busy,
+            )
+        ]
+
+
+@pytest.mark.parametrize(("busy", "outcome"), [(False, "staged"), (True, "deferred")])
+async def test_an_open_chat_holds_an_update_only_while_it_is_busy(
+    layout, idle_ticks, busy, outcome
+) -> None:
+    """An idle chat comes back after the restart. When it held the update, a
+    user who keeps one chat open never got a security fix."""
+    public_key_b64, body, signature_b64 = _signed_manifest(layout.prefix / "tmp")
+    exits: list[int] = []
+    updater = _idle_retry_updater(layout, public_key_b64, _OpenChat(busy=busy), exits=exits)
+
+    assert await updater.consider_manifest(body, signature_b64, body["version"]) == outcome
+    assert exits == ([] if busy else [75])
+    await updater.aclose()
+
+
+@pytest.mark.parametrize(
+    ("first_try", "then"),
+    [("manifest", "idle"), ("idle-retry", "idle"), ("manifest", "install-now")],
+)
+async def test_a_turn_that_starts_during_the_install_is_not_cut(
+    layout, idle_ticks, first_try, then
+) -> None:
+    """The install of an automatic update takes a minute or more, now also with
+    an idle chat open, and the user can send a message meanwhile. The release
+    then waits on disk: once the chat is idle again, or the user presses
+    "Install now", the agent only switches to it."""
+    public_key_b64, body, signature_b64 = _signed_manifest(layout.prefix / "tmp")
+    chat = _OpenChat(busy=first_try == "idle-retry")
+    builds: list[Path] = []
+    exits: list[int] = []
+
+    def user_writes_during_the_install(venv_dir: Path, python: Path) -> None:
+        chat.busy = True
+        builds.append(venv_dir)
+        _fake_venv_builder(venv_dir, python)
+
+    updater = _idle_retry_updater(
+        layout, public_key_b64, chat, venv_builder=user_writes_during_the_install, exits=exits
+    )
+
+    assert await updater.consider_manifest(body, signature_b64, body["version"]) == "deferred"
+    if first_try == "idle-retry":
+        assert builds == []
+        chat.busy = False
+        await idle_ticks.tick(updater, IDLE_CHECKS_BEFORE_RETRY)
+    await idle_ticks.tick(updater, IDLE_CHECKS_BEFORE_RETRY + 1)
+    assert (len(builds), chat.busy, exits) == (1, True, [])
+    assert not layout.current_version_file.exists()
+
+    if then == "install-now":
+        assert await updater.force_update_now(body, signature_b64, body["version"]) == "staged"
+    else:
+        chat.busy = False
+        await idle_ticks.tick(updater, IDLE_CHECKS_BEFORE_RETRY)
+
+    assert layout.current_version_file.read_text().strip() == "0.2.0"
+    assert (len(builds), exits) == (1, [75])
+    await updater.aclose()
 
 
 async def test_idle_retry_installs_the_newest_deferred_release(

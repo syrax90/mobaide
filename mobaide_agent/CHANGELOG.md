@@ -1,5 +1,35 @@
 # mobaide_agent Changelog
 
+## [0.3.53](https://github.com/syrax90/mobaide/compare/agent-v0.3.52...agent-v0.3.53) (2026-12-31)
+
+
+### Features
+
+* **agent,android,ios,web:** add a Copilot Fusion tier choice to GitHub Copilot sessions ([#1202](https://github.com/syrax90/mobaide/issues/1202)) ([#1263](https://github.com/syrax90/mobaide/issues/1263)) ([9caa3df](https://github.com/syrax90/mobaide/commit/9caa3df726c9ee795bcd40753e9cd46cb74440d7))
+* **agent,android,ios,web:** reopen open chats after an agent restart ([#1040](https://github.com/syrax90/mobaide/issues/1040)) ([#1265](https://github.com/syrax90/mobaide/issues/1265)) ([d6f5f68](https://github.com/syrax90/mobaide/commit/d6f5f68e83e86c7783954cbac991c8d576382bce))
+* **agent,android,ios,web:** show Claude and Codex plan usage in chat ([#1197](https://github.com/syrax90/mobaide/issues/1197)) ([#1264](https://github.com/syrax90/mobaide/issues/1264)) ([e92f3ba](https://github.com/syrax90/mobaide/commit/e92f3ba3e84d31bee8347d004abb224d2df79d5a))
+* **agent,server,android,ios,web:** add rich-answer cards to Claude and Codex chat answers ([#1150](https://github.com/syrax90/mobaide/issues/1150)) ([#1272](https://github.com/syrax90/mobaide/issues/1272)) ([111d3c8](https://github.com/syrax90/mobaide/commit/111d3c87890cf5d3cfd200e5ac4b7ab698cdd004))
+* **agent,server,web:** add GitHub Copilot and Radius sign-in to Pi chats ([#1262](https://github.com/syrax90/mobaide/issues/1262)) ([9f52246](https://github.com/syrax90/mobaide/commit/9f52246909e04048aa7028015130366ac61b167c))
+* **agent:** bump claude-agent-acp from 0.110.1 to 0.118.1 ([#1209](https://github.com/syrax90/mobaide/issues/1209)) ([#1271](https://github.com/syrax90/mobaide/issues/1271)) ([48589ec](https://github.com/syrax90/mobaide/commit/48589ec095ee90659ae4edef14108c428b6c7da8))
+* **agent:** bump codex-acp from 2.13.0 to 2.16.1 ([#1206](https://github.com/syrax90/mobaide/issues/1206)) ([#1267](https://github.com/syrax90/mobaide/issues/1267)) ([01e18ba](https://github.com/syrax90/mobaide/commit/01e18ba9f75407e941c940c2725beac52ab7341b))
+
+## [0.3.52](https://github.com/syrax90/mobaide/compare/agent-v0.3.51...agent-v0.3.52) (2026-12-24)
+
+
+### Features
+
+* **agent,server,android,ios,web:** allow dev-server previews on a strict computer with the user's consent ([#1252](https://github.com/syrax90/mobaide/issues/1252)) ([#1256](https://github.com/syrax90/mobaide/issues/1256)) ([ac435be](https://github.com/syrax90/mobaide/commit/ac435beb759badfd07a038545e676f979de737ca))
+* **agent,server,android,ios,web:** preview the computer's dev server through the relay ([#1041](https://github.com/syrax90/mobaide/issues/1041)) ([#1149](https://github.com/syrax90/mobaide/issues/1149)) ([c4f0f7e](https://github.com/syrax90/mobaide/commit/c4f0f7e9601dbf04b8a4a7e00ffccc61fc9eff03))
+
+
+### Bug Fixes
+
+* **agent,android,ios,web:** say that devices add needs administrator on Windows ([#1258](https://github.com/syrax90/mobaide/issues/1258)) ([830ee70](https://github.com/syrax90/mobaide/commit/830ee7070aed7b4cc368bf6f1e28d52a158989ff))
+* **agent:** do not ask to trust a new worktree of a trusted folder ([#1240](https://github.com/syrax90/mobaide/issues/1240)) ([b9859df](https://github.com/syrax90/mobaide/commit/b9859df8341a3f0bd29302d0b73ef8f7a2ac067b))
+* **agent:** do not hang when the settings folder is not writable on Windows ([#1257](https://github.com/syrax90/mobaide/issues/1257)) ([ba4412b](https://github.com/syrax90/mobaide/commit/ba4412b72881f5a87c8d9213f75ec378d15a9760))
+* **agent:** give coding agents the PATH of the user's login shell ([#1237](https://github.com/syrax90/mobaide/issues/1237)) ([a07727a](https://github.com/syrax90/mobaide/commit/a07727aef8bdae61d8febc4ca2daf34581481d82))
+* **agent:** give Pi time to shut down when a chat stops ([#1249](https://github.com/syrax90/mobaide/issues/1249)) ([468c4c5](https://github.com/syrax90/mobaide/commit/468c4c543ed0cf16bdef78ccc8de30b5874d635e))
+
 ## [0.3.51](https://github.com/syrax90/mobaide/compare/agent-v0.3.50...agent-v0.3.51) (2026-12-22)
 
 

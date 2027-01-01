@@ -1186,7 +1186,8 @@ class _FakeChatSession:
 
     def __init__(
         self, config, plan, *, agent_title, load_session_id=None, attention_dedupe=None,
-        fork_opener=None,
+        fork_opener=None, records=None, restored=None, continue_allowed=None,
+        cards_allowed=None,
     ) -> None:
         type(self).created += 1
         self.session_id = config.session_id
@@ -1194,6 +1195,7 @@ class _FakeChatSession:
         self.acp_session_id = load_session_id
         self.attention_dedupe = attention_dedupe
         self.fork_opener = fork_opener
+        self.cards_allowed = cards_allowed
 
     def to_info(self):
         return MagicMock(kind=self._kind)
@@ -1209,6 +1211,9 @@ class _SlowChatSpec:
     """A chat agent whose ``prepare`` yields, as the real ones do."""
 
     display_name = "Claude Code"
+
+    def check_ready(self) -> None:
+        return None
 
     async def prepare(self, target, options):
         from mobaide.acp.agents import ChatLaunchPlan
@@ -1300,6 +1305,9 @@ class _GatedChatSpec:
     def __init__(self, env: dict[str, str] | None = None) -> None:
         self.targets: list = []
         self._env = env or {}
+
+    def check_ready(self) -> None:
+        return None
 
     async def prepare(self, target, options):
         from mobaide.acp.agents import ChatLaunchPlan
@@ -1408,6 +1416,9 @@ class _WorktreeChatSpec:
         self.worktree = worktree
         self.launches: list = []
 
+    def check_ready(self) -> None:
+        return None
+
     async def prepare(self, target, options):
         from mobaide.acp.agents import ChatLaunchPlan, ConfigIntent
 
@@ -1417,6 +1428,50 @@ class _WorktreeChatSpec:
             argv=["fake-acp"], env={}, cwd=cwd, trust=object(),  # type: ignore[arg-type]
             initial_config=[ConfigIntent("smart", option_id="model")],
         )
+
+
+@pytest.mark.timeout(20)
+class TestRichAnswersOptIn:
+    @pytest.mark.parametrize(
+        ("asked", "supported", "lent"),
+        [(True, True, True), (True, False, False), (False, True, False)],
+        ids=["on", "agent without support", "not asked"],
+    )
+    async def test_the_plan_lends_the_tool_only_when_asked_of_an_agent_with_support(
+        self, tmp_path, monkeypatch, asked, supported, lent
+    ) -> None:
+        import mobaide.acp.session as acp_session
+
+        _ForkRecordingChatSession.made = []
+        monkeypatch.setattr(acp_session, "ChatSession", _ForkRecordingChatSession)
+        spec = _SlowChatSpec()
+        spec.rich_answers = supported  # type: ignore[attr-defined]
+        mgr = SessionManager(chat_agents={"claude": spec})
+        try:
+            await mgr.create_session(
+                SessionConfig(session_id="chat", command=[], cwd=str(tmp_path), ui="chat", rich_answers=asked)
+            )
+
+            [session] = _ForkRecordingChatSession.made
+            assert session.plan.rich_answers is lent
+        finally:
+            await mgr.shutdown()
+
+    async def test_a_chat_session_reads_the_relay_switch_of_its_manager(self, tmp_path, monkeypatch) -> None:
+        import mobaide.acp.session as acp_session
+
+        _ForkRecordingChatSession.made = []
+        monkeypatch.setattr(acp_session, "ChatSession", _ForkRecordingChatSession)
+        mgr = SessionManager(chat_agents={"claude": _SlowChatSpec()})
+        try:
+            await mgr.create_session(SessionConfig(session_id="chat", command=[], cwd=str(tmp_path), ui="chat"))
+            [session] = _ForkRecordingChatSession.made
+
+            assert session.cards_allowed() is True
+            mgr.rich_answers_allowed = False
+            assert session.cards_allowed() is False
+        finally:
+            await mgr.shutdown()
 
 
 @pytest.mark.timeout(20)
@@ -1473,6 +1528,40 @@ class TestChatFork:
             assert fork.plan.initial_config == in_use
             assert fork.plan.trust is None
             assert source.plan.trust is not None
+        finally:
+            await mgr.shutdown()
+
+    async def test_a_fork_keeps_the_rich_answers_choice(self, tmp_path, monkeypatch) -> None:
+        import mobaide.acp.session as acp_session
+        from mobaide.core.workspaces_config import WorkspaceConfig
+
+        _ForkRecordingChatSession.made = []
+        monkeypatch.setattr(acp_session, "ChatSession", _ForkRecordingChatSession)
+        spec = _WorktreeChatSpec(str(tmp_path / "wt"))
+        spec.rich_answers = True  # type: ignore[attr-defined]
+        mgr = SessionManager(
+            chat_agents={"claude": spec},
+            session_dto_factory=lambda info: {"session_id": info.session_id},
+        )
+        try:
+            await mgr.create_session(
+                SessionConfig(
+                    session_id="source",
+                    command=[],
+                    cwd=str(tmp_path),
+                    kind=SessionKind.CLAUDE,
+                    ui="chat",
+                    chat_launch_target=WorkspaceConfig(name="app", path=str(tmp_path)),
+                    rich_answers=True,
+                )
+            )
+            [source] = _ForkRecordingChatSession.made
+
+            await source.fork_opener("fork-1", "sha256:abc", [])
+
+            [_, fork] = _ForkRecordingChatSession.made
+            assert source.plan.rich_answers is True
+            assert (fork.config.rich_answers, fork.plan.rich_answers) == (True, True)
         finally:
             await mgr.shutdown()
 

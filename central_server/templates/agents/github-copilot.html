@@ -64,7 +64,7 @@
 {% block options %}
   <div class="spec-row">
     <dt>Before you start</dt>
-    <dd><strong>Allow all tools, paths and URLs (dangerous)</strong>, and <strong>Sandbox shell commands</strong>. The mode, model and effort are picked inside the session.</dd>
+    <dd><strong>Allow all tools, paths and URLs (dangerous)</strong>, <strong>Sandbox shell commands</strong> and <strong>Copilot Fusion</strong> (Off, Standard, High or Max). The mode, model and effort are picked inside the session.</dd>
   </div>
   <div class="spec-row">
     <dt>In the chat</dt>
@@ -90,7 +90,8 @@
   folder's hooks and MCP servers, so the chat first asks
   <strong>Trust this folder?</strong> and records the answer in Copilot's
   <code>trustedFolders</code>. On Linux, the sandbox needs <code>bwrap</code>
-  and <code>slirp4netns</code>.
+  and <code>slirp4netns</code>. Copilot Fusion needs Copilot CLI 1.0.124 or
+  later.
 {% endblock %}
 
 {% block faq_signin %}
@@ -114,6 +115,17 @@
           Yes. Pick it on the chat's mode chip, next to Agent and Plan. In a
           terminal session, Mode (Shift+Tab) on the control-key bar switches
           to it.
+        </p>
+      </details>
+      <details>
+        <summary>Can I choose a Copilot Fusion tier?</summary>
+        <p>
+          Yes. Before you start a session, set <strong>Copilot Fusion</strong>
+          to Standard, High or Max, and Copilot picks the model for each task.
+          High and Max can use more than one model and more AI credits, and
+          need a Copilot plan that includes them. To change the tier later,
+          close the session and open it again with
+          <strong>Continue a session</strong> and another tier.
         </p>
       </details>
 {% endblock %}

@@ -12,6 +12,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.core.net.toUri
 import com.mobaide.app.data.chat.ChatBackgroundWork
 import com.mobaide.app.data.chat.ChatCost
+import com.mobaide.app.data.chat.ChatPlanLevel
+import com.mobaide.app.data.chat.ChatPlanMeter
 import com.mobaide.app.data.chat.ChatRetry
 import com.mobaide.app.data.chat.ChatState
 import com.mobaide.app.data.chat.ChatStatus
@@ -115,21 +117,42 @@ fun parseIsoMillis(iso: String?): Long? {
 fun limitWaitText(continuesAt: String?, nowMs: Long, context: Context): String {
     val at = parseIsoMillis(continuesAt)
         ?: return "Usage limit reached. Continues automatically when it resets."
+    return "Usage limit reached. Continues automatically at ${localDateTime(context, at, nowMs)}."
+}
+
+/** A local time of day, with the date first when it is not today. */
+private fun localDateTime(context: Context, at: Long, nowMs: Long): String {
     val time = localTimeOfDay(context, at)
     val zone = ZoneId.systemDefault()
     val sameDay = Instant.ofEpochMilli(at).atZone(zone).toLocalDate() ==
         Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
-    val day = if (sameDay) {
-        ""
-    } else {
-        DateUtils.formatDateTime(
-            context,
-            at,
-            DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH or DateUtils.FORMAT_NO_YEAR,
-        ) + ", "
-    }
-    return "Usage limit reached. Continues automatically at $day$time."
+    if (sameDay) return time
+    val day = DateUtils.formatDateTime(
+        context,
+        at,
+        DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH or DateUtils.FORMAT_NO_YEAR,
+    )
+    return "$day, $time"
 }
+
+/** The plan limits that have not reset yet: after its reset, a used percent is out of date. */
+fun currentPlanMeters(meters: List<ChatPlanMeter>, nowMs: Long): List<ChatPlanMeter> =
+    meters.filter { meter -> parseIsoMillis(meter.resetsAt)?.let { it > nowMs } ?: true }
+
+/** The limit the top bar warns about: the fullest one at warning level. */
+fun planAlert(meters: List<ChatPlanMeter>): ChatPlanMeter? =
+    meters.filter { it.level != ChatPlanLevel.Ok }.maxByOrNull { it.percent }
+
+/** "5h", "7d". */
+fun shortWindow(minutes: Int): String = when {
+    minutes % 1440 == 0 -> "${minutes / 1440}d"
+    minutes % 60 == 0 -> "${minutes / 60}h"
+    else -> "${minutes}m"
+}
+
+/** "Resets 5:30 PM", with the date first when it is not today; null without a reset time. */
+fun planResetText(meter: ChatPlanMeter, nowMs: Long, context: Context): String? =
+    parseIsoMillis(meter.resetsAt)?.let { "Resets ${localDateTime(context, it, nowMs)}" }
 
 fun usageFraction(usage: ChatUsage): Float =
     if (usage.size <= 0) 0f else (usage.used.toFloat() / usage.size).coerceIn(0f, 1f)

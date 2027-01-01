@@ -4,19 +4,21 @@ import { deletePreview } from '../../api/previewRepository';
 import { Modal } from '../../components/Modal';
 import { queryKeys } from '../../lib/queryKeys';
 import { parsePreviewPort } from '../../previews/previewLink';
-import { PREVIEW_TEXT, previewErrorText } from '../../previews/previewText';
+import { PREVIEW_TEXT, previewStopErrorText } from '../../previews/previewText';
 import { PREVIEWS_OFF_REASON, type PreviewGrant } from '../../protocol/dto/previews';
 import { PreviewOpenStatus } from './PreviewOpenStatus';
 import { usePreviewOpener } from './usePreviewOpener';
-import { usePreviews } from './usePreviewSupport';
+import { usePreviews, type AgentPreviewSupport } from './usePreviewSupport';
 
 interface PreviewDialogProps {
   agentId: string;
   sessionId: string;
-  /** `capabilities.preview` of the agent: undefined while the probe runs. */
-  agentSupport: { data: boolean | undefined; isError: boolean; refetch: () => unknown };
-  /** The agent list says the computer is in strict mode. */
-  strictMode: boolean;
+  /** What the agent's version says about previews: no data while the probe runs. */
+  agentSupport: {
+    data: AgentPreviewSupport | undefined;
+    isError: boolean;
+    refetch: () => unknown;
+  };
   onOpenAgentSettings: (() => void) | null;
   onClose: () => void;
 }
@@ -31,13 +33,11 @@ export function PreviewDialog({
   agentId,
   sessionId,
   agentSupport,
-  strictMode,
   onOpenAgentSettings,
   onClose,
 }: PreviewDialogProps) {
   const titleId = useId();
-  const supported = agentSupport.data === true && !strictMode;
-  const previews = usePreviews(agentId, sessionId, supported);
+  const previews = usePreviews(agentId, sessionId, agentSupport.data?.offered === true);
   const opener = usePreviewOpener(agentId, sessionId);
   const queryClient = useQueryClient();
   const [portText, setPortText] = useState('');
@@ -49,10 +49,11 @@ export function PreviewDialog({
     },
     meta: { silent: true },
   });
+  const stopError = stop.isError ? previewStopErrorText(stop.error, stop.variables.port) : null;
   const busy = opener.state.status === 'opening';
   // An "update" answer may predate an agent update: each open asks again,
   // and shows Checking from the first paint until the answer comes.
-  const [rechecking, setRechecking] = useState(() => agentSupport.data === false);
+  const [rechecking, setRechecking] = useState(() => agentSupport.data?.offered === false);
   const refetchAgent = agentSupport.refetch;
   const [recheck] = useState(() => rechecking);
   useEffect(() => {
@@ -79,9 +80,7 @@ export function PreviewDialog({
   };
 
   let body;
-  if (strictMode) {
-    body = <p role="status">{PREVIEW_TEXT.strict}</p>;
-  } else if (agentSupport.data === undefined || rechecking) {
+  if (agentSupport.data === undefined || rechecking) {
     body = agentSupport.isError ? (
       <Unreachable onRetry={() => void agentSupport.refetch()} />
     ) : (
@@ -89,7 +88,7 @@ export function PreviewDialog({
         {PREVIEW_TEXT.checking}
       </p>
     );
-  } else if (!agentSupport.data) {
+  } else if (!agentSupport.data.offered) {
     body = <p role="status">{PREVIEW_TEXT.outdated}</p>;
   } else if (previews.data === undefined) {
     body = previews.isError ? (
@@ -113,7 +112,11 @@ export function PreviewDialog({
         </div>
       );
     } else if (reason === PREVIEWS_OFF_REASON.strictMode) {
-      body = <p role="status">{PREVIEW_TEXT.strict}</p>;
+      body = (
+        <p role="status">
+          {agentSupport.data.strictOptIn ? PREVIEW_TEXT.strictOptIn : PREVIEW_TEXT.strict}
+        </p>
+      );
     } else {
       body = <p role="status">{PREVIEW_TEXT.relayUnsupported}</p>;
     }
@@ -176,7 +179,7 @@ export function PreviewDialog({
                     type="button"
                     className="button button-danger"
                     disabled={stop.isPending && stop.variables.id === grant.id}
-                    aria-label={`Stop the preview of port ${String(grant.port)}`}
+                    aria-label={PREVIEW_TEXT.stopLabel(grant.port)}
                     onClick={() => {
                       // One refusal at a time: a failed Open must not stay beside this one.
                       if (opener.state.status === 'error') opener.reset();
@@ -219,9 +222,9 @@ export function PreviewDialog({
             </p>
           )}
         </form>
-        {stop.isError && (
+        {stopError !== null && (
           <p className="agent-settings-error" role="alert">
-            {previewErrorText(stop.error, stop.variables.port)}
+            {stopError}
           </p>
         )}
         <PreviewOpenStatus state={opener.state} />

@@ -3,12 +3,11 @@ import { useSessionStore } from '../../auth/sessionStore';
 import { Modal } from '../../components/Modal';
 import { SIGN_OUT_COPY, signOutOrdersLine } from '../../securechannel/encryptionCopy';
 import { useQueuedOrders } from '../../securechannel/orders';
-import { useSecureChannelStore } from '../../securechannel/runtime';
 
 /**
- * The orders that wait in the queue of this account, which a sign-out deletes
- * with the keys (PROTOCOL.md "Secure channel order queue", Sign-out). Nothing
- * while the queue is empty.
+ * The orders that wait in the queue of this account: after a sign-out they wait
+ * for the next sign-in to it here (PROTOCOL.md "Secure channel order queue",
+ * Sign-out). Nothing while the queue is empty.
  */
 export function SignOutOrdersNote() {
   const count = useQueuedOrders().length;
@@ -22,14 +21,12 @@ export function SignOutOrdersNote() {
 }
 
 /**
- * The "Sign out" action. A sign-out deletes the keys of this browser and the
- * orders that wait here, so it asks first while this account has a pinned
- * computer here or an order in its queue.
+ * The "Sign out" action. It asks first while this account has an order in its
+ * queue: a device removal that waits does not go out while signed out.
  */
 export function useSignOut(): { signOut: () => void; dialog: ReactNode } {
   const titleId = useId();
   const invalidateUserSession = useSessionStore((state) => state.invalidateUserSession);
-  const hasPins = useSecureChannelStore((state) => state.pinned.size > 0);
   const hasOrders = useQueuedOrders().length > 0;
   const [asking, setAsking] = useState(false);
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -40,7 +37,7 @@ export function useSignOut(): { signOut: () => void; dialog: ReactNode } {
 
   return {
     signOut: () => {
-      if (hasPins || hasOrders) {
+      if (hasOrders) {
         setAsking(true);
         return;
       }
@@ -51,7 +48,6 @@ export function useSignOut(): { signOut: () => void; dialog: ReactNode } {
     dialog: asking ? (
       <Modal role="alertdialog" labelledBy={titleId} initialFocus={cancelRef} onClose={close}>
         <h2 id={titleId}>{SIGN_OUT_COPY.title}</h2>
-        {hasPins && <p>{SIGN_OUT_COPY.body}</p>}
         <SignOutOrdersNote />
         <div className="button-row">
           <button

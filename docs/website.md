@@ -7,8 +7,10 @@ this page, `https://mobaide.com/` answered `{"detail":"Not Found"}`.
 It is served by `central_server`, not by a separate static host, so it ships and
 deploys with the relay and needs no extra infrastructure. The other marketing
 pages are served the same way: the voice input page at `/voice-input`, the Auto
-Scan page at `/auto-scan` and one page per built-in agent at `/agents/<slug>` —
-see *The voice input page*, *The agent pages* and *The Auto Scan page* below.
+Scan page at `/auto-scan`, the localhost preview page at `/localhost-preview`, the
+rich answers page at `/rich-answers` and one page per built-in agent at
+`/agents/<slug>` — see *The voice input page*, *The agent pages*, *The Auto Scan
+page*, *The localhost preview page* and *The rich answers page* below.
 
 **On this page**
 
@@ -23,6 +25,8 @@ see *The voice input page*, *The agent pages* and *The Auto Scan page* below.
 - [The voice input page](#the-voice-input-page)
 - [The agent pages](#the-agent-pages)
 - [The Auto Scan page](#the-auto-scan-page)
+- [The localhost preview page](#the-localhost-preview-page)
+- [The rich answers page](#the-rich-answers-page)
 - [Screenshots and the platform switch](#screenshots-and-the-platform-switch)
 - [Copyable command blocks](#copyable-command-blocks)
 - [Store badge rules](#store-badge-rules)
@@ -65,13 +69,15 @@ white.
 
 | Path | What |
 |---|---|
-| `central_server/central_server/marketing/router.py` | Routes: `GET /`, `/voice-input`, `/auto-scan`, `/agents/{slug}`, `/robots.txt`, `/sitemap.xml`, `/favicon.ico`. Owns the response headers. |
+| `central_server/central_server/marketing/router.py` | Routes: `GET /`, `/voice-input`, `/auto-scan`, `/localhost-preview`, `/rich-answers`, `/agents/{slug}`, `/robots.txt`, `/sitemap.xml`, `/favicon.ico`. Owns the response headers. |
 | `central_server/central_server/marketing/loader.py` | Renders every page + crawler files once at startup. |
-| `central_server/central_server/marketing/agent_pages.py` | The agent page registry: slug, name, maker, and each demo clip's size and length. Also the Auto Scan page's clips. |
+| `central_server/central_server/marketing/agent_pages.py` | The agent page registry: slug, name, maker, and each demo clip's size and length. Also the clips of the Auto Scan page and the localhost preview page. |
 | `central_server/templates/marketing_landing.html` | **All landing-page copy.** Edit here. |
 | `central_server/templates/marketing_voice_input.html` | **All `/voice-input` copy.** |
 | `central_server/templates/marketing_auto_scan.html` | **All `/auto-scan` copy.** |
-| `central_server/templates/_demo_switch.html` | The demo clip switch (a Jinja macro) shared by the agent pages and `/auto-scan`. |
+| `central_server/templates/marketing_localhost_preview.html` | **All `/localhost-preview` copy.** |
+| `central_server/templates/marketing_rich_answers.html` | **All `/rich-answers` copy.** Its examples are calls of one Jinja macro at the top of the file. |
+| `central_server/templates/_demo_switch.html` | The demo clip switch (a Jinja macro) shared by the agent pages, `/auto-scan` and `/localhost-preview`. |
 | `central_server/templates/marketing_agent.html` | Shared layout of the agent pages (hero, demo switch, sections, FAQ, JSON-LD). |
 | `central_server/templates/agents/<slug>.html` | **Each agent page's own copy.** Extends `marketing_agent.html`. |
 | `central_server/templates/_site_foot.html` | Footer shared by every marketing page (nav, agent page links, trademark disclaimer). |
@@ -79,9 +85,9 @@ white.
 | `central_server/static/site/portal.css` | Additions `site.css` lacks (the landing page has no forms): inputs, labels, radios, alerts, tables, choice fieldsets, legal-doc layout. Loaded **after** `site.css`. Declares no tokens and no `@font-face`. |
 | `central_server/templates/portal_base.html` | Shell for the static pages — loads both sheets, carries the shared chrome markup, and loads **no script at all**. |
 | `central_server/static/style.css` | **Admin dashboard only.** Light sheet (`--primary: #0d6efd`, `--radius: 6px`), not part of this design system. |
-| `central_server/static/site/site.js` | Reveal-on-scroll, the `/voice-input` hero typewriter, copy buttons, the Android/iOS screenshot switch, the demo clip switch of the agent pages and `/auto-scan`, and the cookie-consent banner with its post-consent Google Ads gtag.js loader. The two marketing pages only — `portal_base.html` does not load it. |
+| `central_server/static/site/site.js` | Reveal-on-scroll, the `/voice-input` hero typewriter, copy buttons, the Android/iOS screenshot switch, the demo clip switch of the agent pages, `/auto-scan` and `/localhost-preview`, and the cookie-consent banner with its post-consent Google Ads gtag.js loader. The two marketing pages only — `portal_base.html` does not load it. |
 | `central_server/static/site/img/`, `fonts/` | Assets — see *Regenerating assets*. |
-| `central_server/static/site/video/` | The demo clips of the agent pages and `/auto-scan` (`<slug>-<web\|android\|ios>.mp4`) and their poster frames (`.webp`). |
+| `central_server/static/site/video/` | The demo clips of the agent pages, `/auto-scan` and `/localhost-preview` (`<slug>-<web\|android\|ios>.mp4`) and their poster frames (`.webp`). |
 | `README.md` (repo root) | Embeds `og.png`, both store badges, five `shot-android-*.webp` and `shot-web-voice.webp` by relative path. Rename or remove one of those images and the README breaks. Its voice input numbers and section links mirror `/voice-input`, so change them together. |
 
 The page is **pre-rendered once in `create_app()`**, so **a template or copy change
@@ -107,7 +113,7 @@ CLA-170), but the website must not repeat them:
 
 | Do not write | Why | Write instead |
 |---|---|---|
-| "end-to-end" (auth or encryption) | Transport is TLS per hop; the relay terminates TLS and forwards plaintext through in-memory routing. The secure channel between a device and the computer ([PROTOCOL.md](../PROTOCOL.md)) is not on for every connection, and the site does not describe it yet: say nothing about it. | "Going through the relay — the default — every hop is TLS-encrypted (WSS)", and name the two auth mechanisms separately. **Both halves need the qualifiers in the "JWT auth on every hop" and unqualified "every hop is TLS-encrypted" rows** — do not write a bare "every hop is TLS-encrypted" or "JWT auth on every hop". |
+| "end-to-end" (auth or encryption) on the website, or without its limits in the README | The secure channel between a device and the computer ([PROTOCOL.md](../PROTOCOL.md)) is not on for every connection. Other traffic is TLS per hop: the relay terminates TLS and forwards plaintext through in-memory routing. The site does not describe the secure channel yet: say nothing about it there. | README: the *End-to-end encryption* paragraph, always with its list of parts that are not covered. Website: "Going through the relay — the default — every hop is TLS-encrypted (WSS)", and name the two auth mechanisms separately. **Both halves need the qualifiers in the "JWT auth on every hop" and unqualified "every hop is TLS-encrypted" rows** — do not write a bare "every hop is TLS-encrypted" or "JWT auth on every hop". |
 | "32 sessions **per agent type**", or 32 as a hard limit | `max_sessions` (`mobaide_agent/mobaide/core/session_manager.py`) is one global cap over a flat session dict, and it is configurable (`mobaide/agent/config.py`); 32 is the default. | "Up to 32 concurrent sessions on one agent" |
 | "**each** session in its own dedicated Git worktree" | Worktrees are opt-in per launch and Git-only. A `worktree=true` request against a non-Git workspace logs a warning and falls back to the workspace root. | The worktree claim **with both qualifiers**: opt-in per launch, Git workspaces only |
 | any implication that nothing is stored server-side | The relay persists accounts, paired devices, prompt templates and saved shortcuts. It also still holds the custom agent types that agents from before 2026-12-09 use; newer agents keep them on the computer. | "the relay never persists session traffic" + name what it does persist |
@@ -137,7 +143,7 @@ Spell the products **Claude Code**, **Codex CLI**, **Antigravity CLI**, **OpenCo
 
 `marketing/router.py` sets only `Cache-Control: public, max-age=300` on `/` and the
 two crawler/favicon TTLs. Everything else is set site-wide by
-`central_server/central_server/security_headers.py`. `/voice-input`, `/auto-scan`, the `/agents/<slug>` pages, `/robots.txt`, `/sitemap.xml`, `/favicon.ico` and
+`central_server/central_server/security_headers.py`. `/voice-input`, `/auto-scan`, `/localhost-preview`, `/rich-answers`, the `/agents/<slug>` pages, `/robots.txt`, `/sitemap.xml`, `/favicon.ico` and
 `/privacy.html` get the strict site policy:
 
 ```
@@ -567,7 +573,7 @@ template fills the blocks.
 | *Three ways to work with …*: chat, voice input, terminal | Per-agent paragraph in each card |
 | *Made for …*: three cards, then the *at a glance* list. Its *Before you start* row sets the name of each control in bold, as the app shows it, with the CLI flag or value after it | Per agent |
 | *Set it up*: install commands, QR, start the agent | Shared, plus a per-agent note on what the computer needs |
-| *Also in every session*, FAQ, other agents, closing CTA | Shared, plus two or three per-agent FAQ answers |
+| *Also in every session*, FAQ, other agents, closing CTA | Shared, plus three or four per-agent FAQ answers |
 
 **The demo switch.** One clip at a time, behind Web app / Android / iPhone
 tabs; the page always opens on **Web app** (owner decision), whatever the
@@ -699,6 +705,121 @@ the FAQ, and no screenshot shows it.
   folder-trust entries for its worktrees into your real `~/.claude.json`:
   remove them afterwards.
 
+## The localhost preview page
+
+`/localhost-preview` explains the dev-server preview (see *Dev-server Preview* in
+[`docs/features.md`](features.md)) to web developers. The URL and the title use
+the words that people search for: "open localhost on your phone". The landing page
+links to it from its menu (*Preview*) and with a full-width feature card (`.card-wide`).
+The menu link *How it works* (`.nav-wide`) hides at 860px and below, so that the landing
+header stays on one row on a tablet.
+
+- **Do not deploy it before the feature is live.** The production relay offers
+  previews (`"preview": true` in `https://mobaide.com/api/version`). The app versions
+  in the row *Versions* of *What it needs* must be in the stores too.
+- **Same frame as the Auto Scan page.** Strict CSP, no consent banner, the shared
+  footer, and the demo switch with three clips and no steps column:
+  `video/localhost-preview-<web|android|ios>.mp4`. The registry entries are
+  `LOCALHOST_PREVIEW_SLUG`, `LOCALHOST_PREVIEW_CLIPS` and
+  `LOCALHOST_PREVIEW_UPLOAD_DATE` in `agent_pages.py`. `TestDemoPages` in
+  `test_marketing.py` runs the same checks on it.
+- **Sections.** Hero, demo, strip, *Three taps from the chat to the page*, *No link?
+  It finds the port*, hot reload, how it works (`.flow`), *Made for web work*, *Stop
+  sharing a port at any time* (`#stop`), *Allow previews on your computer* (`#allow`),
+  *Who can see your page*, *What it needs*, FAQ, links, closing CTA. There is no section
+  that shows the demo sites or a list of frameworks (owner decision).
+- **Every way to close a port.** `#stop` must name them all: **Stop** in the
+  **Preview…** sheet of a session, **Stop** in the settings of the computer, the
+  **Allow previews** switch, `mobaide-agent previews refuse`, the two time limits and
+  an agent restart. It also says what does not close a port. When the product gets a
+  new way, add it there and in the FAQ.
+- **Allow previews.** `#allow` shows the switch and its command. The start value
+  depends on **Encrypted devices only**: allowed while that setting is off, not allowed
+  while it is on. Name the two cases by that setting. Do not write "by default", because
+  the default of the setting itself can change.
+- **The three demo sites.** Real sites, made for this page: a gelato shop (Vite and
+  React, port 5173), a ferry timetable (Next.js, port 3000) and a drum machine (Astro,
+  port 4321). The clips and the pictures of the page show the gelato shop. The landing
+  page card shows all three as `img/demo-<gelato|ferry|drums>-phone.webp`.
+- **What the pictures show.** The phone pictures are captures of the real apps: each
+  site was open through a real preview, and the two hot-reload pictures are one page
+  before and after an edit of `shop.css`. They are cropped to the page, because the
+  address bar shows the local test domain.
+- **The pictures of the settings.** `shot-ios-preview-stop.webp` is the **Preview**
+  sheet of a chat, `shot-android-preview-settings.webp` the settings of the computer,
+  each with three open previews. `shot-web-preview-off.webp` and
+  `shot-web-preview-allow.webp` are the web app before and after the switch.
+- **The end-to-end note.** The app and the relay's own page say that a preview is not
+  end-to-end encrypted. The page text and the pictures do not use that term (see
+  *Accuracy gate*), so the crops of the **Preview** sheet end above the note. The clips
+  show the relay's page with the note for a moment, because it is a step of the real
+  flow. The page says the same fact in plain words under *What we see*: the relay and
+  Cloudflare can read the page on its way. Keep that row.
+- **Where the facts come from.** *Dev-server Preview* in `docs/features.md`: ports,
+  limits, expiry, known limits. The dev server names come from the host check notes in
+  [`PROTOCOL.md`](../PROTOCOL.md). Change the page when one of these changes.
+- **Regenerating.** The clips come from
+  `~/Documents/ML/Projects/mobaide-related/videos/localhost-preview-{web,android,ios}.mp4`;
+  encode them and their posters as described under *Regenerating the clips*. The folder
+  `localhost-preview-src/` beside them holds the site sources, the scripted agent and
+  the capture scripts for the pictures; its README has the steps.
+
+## The rich answers page
+
+`/rich-answers` shows rich answers (see *Rich answers* in
+[`docs/features.md`](features.md)) to developers: what to ask, what comes back, and
+how a card is built. The landing page links to it with a full-width feature card
+(`.card-wide`, with the three iPhone pictures), and the footer of every page has a
+link.
+
+- **Do not deploy it before the feature is live.** The app versions in the row
+  *Versions* of *What it needs* are the first releases with rich answers. They were
+  not released when the page was written (2026-12-31): check the numbers against the
+  stores and the agent release, and correct the row if they differ.
+- **Same frame as the voice input page.** Strict CSP, no consent banner, the shared
+  footer, no clips. `TestRichAnswersPage` in `test_marketing.py` holds it to the
+  policy and checks that every picture ships.
+- **Sections.** Hero with a web capture, strip, *Ask in plain words* (`#examples`,
+  three groups of examples), *A tap sends one message* (`#tap`), *The 19 blocks of a
+  card* (`#blocks`), *How a card gets to your screen* (`#how`, with the A2UI part and
+  a JSON sample), *What a card cannot do* (`#limits`), *Each card is also text*,
+  *Native on your phone*, *Turn it on for a chat* (`#start`), *What it needs*, FAQ,
+  links, closing CTA.
+- **The examples.** Each one is a call of the `example` macro: the prompt as text
+  with a copy button, the capture of the prompt and its card, and the names of the
+  blocks in the card. The id `ex-<slug>` is the target of the *Example* links in the
+  block list. The examples lie in two columns that fill one after the other
+  (`.ex-grid`), so the order of the calls decides how even the columns are.
+- **Every picture is real.** Each capture is the answer of Claude Code (Sonnet 5.6)
+  or Codex CLI to the prompt beside it, in a chat with **Rich answers (beta)** on, in
+  a small demo repository. Do not edit a prompt without a new capture. The values in
+  the inputs (a date, a search word) were set by hand before the capture.
+- **The prompts name no tool and no format.** That is the point of the page: the
+  agent picks the blocks. Do not add "use a card" or the tool's name to a prompt.
+  The page text names A2UI (with a link to a2ui.org) and says that Mobaide lends the
+  chat a tool. It does not name the tool.
+- **Claude Code and Codex CLI only.** The page says "for now" and promises no other
+  agent. When another agent gets cards, change the hero, the strip, *What it needs*
+  and the FAQ.
+- **The block list.** 19 blocks in three groups, with the limits that a developer
+  asks about. It follows the table *The card* in [`PROTOCOL.md`](../PROTOCOL.md): change
+  the list, the strip and the heading when the catalog changes.
+- **The JSON sample** is `EXAMPLE_CARD` of `mobaide_agent/mobaide/acp/cards/guide.py`,
+  inside the tool input (`title`, `text`, `card`).
+- **No Android pictures.** The phone pictures are from the iPhone app. The text says
+  that the Android app draws the same cards.
+- **Dates in the pictures.** The web captures show a date as the browser of the
+  capture machine writes it. The iPhone simulator was set to `en_US`.
+- **Copy buttons.** A prompt is a `.copyblock` like the install commands, with
+  `data-copy="prompt"` on the button: `site.js` uses that word in what it tells a
+  screen reader.
+- **The README has no link to this page yet.** Add one (the link row and a feature
+  line) when the page is live.
+- **Regenerating.** The folder
+  `~/Documents/ML/Projects/mobaide-related/videos/rich-answers-src/` holds the capture
+  scripts, the raw captures, the demo repository as a Git bundle and a README with
+  the steps. The social card `og-rich-answers.png` comes from `kit/og.py` there.
+
 ## Screenshots and the platform switch
 
 The landing hero is a capture too: `shot-web-chat.webp`, the web app's chat view,
@@ -745,7 +866,8 @@ the command. Android's `InstallCommandCard` is the closest mirror in the clients
 - **The command exists in exactly one place: the `<code>` element.** `site.js`
   reads `code.textContent` at click time; the button carries a bare `data-copy`
   hook with no value. A `data-copy="curl …"` would be a second copy that can drift
-  from what the visitor reads.
+  from what the visitor reads. The one value the hook can have is a noun for the
+  status text: `data-copy="prompt"` on `/rich-answers` makes it say "Prompt copied".
 - **The buttons are `display: none` until `site.js` sets `can-copy`** on the root
   element, after the Clipboard API checks out and every button is wired. Do not gate
   on the `js` class: `navigator.clipboard` is undefined on an insecure origin, so

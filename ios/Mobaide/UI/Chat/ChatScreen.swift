@@ -30,6 +30,9 @@ struct ChatScreen: View {
     @State private var showSettings = false
     @State private var pickingConfig: ChatConfigOption?
     @State private var screenHeight: CGFloat = 0
+    /// The plan limits that have not reset yet.
+    @State private var planMeters: [ChatPlanMeter] = []
+    @State private var usageDetailsOnScreen = false
     @State private var preview: PreviewModel
     /// Built once, so the timeline sees the same action on every render.
     @State private var previewLinkAction: OpenURLAction
@@ -235,6 +238,7 @@ struct ChatScreen: View {
             UIApplication.shared.isIdleTimerDisabled = active
         }
         .task { await seedSessionRow() }
+        .task(id: model.state.planUsage) { await trackPlanLimits() }
         .task { await panel.observeSessions() }
         .task { await panel.observeSessionsSynced() }
         .task { await panel.observeConnection() }
@@ -297,6 +301,15 @@ struct ChatScreen: View {
         }
     }
 
+    /// A limit can reset while nothing else changes on the screen.
+    private func trackPlanLimits() async {
+        while !Task.isCancelled {
+            planMeters = ChatPlanLimits.current(model.state.planUsage, now: Date())
+            guard let reset = planMeters.compactMap(ChatPlanLimits.resetDate).min() else { return }
+            try? await Task.sleep(for: .seconds(min(3600, max(1, reset.timeIntervalSinceNow))))
+        }
+    }
+
     // MARK: - Top bar
 
     @ToolbarContentBuilder
@@ -321,8 +334,12 @@ struct ChatScreen: View {
             )
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
-            if let usage = model.state.usage, usage.fraction != nil {
-                ChatUsageIndicator(usage: usage)
+            if usageDetailsOnScreen || ChatUsageIndicator.hasContent(usage: model.state.usage, planMeters: planMeters) {
+                ChatUsageIndicator(
+                    usage: model.state.usage,
+                    planMeters: planMeters,
+                    detailsOnScreen: $usageDetailsOnScreen
+                )
             }
             Menu {
                 if cwd != nil {
@@ -794,11 +811,14 @@ enum ChatDates {
         guard let date = parse(continuesAt) else {
             return "Usage limit reached. Continues automatically when it resets."
         }
+        return "Usage limit reached. Continues automatically at \(clock(date, now: now, calendar: calendar))."
+    }
+
+    /// "5:30 PM" in local time, with the date first when it is not today.
+    static func clock(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
         let time = date.formatted(date: .omitted, time: .shortened)
-        let day = calendar.isDate(date, inSameDayAs: now)
-            ? ""
-            : date.formatted(.dateTime.month(.abbreviated).day()) + ", "
-        return "Usage limit reached. Continues automatically at \(day)\(time)."
+        if calendar.isDate(date, inSameDayAs: now) { return time }
+        return "\(date.formatted(.dateTime.month(.abbreviated).day())), \(time)"
     }
 
     /// "Retry 2 at 5:30 PM · Rate limit": the model call failed and the agent

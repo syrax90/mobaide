@@ -23,6 +23,8 @@ import {
   CLAUDE_EFFORTS,
   CODEX_APPROVALS,
   CODEX_SANDBOXES,
+  COPILOT_FUSION_TIERS,
+  type CopilotFusionTier,
 } from '../protocol/dto/sessionCreate';
 
 type ClaudeEffort = (typeof CLAUDE_EFFORTS)[number];
@@ -48,6 +50,8 @@ export interface ClaudeLaunchPrefs {
   terminalUi: boolean;
   /** Claude Code's experimental Code Mode; only the Claude Code bucket uses it. */
   codeMode: boolean;
+  /** "Rich answers (beta)" of Claude Code chats; only the Claude Code bucket uses it. */
+  richAnswers: boolean;
 }
 
 /** Android `CodexLaunchPrefs`, iOS `CodexLaunchPrefs`. */
@@ -68,6 +72,8 @@ export interface CodexLaunchPrefs {
   reasoningEffort: CodexReasoningEffort | null;
   /** Codex's "Terminal UI" toggle; a blob from before it existed reads as off. */
   terminalUi: boolean;
+  /** "Rich answers (beta)" of Codex chats; a blob from before it existed reads as off. */
+  richAnswers: boolean;
 }
 
 /** Android `AntigravityLaunchPrefs`, iOS `AntigravityLaunchPrefs`. */
@@ -91,6 +97,8 @@ export interface OpenCodeLaunchPrefs {
 export interface CopilotLaunchPrefs {
   allowAll: boolean;
   sandbox: boolean;
+  /** `null` is Off; a blob from before it existed reads as Off. */
+  fusionTier: CopilotFusionTier | null;
   terminalUi: boolean;
 }
 
@@ -178,6 +186,7 @@ export const CLAUDE_PREFS_DEFAULTS: ClaudeLaunchPrefs = {
   focusMode: true,
   terminalUi: false,
   codeMode: false,
+  richAnswers: false,
 };
 
 export const CODEX_PREFS_DEFAULTS: CodexLaunchPrefs = {
@@ -188,6 +197,7 @@ export const CODEX_PREFS_DEFAULTS: CodexLaunchPrefs = {
   autoReview: false,
   reasoningEffort: 'high',
   terminalUi: false,
+  richAnswers: false,
 };
 
 export const ANTIGRAVITY_PREFS_DEFAULTS: AntigravityLaunchPrefs = {
@@ -206,6 +216,7 @@ export const OPENCODE_PREFS_DEFAULTS: OpenCodeLaunchPrefs = {
 export const COPILOT_PREFS_DEFAULTS: CopilotLaunchPrefs = {
   allowAll: false,
   sandbox: false,
+  fusionTier: null,
   terminalUi: false,
 };
 
@@ -249,6 +260,11 @@ function memberOf<T extends string>(vocabulary: readonly T[]) {
 const isClaudeEffort = memberOf(CLAUDE_EFFORTS);
 const isCodexSandbox = memberOf(CODEX_SANDBOXES);
 const isCodexApproval = memberOf(CODEX_APPROVALS);
+const isCopilotFusionTier = memberOf(COPILOT_FUSION_TIERS);
+
+function isNullableCopilotFusionTier(value: unknown): value is CopilotFusionTier | null {
+  return value === null || isCopilotFusionTier(value);
+}
 
 /**
  * Any string validates, not just `CODEX_REASONING_EFFORTS`: the vocabulary is
@@ -310,6 +326,7 @@ function sanitizeClaudePrefs(raw: unknown): ClaudeLaunchPrefs | null {
   const focusMode = field(raw, 'focusMode', CLAUDE_PREFS_DEFAULTS.focusMode, isBoolean);
   const terminalUi = field(raw, 'terminalUi', CLAUDE_PREFS_DEFAULTS.terminalUi, isBoolean);
   const codeMode = field(raw, 'codeMode', CLAUDE_PREFS_DEFAULTS.codeMode, isBoolean);
+  const richAnswers = field(raw, 'richAnswers', CLAUDE_PREFS_DEFAULTS.richAnswers, isBoolean);
   if (
     model === undefined ||
     effort === undefined ||
@@ -322,7 +339,8 @@ function sanitizeClaudePrefs(raw: unknown): ClaudeLaunchPrefs | null {
     debug === undefined ||
     focusMode === undefined ||
     terminalUi === undefined ||
-    codeMode === undefined
+    codeMode === undefined ||
+    richAnswers === undefined
   ) {
     return null;
   }
@@ -339,6 +357,7 @@ function sanitizeClaudePrefs(raw: unknown): ClaudeLaunchPrefs | null {
     focusMode,
     terminalUi,
     codeMode,
+    richAnswers,
   };
 }
 
@@ -360,6 +379,7 @@ function sanitizeCodexPrefs(raw: unknown): CodexLaunchPrefs | null {
     isCodexReasoningEffort,
   );
   const terminalUi = field(raw, 'terminalUi', CODEX_PREFS_DEFAULTS.terminalUi, isBoolean);
+  const richAnswers = field(raw, 'richAnswers', CODEX_PREFS_DEFAULTS.richAnswers, isBoolean);
   if (
     model === undefined ||
     sandbox === undefined ||
@@ -367,11 +387,12 @@ function sanitizeCodexPrefs(raw: unknown): CodexLaunchPrefs | null {
     fullAuto === undefined ||
     autoReview === undefined ||
     reasoningEffort === undefined ||
-    terminalUi === undefined
+    terminalUi === undefined ||
+    richAnswers === undefined
   ) {
     return null;
   }
-  return { model, sandbox, approval, fullAuto, autoReview, reasoningEffort, terminalUi };
+  return { model, sandbox, approval, fullAuto, autoReview, reasoningEffort, terminalUi, richAnswers };
 }
 
 function sanitizeAntigravityPrefs(raw: unknown): AntigravityLaunchPrefs | null {
@@ -412,9 +433,22 @@ function sanitizeCopilotPrefs(raw: unknown): CopilotLaunchPrefs | null {
   if (!isRecord(raw)) return null;
   const allowAll = field(raw, 'allowAll', COPILOT_PREFS_DEFAULTS.allowAll, isBoolean);
   const sandbox = field(raw, 'sandbox', COPILOT_PREFS_DEFAULTS.sandbox, isBoolean);
+  const fusionTier = field(
+    raw,
+    'fusionTier',
+    COPILOT_PREFS_DEFAULTS.fusionTier,
+    isNullableCopilotFusionTier,
+  );
   const terminalUi = field(raw, 'terminalUi', COPILOT_PREFS_DEFAULTS.terminalUi, isBoolean);
-  if (allowAll === undefined || sandbox === undefined || terminalUi === undefined) return null;
-  return { allowAll, sandbox, terminalUi };
+  if (
+    allowAll === undefined ||
+    sandbox === undefined ||
+    fusionTier === undefined ||
+    terminalUi === undefined
+  ) {
+    return null;
+  }
+  return { allowAll, sandbox, fusionTier, terminalUi };
 }
 
 function sanitizeCursorPrefs(raw: unknown): CursorLaunchPrefs | null {

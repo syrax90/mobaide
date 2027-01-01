@@ -51,6 +51,17 @@ fun sessionTitle(session: SessionResponse, kindLabel: String): String =
     session.title?.takeIf { it.isNotBlank() }
         ?: "$kindLabel · ${session.workspace_name ?: session.session_id.take(8)}"
 
+/**
+ * A session named outside its list, as in a dialog or a setting: the live
+ * title, otherwise `kind · workspace`, or the kind alone without a workspace.
+ */
+fun sessionDialogLabel(session: SessionResponse, customTypeNames: Map<String, String>): String =
+    session.title?.takeIf { it.isNotBlank() }
+        ?: listOfNotNull(
+            sessionKindLabel(session, customTypeNames),
+            session.workspace_name?.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
+
 /** The status-dot colour for a session's `state`. */
 fun PixelColors.sessionStateColor(state: String): Color = when (state) {
     "running" -> statusRunning

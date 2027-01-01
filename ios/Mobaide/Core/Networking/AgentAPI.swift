@@ -420,6 +420,14 @@ struct AgentAPI: Sendable {
         )
     }
 
+    func setContinueInterruptedChats(enabled: Bool) async throws -> AgentSettingsResponse {
+        try await execute(
+            method: "PUT",
+            url: "\(try await base())/api/agent/settings/continue_interrupted_chats",
+            body: ContinueInterruptedChatsRequest(enabled: enabled)
+        )
+    }
+
     /// The agent checks the key with Google first (up to about 10 s).
     func saveAntigravityKey(_ apiKey: String) async throws -> AntigravityKeySaveResponse {
         try await execute(
@@ -442,11 +450,12 @@ struct AgentAPI: Sendable {
     }
 
     /// "Allow previews"; turning it off closes every preview of the agent.
-    func setPreviewsAllowed(_ allowed: Bool) async throws -> AgentSettingsResponse {
+    /// `409 unencrypted_consent_required` in strict mode without `acceptUnencrypted`.
+    func setPreviewsAllowed(_ allowed: Bool, acceptUnencrypted: Bool = false) async throws -> AgentSettingsResponse {
         try await execute(
             method: "PUT",
             url: "\(try await base())/api/agent/settings/previews",
-            body: PreviewsSettingsRequest(allowed: allowed)
+            body: PreviewsSettingsRequest(allowed: allowed, accept_unencrypted: acceptUnencrypted ? true : nil)
         )
     }
 

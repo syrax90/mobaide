@@ -170,7 +170,7 @@ final class SecureChannelKeyringTests: XCTestCase {
         XCTAssertEqual(try keyring.pinnedAgentKey(userId: user, agentId: agent), second)
     }
 
-    func testASignOutDeletesTheKeysOfThatAccountAndItsHoldOnTheAgent() throws {
+    func testAnAccountDeletionDeletesTheKeysOfThatAccountAndItsHoldOnTheAgent() throws {
         let keyring = keyring()
         _ = try pin(keyring, userId: user, agentId: agent)
         XCTAssertTrue(keyring.ensureDeviceKey(userId: otherUser))

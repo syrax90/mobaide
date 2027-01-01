@@ -5,6 +5,7 @@ import { ApiError } from '../../api/errors';
 import { listDevices, platformLabel, type Device } from '../../api/deviceRepository';
 import { Modal } from '../../components/Modal';
 import { CheckboxField } from '../../components/form/CheckboxField';
+import { relayDateTime } from '../../lib/dateTime';
 import { queryKeys } from '../../lib/queryKeys';
 import { useAgentEvents } from '../../realtime/useAgentEvents';
 import {
@@ -35,7 +36,11 @@ import {
 } from '../../securechannel/encryptionCopy';
 import { isBlockingEncryption, useAgentEncryption } from '../../securechannel/encryptionState';
 import { AgentEncryptionDetails, useApprovalDialog } from './AgentEncryption';
-import { usePreviewsSettingCapability } from './useKeepAwake';
+import {
+  useAgentSettings,
+  usePreviewsSettingCapability,
+  usePreviewsStrictCapability,
+} from './useKeepAwake';
 
 /** The agent answered the setting itself: not a `5xx`, and not no answer. */
 function reachedAgent(error: unknown): boolean {
@@ -61,8 +66,7 @@ function removeNote(outcome: RemoveOutcome): { text: string; alert: boolean } | 
 
 function formatTime(value: string | null): string {
   if (value === null || value === '') return DEVICE_LIST_COPY.never;
-  const time = Date.parse(value);
-  return Number.isNaN(time) ? value : new Date(time).toLocaleString();
+  return relayDateTime(value);
 }
 
 function addedByText(device: SecureDevice, list: SecureDeviceList): string {
@@ -139,6 +143,17 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
   });
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: key });
+
+  // Previews are the one exception that the user can allow in strict mode.
+  const previewsStrict = usePreviewsStrictCapability(agent.agentId).data === true;
+  const settings = useAgentSettings(
+    agent.agentId,
+    previewsStrict && list.data?.strictMode === true,
+  );
+  const strictHint =
+    previewsStrict && list.data?.strictMode === true && settings.data?.previews?.allowed === true
+      ? DEVICE_LIST_COPY.strictModeHintWithPreviews
+      : DEVICE_LIST_COPY.strictModeHint;
 
   // A remove order waits in the queue when the computer does not answer it.
   const remove = useMutation({
@@ -310,7 +325,7 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
             label={DEVICE_LIST_COPY.strictMode}
             hint={
               strictOn
-                ? `${DEVICE_LIST_COPY.strictModeHint} ${DEVICE_LIST_COPY.strictModeOffAtComputer}`
+                ? `${strictHint} ${DEVICE_LIST_COPY.strictModeOffAtComputer}`
                 : DEVICE_LIST_COPY.strictModeHint
             }
             checked={strictOn}
@@ -450,7 +465,13 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
         >
           <h2 id={`${titleId}-strict`}>{DEVICE_LIST_COPY.strictOnTitle}</h2>
           <p>{strictOnBody(agent.name)}</p>
-          {hasPreviews && <p>{DEVICE_LIST_COPY.strictOnPreviewsStop}</p>}
+          {hasPreviews && (
+            <p>
+              {previewsStrict
+                ? DEVICE_LIST_COPY.strictOnPreviewsNeedConsent
+                : DEVICE_LIST_COPY.strictOnPreviewsStop}
+            </p>
+          )}
           {accountDevices.isPending ? (
             <p className="page-note state-loading" role="status">
               {DEVICE_LIST_COPY.strictOnDevicesLoading}

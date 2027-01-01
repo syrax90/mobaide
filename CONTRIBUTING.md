@@ -43,6 +43,7 @@ Use a virtual environment for Python. If you also run an installed Mobaide agent
 ```sh
 python tests/e2e/manual_stack.py up          # relay + agent
 python tests/e2e/manual_stack.py up --web    # also serve the web client
+python tests/e2e/manual_stack.py devices add # enrol one more app or browser: those that `up` launches enrol by themselves
 python tests/e2e/manual_stack.py stop
 ```
 

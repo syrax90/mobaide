@@ -4,20 +4,23 @@ import { Modal } from '../../components/Modal';
 import { CheckboxField } from '../../components/form/CheckboxField';
 import {
   KEEP_AWAKE_STATE,
+  type ContinueInterruptedChats,
   type KeepAwakeStatus,
-  type PreviewsSettings,
 } from '../../protocol/dto/agentSettings';
-import { PREVIEW_TEXT } from '../../previews/previewText';
 import { useAgentEvents } from '../../realtime/useAgentEvents';
+import { useAgentEncryption } from '../../securechannel/encryptionState';
 import { useVoiceReprobeOnline, voiceQueryFailed } from '../../voice/useVoiceStatus';
-import { AgentEncryptionDetails, useAgentBlock } from './AgentEncryption';
+import { AgentEncryptionDetails, encryptionLine, useAgentBlock } from './AgentEncryption';
+import { AgentSettingsSection } from './AgentSettingsSection';
 import { AntigravityKeySetting } from './AntigravityKeySetting';
+import { PreviewsSetting } from './PreviewsSetting';
 import {
   useAgentSettings,
   useAntigravityKeyCapability,
+  useContinueInterruptedChatsCapability,
+  useContinueInterruptedChatsSetting,
   useKeepAwakeCapability,
   useKeepAwakeSetting,
-  usePreviewsAllowedSetting,
   usePreviewsSettingCapability,
 } from './useKeepAwake';
 
@@ -26,14 +29,24 @@ interface AgentSettingsDialogProps {
   onClose: () => void;
 }
 
+const KEEP_AWAKE_TITLE = 'Keep awake';
+
 /** Android `KeepAwakeCopy` and iOS `KeepAwakeCopy` hold the same text. */
 export function keepAwakeHint(agentName: string): string {
   return (
-    `Stops ${agentName} from going to sleep while it is idle, so your sessions stay reachable. ` +
-    'The screen can still turn off, except on some Windows laptops on battery, ' +
-    'where it stays on and does not lock by itself. Closing a laptop lid still puts it to sleep.'
+    `Keeps your sessions reachable while ${agentName} is idle. ` +
+    'The screen can still turn off on most computers. Closing a laptop lid still puts it to sleep.'
   );
 }
+
+/** Android `ContinueChatsCopy` and iOS `ContinueChatsCopy` hold the same text. */
+const CONTINUE_CHATS = {
+  title: 'Interrupted chats',
+  label: 'Continue interrupted chats after a restart',
+  hint:
+    'If your computer or the Mobaide agent restarts during a turn and is back within an hour, ' +
+    'the chat goes on by itself. Uses tokens. A command that was cut may run again.',
+};
 
 /**
  * The settings stored on one agent, shared by every client of it. Holds the
@@ -48,6 +61,9 @@ export function AgentSettingsDialog({ agent, onClose }: AgentSettingsDialogProps
   const supported = capability.data === true;
   const antigravityKey = useAntigravityKeyCapability(agent.agentId).data === true;
   const previewsSetting = usePreviewsSettingCapability(agent.agentId).data === true;
+  const continueChatsSetting =
+    useContinueInterruptedChatsCapability(agent.agentId).data === true;
+  const encryption = useAgentEncryption(agent);
   const settings = useAgentSettings(agent.agentId, supported);
   const settingsFailed = supported && voiceQueryFailed(settings);
   // The capability probe is shared with voice input: the same re-probe when
@@ -86,19 +102,26 @@ export function AgentSettingsDialog({ agent, onClose }: AgentSettingsDialogProps
   } else {
     const antigravity = settings.data.antigravity;
     const previews = settings.data.previews;
+    const continueChats = settings.data.continue_interrupted_chats;
     body = (
       <>
-        <KeepAwakeSetting
-          agentId={agent.agentId}
-          agentName={agent.name}
-          status={settings.data.keep_awake}
-        />
         {previewsSetting && previews !== undefined && (
           <PreviewsSetting
             agentId={agent.agentId}
             agentName={agent.name}
             status={previews}
-            strictMode={agent.strictMode}
+          />
+        )}
+        <KeepAwakeSetting
+          agentId={agent.agentId}
+          agentName={agent.name}
+          status={settings.data.keep_awake}
+        />
+        {continueChatsSetting && continueChats !== undefined && (
+          <ContinueChatsSetting
+            agentId={agent.agentId}
+            agentName={agent.name}
+            status={continueChats}
           />
         )}
         {antigravityKey && antigravity !== undefined && (
@@ -113,11 +136,15 @@ export function AgentSettingsDialog({ agent, onClose }: AgentSettingsDialogProps
   }
 
   return (
-    <Modal labelledBy={titleId} onClose={onClose}>
+    <Modal labelledBy={titleId} onClose={onClose} className="agent-settings-dialog">
       <h2 id={titleId}>Settings · {agent.name}</h2>
       <div className="agent-settings">
+        {/* The details name their own region, and hold the approval dialog while a state loads. */}
+        <div className="agent-settings-section">
+          {encryptionLine(encryption) !== null && <h3 className="field-label">Encryption</h3>}
+          <AgentEncryptionDetails agent={agent} />
+        </div>
         {body}
-        <AgentEncryptionDetails agent={agent} />
       </div>
       <div className="button-row agent-settings-footer">
         <button type="button" className="button" onClick={onClose}>
@@ -154,7 +181,7 @@ function KeepAwakeSetting({
     note = { text: status.message, alert: false };
   }
   return (
-    <>
+    <AgentSettingsSection title={KEEP_AWAKE_TITLE}>
       <CheckboxField
         label={`Keep ${agentName} awake`}
         hint={keepAwakeHint(agentName)}
@@ -172,47 +199,36 @@ function KeepAwakeSetting({
           {note.text}
         </p>
       )}
-    </>
+    </AgentSettingsSection>
   );
 }
 
-/** "Allow previews": the dev-server previews of this computer. Turning it off closes every preview. */
-function PreviewsSetting({
+function ContinueChatsSetting({
   agentId,
   agentName,
   status,
-  strictMode,
 }: {
   agentId: string;
   agentName: string;
-  status: PreviewsSettings;
-  /** The agent list says that the computer is in strict mode, so no preview opens. */
-  strictMode: boolean;
+  status: ContinueInterruptedChats;
 }) {
-  const save = usePreviewsAllowedSetting(agentId);
-  const checked = save.isPending ? (save.variables ?? status.allowed) : status.allowed;
-  let note: { text: string; alert: boolean } | null = null;
-  if (save.isError) note = { text: PREVIEW_TEXT.allowSaveFailed(agentName), alert: true };
-  else if (strictMode) note = { text: PREVIEW_TEXT.strict, alert: false };
+  const save = useContinueInterruptedChatsSetting(agentId);
   return (
-    <>
+    <AgentSettingsSection title={CONTINUE_CHATS.title}>
       <CheckboxField
-        label={PREVIEW_TEXT.allowLabel}
-        hint={PREVIEW_TEXT.allowHint(agentName)}
-        checked={checked}
+        label={CONTINUE_CHATS.label}
+        hint={CONTINUE_CHATS.hint}
+        checked={save.isPending ? save.variables : status.enabled}
         disabled={save.isPending}
         onChange={(on) => {
           save.mutate(on);
         }}
       />
-      {note !== null && (
-        <p
-          className={note.alert ? 'agent-settings-error' : 'page-note'}
-          role={note.alert ? 'alert' : 'status'}
-        >
-          {note.text}
+      {save.isError && (
+        <p className="agent-settings-error" role="alert">
+          Couldn’t save this setting on {agentName}. Try again.
         </p>
       )}
-    </>
+    </AgentSettingsSection>
   );
 }

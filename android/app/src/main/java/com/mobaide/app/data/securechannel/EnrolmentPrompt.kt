@@ -17,7 +17,7 @@ data class PromptComputer(val agentId: String, val name: String)
  * The computers that the prompt "Encrypt this device" names ("Secure channel
  * client rules" in PROTOCOL.md): not enrolled, no ticket and no approval on
  * the way, and a known version that has the secure channel. Each
- * is named once per sign-in; the asked set is deleted with the keys.
+ * is named once per account; the asked set is deleted with the keys.
  */
 class EnrolmentPrompt(
     private val manager: SecureChannelManager,

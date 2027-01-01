@@ -64,7 +64,8 @@ final class CreateSessionModelTests: XCTestCase {
         prefs: PreferencesStore? = nil,
         typesRepo: CustomAgentTypesRepository? = nil,
         tokenStore: TokenStore? = nil,
-        workspace: String? = nil
+        workspace: String? = nil,
+        serverVersion: (@Sendable () async throws -> VersionInfoResponse)? = nil
     ) -> CreateSessionModel {
         let harness = SessionHarness(userLoggedIn: true, agentConnected: true)
         let bus = AgentEventBus(
@@ -84,7 +85,8 @@ final class CreateSessionModelTests: XCTestCase {
             tokenStore: tokenStore ?? harness.tokenStore,
             customAgentTypesRepository: typesRepo ?? makeTypesRepo(),
             autoScanRepository: AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: idleWsClient(), sessionManager: harness.sessionManager),
-            workspace: workspace
+            workspace: workspace,
+            serverVersion: serverVersion
         )
     }
 
@@ -297,6 +299,27 @@ final class CreateSessionModelTests: XCTestCase {
         XCTAssertEqual(request.copilot_options?.sandbox, true)
     }
 
+    func testCopilotFusionTierIsSentOnlyWhereTheAgentAdvertisesIt() async throws {
+        let stored = ChatStoredSession(
+            session_id: "external-3333", cwd: "/srv/other", title: nil, updated_at: nil, open_session_id: nil
+        )
+        for supported in [true, false] {
+            let copilot = supported ? #"{"available":true,"fusion_tier":true}"# : #"{"available":true}"#
+            let model = await modelWithCapabilities(#"{"cli":{"copilot":"# + copilot + "}}")
+            model.selection = .stored("a")
+            model.mode = .copilot
+            XCTAssertNil(model.buildRequest(mode: .copilot)?.copilot_options?.fusion_tier, "Off by default")
+
+            model.copilotFusionTier = "max"
+
+            let request = try XCTUnwrap(model.buildRequest(mode: .copilot))
+            XCTAssertEqual(request.copilot_options?.fusion_tier, supported ? "max" : nil)
+            XCTAssertEqual(
+                model.continueRequest(for: stored).copilot_options?.fusion_tier, supported ? "max" : nil
+            )
+        }
+    }
+
     func testCodexCreateWithoutChatOnThePCPointsToTerminalUI() async {
         StubURLProtocol.reset()
         let model = stubbedModel()
@@ -314,6 +337,131 @@ final class CreateSessionModelTests: XCTestCase {
             "The chat view needs Node.js 22 or later on the PC. Choose Terminal under Open sessions in to use the classic terminal."
         )
         XCTAssertFalse(model.submitting)
+    }
+
+    // MARK: - Rich answers
+
+    private struct CentralDown: Error {}
+
+    /// The central server's `/api/version` with its kill switch at `allowed`.
+    private func centralVersion(richAnswers allowed: Bool) -> @Sendable () async throws -> VersionInfoResponse {
+        {
+            VersionInfoResponse(
+                name: "central", server_version: "1.0.0", protocol_versions: [7], min_client_version: 1,
+                capabilities: ["rich_answers": .bool(allowed)]
+            )
+        }
+    }
+
+    /// `refreshCliAvailability` against an agent whose Claude Code and Codex chat
+    /// sessions can add cards for the kinds in `cardKinds`.
+    private func richAnswersModel(
+        cardKinds: Set<String>,
+        serverVersion: (@Sendable () async throws -> VersionInfoResponse)?
+    ) async -> CreateSessionModel {
+        let chat = ["claude", "codex"]
+            .map { #""\#($0)":{"resume":true,"rich_answers":\#(cardKinds.contains($0))}"# }
+            .joined(separator: ",")
+        StubURLProtocol.reset()
+        StubURLProtocol.enqueue(status: 200, body: """
+        {"name":"agent","server_version":"1.0.0","protocol_versions":[7],"min_client_version":1,
+         "capabilities":{"cli":{"codex":{"available":true}},"chat":{\(chat)}}}
+        """)
+        let model = stubbedModel(serverVersion: serverVersion)
+        await model.refreshCliAvailability()
+        model.selection = .stored("a")
+        return model
+    }
+
+    private func wireKeys(_ request: CreateSessionRequest) throws -> Set<String> {
+        let object = try JSONSerialization.jsonObject(with: WireJSON.encoder().encode(request)) as? [String: Any]
+        return Set(try XCTUnwrap(object).keys)
+    }
+
+    func testRichAnswersReachTheRequestOnlyWhenTheChatSessionOffersThemAndTheToggleIsOn() async throws {
+        let model = await richAnswersModel(cardKinds: ["claude", "codex"], serverVersion: centralVersion(richAnswers: true))
+        let stored = ChatStoredSession(session_id: "external-1", cwd: "/srv/p", title: nil, updated_at: nil, open_session_id: nil)
+        XCTAssertTrue(model.claudeOffersRichAnswers)
+        XCTAssertTrue(model.codexOffersRichAnswers)
+
+        let untouched = try XCTUnwrap(model.buildRequest(mode: .standard))
+        XCTAssertNil(untouched.rich_answers)
+        XCTAssertFalse(try wireKeys(untouched).contains("rich_answers"), "off is never sent, not even as false")
+
+        model.claudeRichAnswers = true
+        model.codexRichAnswers = true
+
+        XCTAssertEqual(try XCTUnwrap(model.buildRequest(mode: .standard)).rich_answers, true)
+        XCTAssertEqual(try XCTUnwrap(model.buildRequest(mode: .codex)).rich_answers, true)
+        model.mode = .standard
+        XCTAssertEqual(model.continueRequest(for: stored).rich_answers, true)
+        model.mode = .codex
+        XCTAssertEqual(model.continueRequest(for: stored).rich_answers, true)
+
+        model.terminalUI = true
+        model.codexTerminalUI = true
+
+        XCTAssertFalse(model.claudeOffersRichAnswers)
+        XCTAssertFalse(model.codexOffersRichAnswers)
+        XCTAssertNil(try XCTUnwrap(model.buildRequest(mode: .standard)).rich_answers, "a terminal session gets no cards")
+        XCTAssertNil(try XCTUnwrap(model.buildRequest(mode: .codex)).rich_answers)
+    }
+
+    func testRichAnswersNeedTheCentralSwitchAndTheAgentKind() async throws {
+        let cases: [(String, CreateSessionModel, claude: Bool, codex: Bool)] = [
+            ("the central switch is off", await richAnswersModel(
+                cardKinds: ["claude", "codex"], serverVersion: centralVersion(richAnswers: false)
+            ), false, false),
+            ("the central server did not answer", await richAnswersModel(
+                cardKinds: ["claude", "codex"], serverVersion: { throw CentralDown() }
+            ), false, false),
+            ("no central server to ask", await richAnswersModel(cardKinds: ["claude", "codex"], serverVersion: nil), false, false),
+            ("the agent offers cards for Claude Code only", await richAnswersModel(
+                cardKinds: ["claude"], serverVersion: centralVersion(richAnswers: true)
+            ), true, false),
+        ]
+
+        for (name, model, claude, codex) in cases {
+            model.claudeRichAnswers = true
+            model.codexRichAnswers = true
+
+            XCTAssertEqual(model.claudeOffersRichAnswers, claude, name)
+            XCTAssertEqual(model.codexOffersRichAnswers, codex, name)
+            XCTAssertEqual(try XCTUnwrap(model.buildRequest(mode: .standard)).rich_answers, claude ? true : nil, name)
+            XCTAssertEqual(try XCTUnwrap(model.buildRequest(mode: .codex)).rich_answers, codex ? true : nil, name)
+        }
+    }
+
+    func testCreateRemembersTheRichAnswersToggleOfClaudeCodeAndOfCodex() async throws {
+        StubURLProtocol.reset()
+        let prefs = isolatedPrefs()
+        let claude = stubbedModel(prefs: prefs)
+        claude.selection = .stored("a")
+        claude.mode = .standard
+        claude.claudeRichAnswers = true
+        StubURLProtocol.enqueue(status: 200, body: #"{"session_id":"s-new","state":"starting","created_at":"t"}"#)
+
+        await claude.create()
+
+        XCTAssertNil(claude.error)
+        XCTAssertNil(try XCTUnwrap(try createBodies().last)["rich_answers"], "a toggle that is not offered is not sent")
+        XCTAssertEqual(prefs.getLastUsedClaudeOptions()?.richAnswers, true)
+        XCTAssertNil(prefs.getLastUsedCodexOptions())
+        let next = makeModel(prefs: prefs)
+        XCTAssertTrue(next.claudeRichAnswers, "the saved choice pre-sets the next wizard")
+        XCTAssertFalse(next.codexRichAnswers)
+
+        let codex = stubbedModel(prefs: prefs)
+        codex.selection = .stored("a")
+        codex.mode = .codex
+        codex.codexRichAnswers = true
+        StubURLProtocol.enqueue(status: 200, body: #"{"session_id":"s-codex","state":"starting","created_at":"t"}"#)
+
+        await codex.create()
+
+        XCTAssertNil(codex.error)
+        XCTAssertEqual(prefs.getLastUsedCodexOptions()?.richAnswers, true)
+        XCTAssertTrue(makeModel(prefs: prefs).codexRichAnswers)
     }
 
     // MARK: - Antigravity chat view
@@ -585,6 +733,7 @@ final class CreateSessionModelTests: XCTestCase {
         model.mode = .copilot
         model.copilotAllowAll = true
         model.copilotSandbox = true
+        model.copilotFusionTier = "high"
         model.copilotTerminalUI = true
         StubURLProtocol.enqueue(
             status: 200,
@@ -600,18 +749,20 @@ final class CreateSessionModelTests: XCTestCase {
         let options = try XCTUnwrap(body["copilot_options"] as? [String: Any])
         XCTAssertEqual(options["allow_all"] as? Bool, true)
         XCTAssertEqual(options["sandbox"] as? Bool, false, "not sent to an agent that does not advertise it")
+        XCTAssertFalse(options["fusion_tier"] is String, "not sent to an agent that does not advertise it")
         XCTAssertEqual(options["worktree"] as? Bool, false)
         XCTAssertNil(body["claude_options"])
         XCTAssertNil(body["antigravity_options"])
         XCTAssertEqual(
             prefs.getLastUsedCopilotOptions(),
-            CopilotLaunchPrefs(allowAll: true, sandbox: true, terminalUI: true)
+            CopilotLaunchPrefs(allowAll: true, sandbox: true, fusionTier: "high", terminalUI: true)
         )
         XCTAssertNil(prefs.getLastUsedAntigravityOptions(), "a Copilot launch writes no other agent's choices")
 
         let next = stubbedModel(prefs: prefs)
         XCTAssertTrue(next.copilotAllowAll, "the next wizard starts from the remembered choices")
         XCTAssertTrue(next.copilotSandbox)
+        XCTAssertEqual(next.copilotFusionTier, "high")
         XCTAssertTrue(next.copilotTerminalUI)
         XCTAssertFalse(next.antigravityTerminalUI)
     }
@@ -1291,6 +1442,27 @@ final class CreateSessionModelTests: XCTestCase {
         try zip(StubURLProtocol.requests, StubURLProtocol.bodies)
             .filter { $0.0.url?.path == "/api/sessions" && $0.0.httpMethod == "POST" }
             .map { try XCTUnwrap(JSONSerialization.jsonObject(with: $0.1) as? [String: Any]) }
+    }
+
+    func testARefusedContinueShowsTheAgentsReasonAndNotTheRawBody() async {
+        StubURLProtocol.reset()
+        let model = stubbedModel()
+        model.selection = .stored("a")
+        model.mode = .copilot
+        let reason = "Copilot Fusion needs GitHub Copilot CLI 1.0.124 or later. This PC has 1.0.123."
+        StubURLProtocol.enqueue(status: 400, body: #"{"detail":""# + reason + #""}"#)
+
+        await model.continueSession(externalSession)
+
+        XCTAssertEqual(model.error, "Failed to continue the session: \(reason)")
+        XCTAssertFalse(model.submitting)
+
+        // A body without a detail still leaves the user something to report.
+        StubURLProtocol.enqueue(status: 500, body: "Internal Server Error")
+
+        await model.continueSession(externalSession)
+
+        XCTAssertEqual(model.error?.contains("500"), true, model.error ?? "no error shown")
     }
 
     func testSigningInRetriesTheSameCodexContinue() async throws {

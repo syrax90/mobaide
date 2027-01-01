@@ -623,6 +623,17 @@ final class AppContainer {
                 await secureRequests.closeAll()
             }
         }
+        #if DEBUG
+        let devEnrolment = DevEnrolment(
+            enrolment: secureEnrolment,
+            keyring: secureChannelKeyring,
+            status: secureChannelStatus,
+            prompt: enrolmentPrompt,
+            agentRepository: agentRepository,
+            authStates: { [sessionManager] in sessionManager.authStates() }
+        )
+        Task { await devEnrolment.run() }
+        #endif
         // An agent that the list shows online gets the orders that wait for it.
         Task { [agentRepository, secureDeviceOrders, enrolmentPrompt] in
             for await agents in agentRepository.agents() {

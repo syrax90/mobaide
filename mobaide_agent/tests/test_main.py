@@ -22,6 +22,10 @@ raising ``SystemExit(0)`` before any subcommand dispatch runs.
 """
 from __future__ import annotations
 
+import asyncio
+import signal
+from types import SimpleNamespace
+
 import pytest
 
 import mobaide.__main__ as _main
@@ -457,3 +461,37 @@ class TestRunAgentEventLoopRunner:
             f"{len(_FakeRunner.instances)} constructions: "
             f"{_FakeRunner.instances!r}"
         )
+
+
+def test_a_stop_signal_holds_the_chats_before_the_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The coding agents get the same signal and end their turns within
+    milliseconds, long before uvicorn starts the lifespan shutdown."""
+    import mobaide.agent.app as _app
+
+    held: list[bool] = []
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            config=SimpleNamespace(host="127.0.0.1", port=0),
+            session_manager=SimpleNamespace(hold_chats=lambda: held.append(server_stops())),
+        )
+    )
+    servers: list = []
+
+    def server_stops() -> bool:
+        return servers[0].should_exit
+
+    def fake_serve(server) -> None:
+        async def signalled() -> None:
+            server.handle_exit(signal.SIGTERM, None)
+            await asyncio.sleep(0)
+
+        servers.append(server)
+        server.started = True
+        asyncio.run(signalled())
+
+    monkeypatch.setattr(_app, "create_app", lambda: app)
+    monkeypatch.setattr(_main, "_serve", fake_serve)
+
+    _main._run_agent()
+
+    assert held == [True]

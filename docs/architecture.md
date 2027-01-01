@@ -69,7 +69,7 @@ One path skips the agent. With Mobaide Cloud voice input, a client sends dictati
 | Component | Tech | Description |
 |-----------|------|-------------|
 | `mobaide_agent/mobaide/core/` | Python 3.12+ | PTY backend abstraction, session manager, domain models |
-| `mobaide_agent/mobaide/acp/` | Python 3.12+ | Chat sessions: ACP client over stdio, agent launch specs, timeline, stored-session listing |
+| `mobaide_agent/mobaide/acp/` | Python 3.12+ | Chat sessions: ACP client over stdio, agent launch specs, timeline, stored-session listing. `cards/` holds the `show_card` tool server (MCP over stdio) and the card checker |
 | `mobaide_agent/mobaide/agent/` | FastAPI | WebSocket endpoints, JWT auth, REST API |
 | `mobaide_agent/mobaide/linear/` | Python (gql) | Linear GraphQL client, Auto Scan engine (Linear and GitHub sources), worktree manager |
 | `android/` | Kotlin / Compose | Android app — OkHttp WebSocket client, multi-session UI, terminal view |

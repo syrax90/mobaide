@@ -113,21 +113,21 @@ final class PreviewRepositoryTests: XCTestCase {
         )
     }
 
-    func testAnAgentWithoutPreviewsIsAskedAgainButAYesIsKept() async throws {
+    func testAnAgentIsAskedAgainUntilItOffersEverything() async throws {
         let stack = makeStack()
-        StubURLProtocol.enqueue(status: 200, body: versionJSON(capabilities: "{}"))
-        StubURLProtocol.enqueue(status: 200, body: versionJSON(capabilities: #"{"preview":true}"#))
+        // An agent update can add previews, and the consent of strict mode.
+        for capabilities in ["{}", #"{"preview":true}"#, #"{"preview":true,"agent_settings":{"previews_strict":true}}"#] {
+            StubURLProtocol.enqueue(status: 200, body: versionJSON(capabilities: capabilities))
+        }
 
-        let beforeUpdate = try await stack.repository.agentSupported()
-        let afterUpdate = try await stack.repository.agentSupported()
-        let cached = try await stack.repository.agentSupported()
+        var answers: [PreviewRepository.AgentSupport] = []
+        for _ in 0..<4 { answers.append(try await stack.repository.agentSupport()) }
 
-        XCTAssertFalse(beforeUpdate)
-        XCTAssertTrue(afterUpdate)
-        XCTAssertTrue(cached)
+        let full = PreviewRepository.AgentSupport(offered: true, strictOptIn: true)
+        XCTAssertEqual(answers, [.init(), .init(offered: true, strictOptIn: false), full, full])
         XCTAssertEqual(
             StubURLProtocol.requests.map { $0.url?.absoluteString },
-            ["\(proxy)/api/version", "\(proxy)/api/version"]
+            Array(repeating: "\(proxy)/api/version", count: 3)
         )
     }
 

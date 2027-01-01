@@ -50,6 +50,7 @@ import com.mobaide.app.notifications.SessionEventService
 import com.mobaide.app.ui.common.AppNotices
 import com.mobaide.app.ui.navigation.AppNavigation
 import com.mobaide.app.ui.review.InAppReviewManager
+import com.mobaide.app.ui.securechannel.DevEnrolment
 import com.mobaide.app.ui.securechannel.EnrolmentPromptBlockers
 import com.mobaide.app.ui.securechannel.LocalEnrolmentPromptBlockers
 import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
@@ -125,6 +126,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var secureOrders: SecureOrders
 
+    @Inject
+    lateinit var devEnrolment: DevEnrolment
+
     /** When the review card was last launched, on the monotonic clock; 0 before the first one. */
     private var reviewLaunchedAtMs = 0L
 
@@ -159,6 +163,7 @@ class MainActivity : ComponentActivity() {
             intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
         if (!relaunched) consumeSessionExtra(intent)
         DevLoginHandoff.offer(intent)
+        devEnrolment.start()
 
         // Start the notification foreground service only while this activity is
         // at least STARTED (foreground), so the start is never a background FGS

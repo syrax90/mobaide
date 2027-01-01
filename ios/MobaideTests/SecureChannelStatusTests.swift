@@ -40,7 +40,7 @@ final class SecureChannelStatusTests: XCTestCase {
         XCTAssertEqual(
             SecureChannelCopy.detail(.notEnrolled),
             "Approve this device from a phone that this computer already accepts. "
-                + "Or run mobaide-agent devices add on the computer and scan the code."
+                + "Or run mobaide-agent devices add on the computer (on Windows, as administrator) and scan the code."
         )
         XCTAssertEqual(SecureChannelCopy.approveFromDevice, "Approve from another device")
         XCTAssertEqual(SecureChannelCopy.secureAction, "Secure this computer")

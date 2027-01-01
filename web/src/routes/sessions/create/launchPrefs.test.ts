@@ -38,6 +38,7 @@ const claudePrefs = (over: Partial<ClaudeLaunchPrefs> = {}): ClaudeLaunchPrefs =
   focusMode: true,
   terminalUi: false,
   codeMode: false,
+  richAnswers: false,
   ...over,
 });
 
@@ -131,6 +132,7 @@ describe('applyLaunchPrefs', () => {
         autoReview: false,
         reasoningEffort: null,
         terminalUi: true,
+        richAnswers: true,
       },
     });
 
@@ -142,6 +144,7 @@ describe('applyLaunchPrefs', () => {
       autoReview: false,
       reasoningEffort: null,
       terminalUi: true,
+      richAnswers: true,
     });
   });
 
@@ -175,24 +178,24 @@ describe('applyLaunchPrefs', () => {
 describe('the Copilot bucket', () => {
   const dialled: WizardState = {
     ...INITIAL_WIZARD_STATE,
-    copilot: { allowAll: true, sandbox: true, terminalUi: true },
+    copilot: { allowAll: true, sandbox: true, fusionTier: 'max', terminalUi: true },
     git: { worktree: true, branchName: 'wip' },
   };
 
   it('is filed under its own kind, without the per-session git fields', () => {
     expect(launchPrefsFromState(dialled, 'copilot')).toEqual({
       kind: 'copilot',
-      prefs: { allowAll: true, sandbox: true, terminalUi: true },
+      prefs: { allowAll: true, sandbox: true, fusionTier: 'max', terminalUi: true },
     });
   });
 
   it('is restored into Copilot only', () => {
     const seeded = applyLaunchPrefs(INITIAL_WIZARD_STATE, {
       ...NEVER_LAUNCHED,
-      copilot: { allowAll: true, sandbox: true, terminalUi: true },
+      copilot: { allowAll: true, sandbox: true, fusionTier: 'max', terminalUi: true },
     });
 
-    expect(seeded.copilot).toEqual({ allowAll: true, sandbox: true, terminalUi: true });
+    expect(seeded.copilot).toEqual({ allowAll: true, sandbox: true, fusionTier: 'max', terminalUi: true });
     expect(seeded.claude).toEqual(INITIAL_WIZARD_STATE.claude);
     expect(seeded.antigravity).toEqual(INITIAL_WIZARD_STATE.antigravity);
     expect(seeded.codex.terminalUi).toBe(false);
@@ -201,10 +204,11 @@ describe('the Copilot bucket', () => {
   it('stays at the wizard defaults for a profile that never launched Copilot', () => {
     const seeded = applyLaunchPrefs(dialled, NEVER_LAUNCHED);
 
-    expect(seeded.copilot).toEqual({ allowAll: true, sandbox: true, terminalUi: true });
+    expect(seeded.copilot).toEqual({ allowAll: true, sandbox: true, fusionTier: 'max', terminalUi: true });
     expect(applyLaunchPrefs(INITIAL_WIZARD_STATE, NEVER_LAUNCHED).copilot).toEqual({
       allowAll: false,
       sandbox: false,
+      fusionTier: null,
       terminalUi: false,
     });
   });
@@ -239,7 +243,7 @@ describe('the Cursor bucket', () => {
   it('is not seeded from the saved Copilot bucket', () => {
     const seeded = applyLaunchPrefs(INITIAL_WIZARD_STATE, {
       ...NEVER_LAUNCHED,
-      copilot: { allowAll: true, sandbox: true, terminalUi: true },
+      copilot: { allowAll: true, sandbox: true, fusionTier: 'max', terminalUi: true },
     });
 
     expect(seeded.cursor).toEqual({ force: false, terminalUi: false });
@@ -546,5 +550,28 @@ describe('Code Mode prefs', () => {
     expect(launchPrefsFromState(INITIAL_WIZARD_STATE, 'pi')?.prefs).toEqual(PI_PREFS_DEFAULTS);
     expect(OPENCODE_PREFS_DEFAULTS.codeMode).toBe(true);
     expect(PI_PREFS_DEFAULTS.codeMode).toBe(false);
+  });
+});
+
+describe('Rich answers', () => {
+  it('is remembered for Claude Code and Codex, each in its own bucket, and never for Auto Scan', () => {
+    const on: WizardState = {
+      ...INITIAL_WIZARD_STATE,
+      claude: { ...INITIAL_WIZARD_STATE.claude, richAnswers: true },
+      codex: { ...INITIAL_WIZARD_STATE.codex, richAnswers: true },
+    };
+
+    expect(launchPrefsFromState(on, 'claude')?.prefs).toMatchObject({ richAnswers: true });
+    expect(launchPrefsFromState(on, 'codex')?.prefs).toMatchObject({ richAnswers: true });
+
+    const seeded = applyLaunchPrefs(INITIAL_WIZARD_STATE, {
+      ...NEVER_LAUNCHED,
+      claude: claudePrefs({ richAnswers: true }),
+      autoScan: claudePrefs({ richAnswers: true }),
+    });
+
+    expect(seeded.claude.richAnswers).toBe(true);
+    expect(seeded.autoScan.richAnswers).toBe(false);
+    expect(seeded.codex.richAnswers).toBe(false);
   });
 });

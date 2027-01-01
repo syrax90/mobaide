@@ -66,7 +66,8 @@ private struct CreateSessionContent: View {
             autoScanRepository: container.autoScanRepository,
             workspacesRepository: container.workspacesRepository,
             autoScanWorkspace: autoScanWorkspace,
-            workspace: workspace
+            workspace: workspace,
+            serverVersion: { [centralAPI = container.centralAPI] in try await centralAPI.getVersion() }
         ))
         _pathSuggestions = State(initialValue: PathSuggestionsModel(repository: container.pathSuggestionRepository))
     }
@@ -907,6 +908,9 @@ private struct CreateSessionContent: View {
             usesChat: model.claudeUsesChat,
             unavailableReason: model.chatUnavailableReason
         )
+        if model.claudeOffersRichAnswers {
+            RichAnswersSection(isOn: $model.claudeRichAnswers)
+        }
         Section(header: PixelSectionHeader("Claude")) {
             claudeModelAndEffortPickers(
                 claudeModel: $model.claudeModel,
@@ -973,7 +977,7 @@ private struct CreateSessionContent: View {
     }
 
     /// "Open sessions in" for a normal agent session: Chat is `terminalUI`
-    /// off. Placed first, so choosing a view never moves the rows below it.
+    /// off. Placed first, so choosing a view never moves the chooser itself.
     private func sessionViewSection(
         _ terminalUI: Binding<Bool>,
         usesChat: Bool,
@@ -1088,6 +1092,9 @@ private struct CreateSessionContent: View {
             usesChat: model.codexUsesChat,
             unavailableReason: model.codexChatUnavailableReason
         )
+        if model.codexOffersRichAnswers {
+            RichAnswersSection(isOn: $model.codexRichAnswers)
+        }
         // Sandbox and approval live under Advanced, so the preset rows show
         // which one the current pair matches (none for a hand-picked pair).
         Section {
@@ -1199,6 +1206,9 @@ private struct CreateSessionContent: View {
             CopilotOptionRows(allowAll: $model.copilotAllowAll)
             if model.copilotSandboxSupported {
                 CopilotSandboxRows(sandbox: $model.copilotSandbox)
+            }
+            if model.copilotFusionSupported {
+                CopilotFusionRows(tier: $model.copilotFusionTier)
             }
         }
         continueSessionSection(agentName: "GitHub Copilot")

@@ -213,6 +213,8 @@ data class CreateSessionRequest(
     val chat_resume_id: String? = null,
     // The ref the new worktree starts from; null = the agent's default branch.
     val base_branch: String? = null,
+    // Chat only: lend the session the show_card tool. Sent only as true; null keeps older requests unchanged.
+    val rich_answers: Boolean? = null,
 )
 
 @Serializable

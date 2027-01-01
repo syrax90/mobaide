@@ -23,6 +23,7 @@
   <a href="https://app.mobaide.com"><b>Open the web app</b></a> &nbsp;·&nbsp;
   <a href="https://mobaide.com/voice-input"><b>Voice input</b></a> &nbsp;·&nbsp;
   <a href="https://mobaide.com/auto-scan"><b>Auto Scan</b></a> &nbsp;·&nbsp;
+  <a href="https://mobaide.com/localhost-preview"><b>Localhost preview</b></a> &nbsp;·&nbsp;
   <a href="https://mobaide.com/#faq"><b>FAQ</b></a> &nbsp;·&nbsp;
   <a href="https://github.com/syrax90/mobaide-community/discussions"><b>Community</b></a>
 </p>
@@ -75,12 +76,13 @@ Requirements and details: [Get started](#get-started).
 
 - **A chat view built for the phone.** Claude Code, Codex, Antigravity, OpenCode, GitHub Copilot, Cursor, Junie and Pi sessions open as a native chat: Markdown answers, one card per tool call with its diff, approval buttons, questions, plan progress, mode and model chips. It runs over the [Agent Client Protocol](https://agentclientprotocol.com), and it can continue a Claude Code, Codex, Antigravity, OpenCode, GitHub Copilot, Junie or Pi session you started in a terminal on your computer, or an earlier Cursor chat session. Codex chats stay in sync with a session open in a terminal.
 - **A real terminal, not a log tail.** Full two-way PTY, so TUIs behave: arrow keys, Ctrl-C, plan mode, approval prompts. A rolling buffer of recent output replays after a dropped connection. Claude Code, Codex, Antigravity, OpenCode, GitHub Copilot, Cursor, Junie and Pi sessions offer it as Terminal under Open sessions in; raw shells and custom agents always use it.
-- **Your agents, your options.** Launch Claude Code, Codex CLI or Antigravity CLI with their own model, effort, sandbox and approval settings, OpenCode or Pi with the model you pick inside the session, GitHub Copilot CLI with its allow-all choice, Cursor CLI with its run-everything choice, or Junie CLI in Plan or Brave mode. Open a raw shell, or define an agent from any command your shell can run.
+- **Your agents, your options.** Launch Claude Code, Codex CLI or Antigravity CLI with their own model, effort, sandbox and approval settings, OpenCode or Pi with the model you pick inside the session, GitHub Copilot CLI with its allow-all choice and Copilot Fusion tier, Cursor CLI with its run-everything choice, or Junie CLI in Plan or Brave mode. Open a raw shell, or define an agent from any command your shell can run.
 - **Several sessions at once.** Keep a Claude Code run, a Codex review and a shell side by side, each with its own state.
 - **[Voice input](#voice-input).** Dictate prompts instead of thumb-typing them. Mobaide Cloud transcribes at once in 28 languages, or your own computer does it privately in 25. Opt-in, and the audio is never stored.
 - **Git from your phone.** Read diffs, stage, commit, fetch, pull, push, rebase, resolve conflicts and manage branches. Git runs on your machine, with the credentials it already has.
 - **Optional Git worktrees.** Start any session in its own worktree so parallel runs do not collide. Opt-in per launch, Git workspaces only.
 - **[Auto Scan](https://mobaide.com/auto-scan).** Label a GitHub issue, and the AI agent you pick starts on it in a new worktree of its own. It works with [Linear](https://linear.app) issues too.
+- **[Localhost preview](https://mobaide.com/localhost-preview).** Tap the `localhost` link of a dev server in the chat, and the page opens on your phone, with hot reload, on any network. It opens for your account only.
 - **Notifications.** Get an alert when a session needs your approval, finishes a turn or ends. A Cursor session sends the first two from the chat view only.
 - **Prompt templates and shortcuts.** Save prompts and reuse them in any session. Build custom key chords as buttons on the mobile control bar. Both sync across your devices.
 - **Set up once.** The agent installs as an OS service, restarts itself if it dies, and updates itself from signed releases.
@@ -149,7 +151,17 @@ The agent on your computer dials out to the relay, so it works behind any router
                                                  └──────────────────────┘
 ```
 
-**Your data.** Going through the relay, every hop is TLS-encrypted (WSS). The relay terminates TLS, so this is transport encryption, not end-to-end encryption. Session traffic passes through its in-memory routing and is never written to its database, logs or backups. The relay does store what must sync across your devices: your account, paired devices, prompt templates and saved shortcuts. Your custom agent types stay on your computer.
+**End-to-end encryption.** Pair a device with the QR code or the printed link, and all its traffic to your computer is end-to-end encrypted. The private keys stay on the device and on the computer. The relay moves the data, but it cannot read or change it. The channel uses the [Noise protocol](https://noiseprotocol.org) (`Noise_IK_25519_AESGCM_SHA256`), and [PROTOCOL.md](PROTOCOL.md) holds the full specification.
+
+These parts are not end-to-end encrypted. TLS protects them, but the relay can read them:
+
+- **Apps from before this feature.** By default your computer refuses them. They can connect only after you run `mobaide-agent mode compatible` on the computer. In that mode, the relay also gets the session title and the workspace name of an alert.
+- **Localhost preview** pages. By default they are off until you allow them for the computer.
+- **Mobaide Cloud** voice recordings. On-computer voice stays inside the encrypted channel.
+
+In a browser, the encryption code itself comes from the Mobaide server. If you do not want to trust the server for that, use the Android or iPhone app.
+
+**Your data.** Going through the relay, every hop is TLS-encrypted (WSS). Session traffic passes through the relay's in-memory routing and is never written to its database, logs or backups. The relay does store what must sync across your devices: your account, paired devices, prompt templates and saved shortcuts. Your custom agent types stay on your computer.
 
 The agent carries no analytics SDK. The mobile apps carry Google's Firebase Analytics for one purpose, telling Google Ads which installs went on to pair an agent, and it never sees your sessions. The [privacy policy](https://mobaide.com/privacy.html) lists every field.
 

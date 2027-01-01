@@ -1,16 +1,14 @@
 package com.mobaide.app.ui.settings
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -43,7 +41,7 @@ import com.mobaide.app.ui.voice.VoiceViewModel
 /**
  * The settings of the connected agent (web `AgentSettingsDialog` and
  * `VoiceSettingsDialog`), opened from the agent's Settings action in My
- * Agents: encryption, voice input, keep awake, previews and the Antigravity key.
+ * Agents: encryption, devices, previews, keep awake, interrupted chats, voice input and the Antigravity key.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -55,12 +53,14 @@ fun AgentSettingsScreen(
     onBack: () -> Unit,
     devicesViewModel: ComputerDevicesViewModel = hiltViewModel(),
     previewsSettingViewModel: PreviewsSettingViewModel = hiltViewModel(),
+    continueChatsViewModel: ContinueChatsViewModel = hiltViewModel(),
     approvalViewModel: DeviceApprovalViewModel = hiltViewModel(),
     onGetApproval: () -> Unit = {},
 ) {
     val voiceState by voiceViewModel.uiState.collectAsStateWithLifecycle()
     val keepAwakeState by keepAwakeViewModel.uiState.collectAsStateWithLifecycle()
     val previewsState by previewsSettingViewModel.uiState.collectAsStateWithLifecycle()
+    val continueChatsState by continueChatsViewModel.uiState.collectAsStateWithLifecycle()
     val securityState by securityViewModel.uiState.collectAsStateWithLifecycle()
     val antigravityState by antigravityKeyViewModel.uiState.collectAsStateWithLifecycle()
     val devicesState by devicesViewModel.uiState.collectAsStateWithLifecycle()
@@ -74,6 +74,7 @@ fun AgentSettingsScreen(
         voiceViewModel.refreshCloudIfStale()
         keepAwakeViewModel.refresh()
         previewsSettingViewModel.refresh()
+        continueChatsViewModel.refresh()
         antigravityKeyViewModel.refresh()
         devicesViewModel.refresh()
     }
@@ -81,6 +82,7 @@ fun AgentSettingsScreen(
         voiceViewModel.onAccessRestored()
         keepAwakeViewModel.refresh()
         previewsSettingViewModel.refresh()
+        continueChatsViewModel.refresh()
         antigravityKeyViewModel.refresh()
     }
     val blocked = securityState.security?.isBlocking == true
@@ -112,7 +114,9 @@ fun AgentSettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState())
+                .padding(top = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             AgentSecurityHost(
                 uiState = securityState,
@@ -129,7 +133,6 @@ fun AgentSettingsScreen(
                         onRetryKeys = securityViewModel::retryKeys,
                         onGetApproval = onGetApproval,
                     )
-                    HorizontalDivider(thickness = 2.dp)
                 }
             }
 
@@ -150,8 +153,32 @@ fun AgentSettingsScreen(
                     onConfirmStrictMode = devicesViewModel::confirmStrictMode,
                     onDismissStrictMode = devicesViewModel::dismissStrictMode,
                     previewsOffered = previewsState.visible,
+                    previewsStrictOptIn = previewsState.strictOptIn,
+                    previewsAllowed = previewsState.strictOptIn && previewsState.allowed,
                 )
-                HorizontalDivider(thickness = 2.dp)
+            }
+
+            if (previewsState.visible) {
+                PreviewsSettingSection(
+                    state = previewsState,
+                    onAllowedChange = previewsSettingViewModel::setAllowed,
+                    onConfirmConsent = previewsSettingViewModel::confirmConsent,
+                    onDismissConsent = previewsSettingViewModel::dismissConsent,
+                    onStop = previewsSettingViewModel::stop,
+                )
+            }
+
+            KeepAwakeSection(
+                state = keepAwakeState,
+                onKeepAwakeChange = keepAwakeViewModel::setKeepAwake,
+            )
+
+            if (continueChatsState.visible) {
+                ContinueChatsSection(
+                    state = continueChatsState,
+                    agentName = agentName,
+                    onEnabledChange = continueChatsViewModel::setEnabled,
+                )
             }
 
             VoiceSettingsSection(
@@ -167,23 +194,7 @@ fun AgentSettingsScreen(
                 onRecheckCloud = voiceViewModel::recheckCloud,
             )
 
-            HorizontalDivider(thickness = 2.dp)
-
-            KeepAwakeSection(
-                state = keepAwakeState,
-                onKeepAwakeChange = keepAwakeViewModel::setKeepAwake,
-            )
-
-            if (previewsState.visible) {
-                HorizontalDivider(thickness = 2.dp)
-                PreviewsSettingSection(
-                    state = previewsState,
-                    onAllowedChange = previewsSettingViewModel::setAllowed,
-                )
-            }
-
             antigravityState.settings?.let { settings ->
-                HorizontalDivider(thickness = 2.dp)
                 AntigravityKeySection(
                     state = antigravityState,
                     settings = settings,
@@ -196,8 +207,6 @@ fun AgentSettingsScreen(
                     onUseForChange = antigravityKeyViewModel::setUseFor,
                 )
             }
-
-            Spacer(modifier = Modifier.height(24.dp))
         }
     }
     DeviceApprovalHost(approvalViewModel)

@@ -219,16 +219,14 @@ class PreviewService:
             del self._sockets[socket.agent_id]
             self._notify(socket.agent_id)
 
-    def on_tunnel_registered(
-        self, agent_id: str, conn_id: str, *, preview: bool, strict: bool
-    ) -> None:
+    def on_tunnel_registered(self, agent_id: str, conn_id: str, *, preview: bool) -> None:
         """A new tunnel of the agent: a preview socket of an older tunnel
         closes, and the agent dials again after the new ``auth_ok``."""
         socket = self._sockets.get(agent_id)
         if socket is not None and socket.tunnel_conn_id != conn_id:
             self._sockets.pop(agent_id, None)
             socket.close(WS_CLOSE_TUNNEL_GONE, "tunnel_replaced")
-        if strict or not preview:
+        if not preview:
             self._drop_grants(agent_id)
         self._notify(agent_id)
 
@@ -242,7 +240,9 @@ class PreviewService:
         self._notify(agent_id)
 
     def on_strict(self, agent_id: str) -> None:
-        """Strict mode refuses plaintext paths: previews end at once."""
+        """The agent turned strict mode on: its previews end at once. An agent
+        whose user allows previews in strict mode dials again, and only the
+        agent knows that."""
         socket = self._sockets.pop(agent_id, None)
         if socket is not None:
             socket.close(WS_CLOSE_STRICT, "strict_mode")
@@ -400,10 +400,6 @@ class PreviewService:
         conn = self._routing.get_agent(agent_id)
         if conn is None:
             raise PreviewError(409, "agent_offline", "The computer is offline.")
-        if conn.strict_mode:
-            raise PreviewError(
-                403, "strict_mode", "Previews are off while the computer is in strict mode."
-            )
 
     def _purge_codes(self) -> None:
         now = time.monotonic()
@@ -517,11 +513,8 @@ class PreviewService:
         # Before the socket: a used-up budget closes it.
         if await self.usage.check(preview_pass.user_id):
             raise AccessDenied("budget")
-        conn = self._routing.get_agent(preview_pass.agent_id)
-        if conn is None:
+        if self._routing.get_agent(preview_pass.agent_id) is None:
             raise AccessDenied("offline")
-        if conn.strict_mode:
-            raise AccessDenied("closed")
         grant = self._labels.get(label)
         if (
             grant is None

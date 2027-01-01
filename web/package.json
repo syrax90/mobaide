@@ -1,7 +1,7 @@
 {
   "name": "mobaide-web",
   "private": true,
-  "version": "0.1.46",
+  "version": "0.1.48",
   "type": "module",
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
@@ -31,7 +31,7 @@
     "react-dom": "^19.2.8",
     "react-hook-form": "^7.84.0",
     "react-router": "^8.3.0",
-    "zod": "^4.4.3",
+    "zod": "^4.6.7",
     "zustand": "^5.0.14"
   },
   "devDependencies": {

@@ -402,6 +402,10 @@ Requests are re-parsed through `createSessionRequestSchema` (a
 `z.strictObject`) and typed as the *generated* request, whose booleans are
 required — so a dropped flag is a compile error rather than a silent escalation.
 
+The Claude Code and Codex buckets also keep `richAnswers`, the "Rich answers
+(beta)" check box. The Auto Scan bucket never uses it. See "Rich answers
+(cards)" below for when the wizard shows it and what it sends.
+
 ### Recent custom paths
 
 **Recent custom paths** (CLA-256) mirror the mobile stores exactly: up to 5
@@ -504,6 +508,58 @@ Custom agent types are listed, launched, created and deleted here; editing
 is CLA-231. Types are read from the agent (`/api/custom-agent-types`, `custom_agent_types.changed`). A launch sends only `cli: "custom_<id>"` — the agent resolves the
 command from its own list. The Auto Scan branch posts to `/api/autoscan/start` and
 returns to the list; its monitor screen is WEB-10. Agents with `capabilities.autoscan` get the source-and-agent wizard step described in [features.md](features.md#auto-scan-mode). Older agents keep the Linear + Claude panel.
+
+### Rich answers (cards)
+
+The contract is in PROTOCOL.md, "Delta 2026-12-21: Rich answers (cards)". The
+user-facing rules are in [features.md](features.md) ("Rich answers").
+
+**The toggle.** The config step shows "Rich answers (beta)" for a Claude Code
+or Codex chat only. Two flags must both be `true`: the agent's
+`capabilities.chat.<kind>.rich_answers` (`chatRichAnswers`) and the central
+server's `capabilities.rich_answers` (`ServerInfo.richAnswers`, the kill
+switch). The check box is off by default and is remembered per kind. Create
+and resume requests carry `rich_answers: true` only when the toggle shows and
+is on; otherwise the key is absent.
+
+**Decoding.** `chat/cards/cardModel.ts` checks the item's `card` again with
+the agent's limits (version, catalog, 32 KB, 60 blocks, 4 buttons of which 1 is
+primary, 8000 characters, one-line labels, no control characters). A card that fails a
+card-level check, or that names an unknown block type, decodes to `undefined`.
+The row then shows the item's text version, as a plain tool row does. A block
+that fails its own check is left out, with the blocks under it, as on Android
+and iOS. A missing child, a second parent and a cycle leave out only that
+child. An input or a Tabs under a Tabs is left out too. The blocks and options
+added after the first catalog also refuse a URL in their texts. A tap sends
+only the inputs that are drawn. Unknown keys are ignored,
+and an unknown `variant`, `tone` or `level` takes its default.
+
+**Drawing.** `routes/chat/cards/RichCardView.tsx` draws the tree from `root`
+as text only: Markdown with links drawn as plain text, no HTML, no images, no
+`Icon.svgPath`. Icons are the 20 bundled pixel glyphs. Card text uses
+`--font-body`. "Show as text" shows the text version with a Copy button. The
+code lives in the lazily loaded chat chunk. Slider and date fields are native
+inputs; `.card-slider` has `touch-action: pan-y`, so a sideways drag moves the
+slider and an up or down drag scrolls the chat. A touch sets the value at once,
+so `pointercancel` (the touch became a scroll) puts the old value back. A number field is a text input
+with `inputmode="decimal"`, because `type="number"` drops what it cannot read.
+Tabs follow the WAI-ARIA tabs pattern. A wide table scrolls inside a focusable
+region.
+
+**A tap.** `actionMessage` builds the message (the golden cases are
+`tests/protocol_fixtures/cards/actions.json`). The row sends it with
+`ChatSessionModel.prompt`, so it queues like a typed message while a turn
+runs. The card's controls then turn off in this view only, and nothing is
+stored: they are on again when the chat screen opens again. A failed send turns
+them on again and shows a toast. A tap that was queued (`data: {queued, queue_id}`)
+and that the user then removes from the queue in this view turns them on
+again too (`ChatScreen` keeps the removed queue ids). Queue ids count from the
+start after an agent restart, so a tap is bound to the timeline `epoch` it was
+queued in.
+
+**Steps.** A tool item with a card is part of the answer, also when the client
+does not draw the card (`card: null` after decoding). The focus view never folds
+it into a steps row, and the client cap does not drop it as a finished step.
 
 ## Agents and pairing (WEB-08)
 
@@ -680,17 +736,17 @@ Every agent connection and agent API call goes through the secure channel. A bro
 | Module | Role |
 |---|---|
 | `src/securechannel/install.ts` | Called from `main.tsx` before the session loads; binds the key store and the agent API transport. |
-| `keyStore.ts`, `runtime.ts` | One device key per account (non-extractable, in IndexedDB), the pinned agent keys, and the route rules for each agent. A new device key counts as stored only when the browser reads it back and it still works. Safari 26 and 27 cannot read back a stored X25519 key ([WebKit bug 312279](https://bugs.webkit.org/show_bug.cgi?id=312279)): there the key is stored encrypted with a non-extractable AES-GCM key. |
+| `keyStore.ts`, `runtime.ts` | One device key per account (non-extractable, in IndexedDB), the pinned agent keys, and the route rules for each agent. A new device key counts as stored only when the browser reads it back and it still works. Safari 26 and 27 cannot read back a stored X25519 key ([WebKit bug 312279](https://bugs.webkit.org/show_bug.cgi?id=312279)): there the key is stored encrypted with a non-extractable AES-GCM key. | A sign-out keeps them; only `DeleteAccountPanel.tsx` deletes them.
 | `noiseIk.ts`, `secureChannel.ts`, `secureSocket.ts` | The Noise handshake, the records, and a secure socket shaped like a WebSocket. |
 | `secureConnect.ts` | The one place that opens a connection to an agent: the secure route, or a wait until this browser has a key for the agent. |
 | `requestChannel.ts`, `requestTransport.ts` | Agent API calls on the request channel. A call to an agent without a key ends in the app with `503` and the reason. |
 | `refusals.ts` | Finds the queries that such a `503` ended, so that they run again when the computer takes this browser. |
 | `enrol.ts`, `routes/pair/enrolmentCheck.ts` | Enrolment from a `MOBA2` code; an enrolment code must name an agent of the signed-in account. |
 | `encryptionState.ts`, `encryptionCopy.ts`, `routes/agents/AgentEncryption.tsx` | The state of each computer ("Encrypted" with its fingerprint, not enrolled, too old, removed, key changed). |
-| `routes/pair/pairPaths.ts` | "Secure this computer" opens `/pair?secure`. That mode shows only the `mobaide-agent devices add` steps. Plain `/pair` shows only the `show-qr` pairing steps. Both modes accept any code. |
+| `routes/pair/pairPaths.ts` | "Secure this computer" opens `/pair?secure`. That mode shows only the `mobaide-agent devices add` steps (on Windows, as administrator). Plain `/pair` shows only the `show-qr` pairing steps. Both modes accept any code. |
 | `securechannel/orders.ts`, `orderQueue.ts`, `orderQueueWatcher.ts`, `deviceManagement.ts` | Device list, remove and "Allow browsers" orders on the request channel, and the persistent queue for orders that got no answer from the agent. |
-| `routes/account/useSignOut.tsx` | The "Sign out" action of the Account and Settings screens. A sign-out deletes the keys of this browser, so it asks first while the account has a pinned computer here. The question names the count of waiting orders. |
-| `securechannel/enrolmentPrompt.ts`, `routes/agents/EnrolmentPrompt.tsx`, `routes/account/WaitingOrders.tsx` | The one-time "Encrypt this device" prompt (a browser offers the code from `mobaide-agent devices add`), and the "Waiting orders" list of the account Devices screen. |
+| `routes/account/useSignOut.tsx` | The "Sign out" action of the Account and Settings screens. It asks first while orders of the account wait here: they go out only after the next sign-in to it in this browser. |
+| `securechannel/enrolmentPrompt.ts`, `routes/agents/EnrolmentPrompt.tsx`, `routes/account/WaitingOrders.tsx` | The one-time "Encrypt this device" prompt (a browser offers the code from `mobaide-agent devices add`, on Windows as administrator), and the "Waiting orders" list of the account Devices screen. |
 | `securechannel/deviceLink.ts`, `linkDevice.ts`, `routes/pair/RequestApproval.tsx` | The new-device side of approval: a `MOBAE` code as QR and text (`src/lib/qrCode.ts`), a poll of the relay link, then open, verify and pin. For a computer that reads approval tickets, the browser stores the ticket next to the pin and brings it in the open request of its requests connection ("Approved by <name>. Connecting…", "Approval received."). `/pair?secure` offers "Approve this browser from your phone" first. The web client cannot approve another device. |
 | `src/protocol/ids.ts` | Checks agent, session and user IDs where they enter. |
 
@@ -1351,9 +1407,24 @@ the session's computer. Behaviour and texts are in docs/features.md,
   `PreviewAwareLink`. A plain left click on a matching link goes to
   `PreviewLinkContext`; any other click (middle click, a modifier key) keeps
   the browser's own behaviour.
-- **Allow previews.** A checkbox in `AgentSettingsDialog` after keep awake.
-  The "Agent settings" button of the switched-off state opens that dialog in
-  place.
+- **Agent settings.** `src/routes/agents/PreviewsSetting.tsx` is the
+  **Previews** section of `AgentSettingsDialog`: the "Allow previews" checkbox
+  and the open previews with **Stop**. It reads
+  `queryKeys.previews(agentId, null)` once and then follows
+  `previews.changed`; only a session's dialog polls, for its port hints. A
+  preview whose session is not in the synced session list shows "Session
+  closed". The "Agent settings" button of the switched-off state opens that
+  dialog in place.
+- **Strict mode.** The state comes from the agent's `reason`, not from
+  `strictMode` of the agent list. `usePreviewsReason` gives the reason of the
+  last `previews.changed` without a read of the list; the chat links and the
+  "Allow previews" checkbox use it. A browser never sends
+  `accept_unencrypted: true`. While the reason is `strict_mode` and the user has
+  not allowed previews, the checkbox is disabled, and the text names an enrolled
+  phone and `mobaide-agent previews allow`. A `browsers_cannot_weaken` refusal
+  shows the same text. An agent without
+  `capabilities.agent_settings.previews_strict` keeps an enabled checkbox and
+  the text that previews are off in this mode.
 
 ## Desktop keyboard & shortcuts (WEB-06)
 

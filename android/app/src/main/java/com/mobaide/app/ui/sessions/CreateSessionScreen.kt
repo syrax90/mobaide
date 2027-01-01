@@ -1390,6 +1390,9 @@ private fun StandardConfigSection(
         lockedHint = state.claudeChatUnavailableHint,
         onTerminalUiChange = viewModel::toggleTerminalUi,
     )
+    if (state.claudeOffersRichAnswers) {
+        RichAnswersToggle(checked = state.claudeRichAnswers, onChange = viewModel::toggleClaudeRichAnswers)
+    }
     if (state.claudeResumeAvailable) {
         ContinueSessionCard(
             subtitle = "Open a Claude Code session started on your PC, for example in a terminal.",
@@ -1515,6 +1518,23 @@ internal fun CodeModeToggle(checked: Boolean, hint: String, onChange: (Boolean) 
     )
 }
 
+/** "Rich answers (beta)": the agent can add cards to its answers in this chat session. */
+@Composable
+private fun RichAnswersToggle(checked: Boolean, onChange: (Boolean) -> Unit) {
+    ToggleRow(
+        label = "Rich answers (beta)",
+        checked = checked,
+        onChange = onChange,
+        modifier = Modifier.testTag("rich_answers_toggle"),
+        leadingIcon = { RichAnswersIcon() },
+    )
+    Text(
+        text = "The agent can add cards with figures, choices and buttons to its answers.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
 /** "Open sessions in" for an agent session: Chat is the same choice as Terminal UI off. */
 @Composable
 private fun AgentSessionViewField(terminalUi: Boolean, lockedHint: String?, onTerminalUiChange: (Boolean) -> Unit) {
@@ -1582,6 +1602,9 @@ private fun CodexConfigSection(
         lockedHint = state.codexChatUnavailableHint,
         onTerminalUiChange = viewModel::toggleCodexTerminalUi,
     )
+    if (state.codexOffersRichAnswers) {
+        RichAnswersToggle(checked = state.codexRichAnswers, onChange = viewModel::toggleCodexRichAnswers)
+    }
     if (state.codexResumeAvailable) {
         ContinueSessionCard(
             subtitle = "Open a Codex session started on your PC, for example in a terminal.",
@@ -1687,8 +1710,9 @@ internal fun CodexOptionControls(
     }
     autonomyHint?.let { AskHint(it) }
 
-    CliModelDropdown(
-        models = models,
+    CliOptionDropdown(
+        label = "Model",
+        options = models,
         selected = model,
         defaultLabel = "Default",
         onSelect = onModel,
@@ -1755,18 +1779,18 @@ internal fun CodexOptionControls(
 }
 
 /**
- * Model dropdown shared by the Codex and Antigravity config sections: a list of
- * quick-pick model names plus a leading null item ([defaultLabel]) that clears
- * the selection to the CLI's own default. Both sections pass a dynamic list
- * (falling back to a hardcoded constant when the agent doesn't enumerate).
+ * Dropdown of [options] with a leading null item ([defaultLabel]) that clears
+ * the selection to the CLI's own default.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CliModelDropdown(
-    models: List<String>,
+private fun CliOptionDropdown(
+    label: String,
+    options: List<String>,
     selected: String?,
     defaultLabel: String,
     onSelect: (String?) -> Unit,
+    optionLabel: (String) -> String = { it },
 ) {
     var expanded by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(
@@ -1775,10 +1799,10 @@ private fun CliModelDropdown(
     ) {
         OutlinedTextField(
             colors = PixelTextFieldDefaults.colors(),
-            value = selected ?: defaultLabel,
+            value = selected?.let(optionLabel) ?: defaultLabel,
             onValueChange = {},
             readOnly = true,
-            label = { Text("Model") },
+            label = { Text(label) },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
             modifier = Modifier.menuAnchor().fillMaxWidth(),
         )
@@ -1793,11 +1817,11 @@ private fun CliModelDropdown(
                     expanded = false
                 },
             )
-            models.forEach { model ->
+            options.forEach { option ->
                 DropdownMenuItem(
-                    text = { Text(model) },
+                    text = { Text(optionLabel(option)) },
                     onClick = {
-                        onSelect(model)
+                        onSelect(option)
                         expanded = false
                     },
                 )
@@ -1874,8 +1898,9 @@ internal fun AntigravityOptionControls(
     onAddDirsChange: (String) -> Unit,
     skipPermissionsHint: String? = null,
 ) {
-    CliModelDropdown(
-        models = models,
+    CliOptionDropdown(
+        label = "Model",
+        options = models,
         selected = model,
         defaultLabel = "Auto",
         onSelect = onModel,
@@ -1993,6 +2018,9 @@ private fun CopilotConfigSection(
     CopilotPermissionControls(state.copilotAllowAll, viewModel::setCopilotAllowAll)
     if (state.copilotSandboxSupported) {
         CopilotSandboxControls(state.copilotSandbox, viewModel::setCopilotSandbox)
+    }
+    if (state.copilotFusionSupported) {
+        CopilotFusionControls(state.copilotFusionTier, viewModel::setCopilotFusionTier)
     }
 
     if (showWorktreeToggle) {
@@ -2142,6 +2170,29 @@ internal const val COPILOT_SANDBOX_HINT =
     "Copilot runs shell commands in an OS sandbox. A command that needs to leave the " +
         "sandbox asks first, even with Allow all. Uses your Copilot sandbox settings. " +
         "Needs Copilot 1.0.103+; on Linux, bwrap and slirp4netns."
+
+/** The Copilot Fusion tier (Copilot step only); a null [tier] is Off. */
+@Composable
+internal fun CopilotFusionControls(tier: String?, onChange: (String?) -> Unit) {
+    CliOptionDropdown(
+        label = "Copilot Fusion",
+        options = CreateSessionViewModel.COPILOT_FUSION_TIERS,
+        selected = tier,
+        defaultLabel = "Off",
+        onSelect = onChange,
+        optionLabel = { option -> option.replaceFirstChar { it.uppercase() } },
+    )
+    Text(
+        text = COPILOT_FUSION_HINT,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+internal const val COPILOT_FUSION_HINT =
+    "Copilot picks the model for each task. High and Max can use more than one model and more " +
+        "AI credits, and need a Copilot plan that includes them. Off uses the model set in " +
+        "Copilot. Needs Copilot 1.0.124+."
 
 /** Cursor's `--force` switch, shared by the Cursor step and Auto Scan. */
 @Composable
@@ -2658,11 +2709,13 @@ internal fun ToggleRow(
     checked: Boolean,
     onChange: (Boolean) -> Unit,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    leadingIcon: (@Composable () -> Unit)? = null,
 ) {
     // One toggleable row: TalkBack reads the label with the switch, and the
     // label is a tap target too.
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .toggleable(
                 value = checked,
@@ -2673,6 +2726,10 @@ internal fun ToggleRow(
             .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (leadingIcon != null) {
+            leadingIcon()
+            Spacer(modifier = Modifier.width(10.dp))
+        }
         Text(
             text = label,
             color = if (enabled) Color.Unspecified

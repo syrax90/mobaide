@@ -232,6 +232,21 @@ async def refresh_login_path() -> None:
         )
 
 
+def login_path_pending() -> bool:
+    """Whether the login shell still has to answer: an environment built now
+    can lack the user's own folders."""
+    read = _login_read
+    return read is not None and not read.done()
+
+
+async def login_path_settled() -> None:
+    """Wait until the login shell answered or its time ran out."""
+    read = _login_read
+    if read is not None and not read.done():
+        # Not awaited itself: a cancelled wait would cancel the shared read.
+        await asyncio.wait([asyncio.wrap_future(read)])
+
+
 def session_env() -> dict[str, str]:
     """A copy of the agent's environment for a coding agent's session, with
     the login shell's PATH folders first and the agent's own after them. Only

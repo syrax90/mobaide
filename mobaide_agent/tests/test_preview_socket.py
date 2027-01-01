@@ -8,6 +8,7 @@ import hashlib
 import json
 import socket
 from collections import defaultdict
+from types import SimpleNamespace
 
 import orjson
 import pytest
@@ -274,9 +275,19 @@ async def dev_server():
 
 
 @pytest.fixture
-async def previews():
-    service = PreviewService(agent_port=AGENT_PORT)
-    service.set_relay_supported(True)
+def mode() -> SimpleNamespace:
+    """The agent's mode, and the stored "Allow previews" choice of each mode."""
+    return SimpleNamespace(strict=False, allowed=True, allowed_strict=False)
+
+
+@pytest.fixture
+async def previews(mode):
+    service = PreviewService(
+        agent_port=AGENT_PORT,
+        allowed=lambda strict: mode.allowed_strict if strict else mode.allowed,
+        strict_mode=lambda: mode.strict,
+    )
+    service.set_relay_supported(True, strict=True)
     yield service
     await service.shutdown()
 
@@ -367,14 +378,15 @@ class TestSocket:
     @pytest.mark.parametrize(
         "turn_off",
         [
-            lambda sock, previews: previews.set_allowed(False),
-            lambda sock, previews: previews.set_relay_supported(False),
-            lambda sock, previews: sock.tunnel_down(),
+            lambda sock, previews, mode: setattr(mode, "allowed", False),
+            lambda sock, previews, mode: setattr(mode, "strict", True),
+            lambda sock, previews, mode: previews.set_relay_supported(False),
+            lambda sock, previews, mode: sock.tunnel_down(),
         ],
-        ids=["switch off", "relay without previews", "tunnel down"],
+        ids=["switch off", "strict mode without the consent", "relay without previews", "tunnel down"],
     )
     async def test_the_socket_closes_at_once_when_previews_turn_off(
-        self, previews, relay, preview_socket, dev_server, turn_off
+        self, previews, mode, relay, preview_socket, dev_server, turn_off
     ):
         server = await dev_server()
         server.respond = _hang
@@ -382,37 +394,26 @@ class TestSocket:
         await side.open(1, grant.id)
         await _until(lambda: server.requests)
 
-        turn_off(sock, previews)
+        turn_off(sock, previews, mode)
+        previews.settle()
 
         await asyncio.wait_for(side.closed.wait(), _WAIT)
         assert not sock.connected
 
-    async def test_strict_mode_closes_every_grant_and_the_socket(
-        self, relay, preview_socket, dev_server
+    async def test_with_the_consent_the_agent_dials_again_after_the_relay_ends_the_socket_for_strict_mode(
+        self, previews, mode, relay, preview_socket, dev_server
     ):
-        strict = [False]
-        previews = PreviewService(agent_port=AGENT_PORT, strict_mode=lambda: strict[0])
-        previews.set_relay_supported(True)
         server = await dev_server()
-        grant, _ = await previews.create(server.port, None)
-        sock = PreviewSocket(
-            service=previews, url=relay.url, ssl_context=None, auth_message=lambda: dict(AUTH),
-            reconnect_base_delay=0.01, reconnect_max_delay=0.05,
-            reconnect_stability_threshold=60.0, read_timeout=90.0,
-        )
-        try:
-            sock.tunnel_up()
-            side = await relay.accept()
+        _, side, grant = await _connected(previews, relay, preview_socket, server.port)
+        mode.allowed_strict = True
 
-            strict[0] = True
-            previews.settle()
+        mode.strict = True
+        previews.settle()
+        await side.ws.close(4013, "strict_mode")
 
-            await asyncio.wait_for(side.closed.wait(), _WAIT)
-            assert previews.relay_grants() == []
-            assert previews.grant(grant.id) is None
-        finally:
-            await sock.stop()
-            await previews.shutdown()
+        again = await relay.accept()
+        assert await again.text() == {"type": "grants", "grants": previews.relay_grants()}
+        assert previews.grant(grant.id) is not None
 
     async def test_a_silent_relay_is_left_and_dialled_again(
         self, previews, relay, preview_socket, dev_server

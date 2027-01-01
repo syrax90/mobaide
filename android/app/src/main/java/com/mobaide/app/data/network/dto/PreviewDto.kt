@@ -65,10 +65,15 @@ data class PreviewsSettings(
     val allowed: Boolean,
 )
 
-/** `PUT /api/agent/settings/previews`; answers the full [AgentSettingsResponse]. */
+/**
+ * `PUT /api/agent/settings/previews`; answers the full [AgentSettingsResponse].
+ * In strict mode the agent refuses to allow previews without
+ * [accept_unencrypted]: the user has seen that they are not end-to-end encrypted.
+ */
 @Serializable
 data class PreviewsSettingsRequest(
     val allowed: Boolean,
+    val accept_unencrypted: Boolean = false,
 )
 
 /** The relay's `POST /api/preview/agents/{agent}/grants/{grant}/launch`; null [path] opens `/`. */

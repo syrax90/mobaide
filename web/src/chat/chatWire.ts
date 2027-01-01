@@ -16,6 +16,7 @@
 import { z } from 'zod';
 import { sessionResponseSchema, type SessionResponse } from '../protocol/dto/session';
 import { decodeTerminalState } from '../protocol/dto/terminalState';
+import { decodeCard } from './cards/cardModel';
 
 export const CHAT_FRAME_TYPE = {
   command: 0x63,
@@ -168,6 +169,16 @@ const toolItemSchema = z.object({
   input: nullableText,
   /** The subagent that owns this tool call; an older agent leaves it out. */
   subagent_id: z.string().nullable().optional().catch(null),
+  /**
+   * The checked card of a completed `show_card` call; `undefined` on every
+   * other item. `null` = a card this client must not draw: the row then shows
+   * the card's text version from `content`, but the item is still part of the
+   * answer and no step.
+   */
+  card: z
+    .unknown()
+    .transform((raw) => decodeCard(raw) ?? (isRecord(raw) ? null : undefined))
+    .optional(),
 });
 const noticeItemSchema = z.object({
   id: z.string(),
@@ -269,6 +280,21 @@ const usageSchema = z
   .nullable()
   .catch(null);
 export type ChatUsage = NonNullable<z.infer<typeof usageSchema>>;
+
+/** One usage limit of the account's plan, such as the 5-hour limit. `percent` is 0-100, used. */
+const planMeterSchema = z.object({
+  label: z.string(),
+  percent: z.number().transform((value) => Math.min(100, Math.max(0, Math.round(value)))),
+  window_minutes: z.number().int().positive(),
+  level: oneOf(['ok', 'warning', 'danger'] as const, 'ok'),
+  resets_at: nullableText,
+});
+export type ChatPlanMeter = z.infer<typeof planMeterSchema>;
+/** Shortest window first; `[]` when the agent reports no plan limits. */
+const planUsageSchema = z
+  .object({ meters: lenientArray(planMeterSchema) })
+  .transform((usage) => usage.meters)
+  .catch([]);
 
 const permissionOptionSchema = z.object({ id: z.string(), name: text, kind: text });
 export type PermissionOption = z.infer<typeof permissionOptionSchema>;
@@ -395,6 +421,8 @@ const STATE_FIELDS = {
   plan: lenientArray(planEntrySchema),
   requests: lenientArray(requestSchema),
   queue: lenientArray(queuedSchema),
+  // The queue waits for the user's next message (a restart cut the last turn).
+  queue_held: flag,
   /** `mentions`: `prompt` takes `mentions` and the session's files can be listed. */
   prompt_caps: z.object({ image: flag, mentions: flag }).catch({ image: false, mentions: false }),
   turn_started_at: nullableText,
@@ -403,6 +431,7 @@ const STATE_FIELDS = {
   background: oneOf(BACKGROUND_WORK, null),
   limit_wait: limitWaitSchema,
   retry: retrySchema,
+  plan_usage: planUsageSchema,
   /** The agent takes `new_conversation`; an older one leaves it out. */
   new_conversation: flag,
   /** Most likely first; `[]` when the agent predicts nothing. */
@@ -426,6 +455,7 @@ export const INITIAL_CHAT_STATE: ChatState = {
   plan: [],
   requests: [],
   queue: [],
+  queue_held: false,
   prompt_caps: { image: false, mentions: false },
   turn_started_at: null,
   cancelling: false,
@@ -433,6 +463,7 @@ export const INITIAL_CHAT_STATE: ChatState = {
   background: null,
   limit_wait: null,
   retry: null,
+  plan_usage: [],
   new_conversation: false,
   prompt_suggestions: [],
   fork: { chat: false, at_answer: false },

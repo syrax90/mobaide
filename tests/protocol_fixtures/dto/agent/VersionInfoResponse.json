@@ -174,7 +174,9 @@
           "agent_settings": {
             "keep_awake": true,
             "antigravity_key": true,
-            "previews": true
+            "previews": true,
+            "previews_strict": true,
+            "continue_interrupted_chats": true
           }
         },
         "latest_agent_version": "0.3.40"
@@ -198,6 +200,11 @@
             "codex": {
               "available": true,
               "auto_review": true
+            },
+            "copilot": {
+              "available": true,
+              "sandbox": true,
+              "fusion_tier": true
             }
           }
         },
@@ -259,7 +266,9 @@
           "agent_settings": {
             "keep_awake": true,
             "antigravity_key": true,
-            "previews": true
+            "previews": true,
+            "previews_strict": true,
+            "continue_interrupted_chats": true
           }
         },
         "latest_agent_version": null
@@ -278,7 +287,9 @@
           "agent_settings": {
             "keep_awake": true,
             "antigravity_key": true,
-            "previews": true
+            "previews": true,
+            "previews_strict": true,
+            "continue_interrupted_chats": true
           }
         }
       }
@@ -295,6 +306,7 @@
         ],
         "min_client_version": 6,
         "capabilities": {
+          "rich_answers": true,
           "preview": true
         },
         "latest_agent_version": "0.3.60"

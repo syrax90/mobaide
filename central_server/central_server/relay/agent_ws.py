@@ -191,9 +191,7 @@ async def agent_tunnel(websocket: WebSocket) -> None:
         if preview_service is not None:
             # A preview socket of the previous tunnel closes; the agent dials a
             # new one after this tunnel's auth_ok.
-            preview_service.on_tunnel_registered(
-                agent_id, conn.conn_id, preview=conn.preview, strict=conn.strict_mode
-            )
+            preview_service.on_tunnel_registered(agent_id, conn.conn_id, preview=conn.preview)
         if conn.strict_mode:
             # Plaintext clients that outlived the previous tunnel.
             close_plaintext_for_strict_agent(routing, agent_id)
@@ -244,12 +242,19 @@ async def agent_tunnel(websocket: WebSocket) -> None:
             "server_version": __version__,
             # This relay reports the plaintext listeners of each stream, so the
             # agent can stop sending a stream in plaintext when nobody reads it.
-            # "preview": the agent may dial /ws/agent-preview.
-            "capabilities": (
-                {"plaintext_streams": True, "preview": True}
-                if preview_service is not None and preview_service.enabled
-                else {"plaintext_streams": True}
-            ),
+            # "preview": the agent may dial /ws/agent-preview; "preview_strict":
+            # in strict mode too, which relays from before it refuse.
+            # "rich_answers" false (the kill switch) stops the agent lending
+            # the card tool to chat sessions.
+            "capabilities": {
+                "plaintext_streams": True,
+                "rich_answers": config.rich_answers_enabled,
+                **(
+                    {"preview": True, "preview_strict": True}
+                    if preview_service is not None and preview_service.enabled
+                    else {}
+                ),
+            },
             "latest_agent_version": None,
             "manifest_body": None,
             "manifest_signature": None,

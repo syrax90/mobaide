@@ -2005,11 +2005,11 @@ function Install-Service {
     # task automatically every time the user logs in.
     #
     # Settings:
-    #   -RestartCount/-RestartInterval: outer-layer restart on
-    #     task-level failure. The supervisor's own exit-75 in-process
-    #     loop handles the immediate post-pair / post-update respawn;
-    #     Task Scheduler's 1-minute floor catches the cases where the
-    #     supervisor itself crashes.
+    #   -RestartCount/-RestartInterval: only a backstop for a task that
+    #     fails to start. Task Scheduler does not act on the exit code of
+    #     the action. After an agent crash the release's mobaide.launcher
+    #     waits and exits 75, and the supervisor's in-process loop starts
+    #     it again, as it does after a pair or an update.
     #   -ExecutionTimeLimit (New-TimeSpan -Seconds 0): documented
     #     "no time limit" — without this, the task is killed at 72 h.
     #   -AllowStartIfOnBatteries / -DontStopIfGoingOnBatteries: the

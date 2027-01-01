@@ -5,6 +5,7 @@ import {
   removeAntigravityKey,
   saveAntigravityKey,
   setAntigravityUseFor,
+  setContinueInterruptedChats,
   setKeepAwake,
 } from '../../api/agentSettingsRepository';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
@@ -12,49 +13,53 @@ import type { AgentSettings } from '../../protocol/dto/agentSettings';
 import { setPreviewsAllowed } from '../../api/previewRepository';
 import {
   antigravityKeyCapability,
+  continueInterruptedChatsCapability,
   keepAwakeCapability,
   previewsSettingCapability,
+  previewsStrictCapability,
+  type AgentVersionInfo,
 } from '../../protocol/dto/agentVersion';
 import { unreachablePoll } from '../../voice/useVoiceStatus';
 
 /** Re-probed no more often than this: a capability only moves on an agent update. */
 const CAPABILITIES_STALE_MS = 5 * 60_000;
 
-/** `capabilities.agent_settings.keep_awake`, from the cached `/api/version` probe. */
-export function useKeepAwakeCapability(agentId: string) {
+/** One capability from the cached `/api/version` probe. */
+function useCapability(agentId: string, select: (info: AgentVersionInfo) => boolean) {
   return useQuery({
     queryKey: queryKeys.agentCapabilities(agentId),
     queryFn: () => fetchAgentCapabilities(agentId),
     staleTime: CAPABILITIES_STALE_MS,
-    select: keepAwakeCapability,
+    select,
     // Nothing tells a failed probe that the agent is back: ask again by itself.
     refetchInterval: (query) => unreachablePoll(query.state),
     meta: { silent: true },
   });
 }
 
+/** `capabilities.agent_settings.keep_awake`. */
+export function useKeepAwakeCapability(agentId: string) {
+  return useCapability(agentId, keepAwakeCapability);
+}
+
 /** `capabilities.agent_settings.antigravity_key` with the `antigravity` CLI installed. */
 export function useAntigravityKeyCapability(agentId: string) {
-  return useQuery({
-    queryKey: queryKeys.agentCapabilities(agentId),
-    queryFn: () => fetchAgentCapabilities(agentId),
-    staleTime: CAPABILITIES_STALE_MS,
-    select: antigravityKeyCapability,
-    refetchInterval: (query) => unreachablePoll(query.state),
-    meta: { silent: true },
-  });
+  return useCapability(agentId, antigravityKeyCapability);
 }
 
 /** `capabilities.agent_settings.previews`: the agent has the "Allow previews" switch. */
 export function usePreviewsSettingCapability(agentId: string) {
-  return useQuery({
-    queryKey: queryKeys.agentCapabilities(agentId),
-    queryFn: () => fetchAgentCapabilities(agentId),
-    staleTime: CAPABILITIES_STALE_MS,
-    select: previewsSettingCapability,
-    refetchInterval: (query) => unreachablePoll(query.state),
-    meta: { silent: true },
-  });
+  return useCapability(agentId, previewsSettingCapability);
+}
+
+/** `capabilities.agent_settings.previews_strict`: the user can allow previews in strict mode. */
+export function usePreviewsStrictCapability(agentId: string) {
+  return useCapability(agentId, previewsStrictCapability);
+}
+
+/** `capabilities.agent_settings.continue_interrupted_chats`. */
+export function useContinueInterruptedChatsCapability(agentId: string) {
+  return useCapability(agentId, continueInterruptedChatsCapability);
 }
 
 /**
@@ -109,6 +114,13 @@ export function usePreviewsAllowedSetting(agentId: string) {
 /** Turns keep-awake on or off on the agent. */
 export function useKeepAwakeSetting(agentId: string) {
   return useAgentSettingsWrite(agentId, (enabled: boolean) => setKeepAwake(agentId, enabled));
+}
+
+/** Chats whose turn a restart of the agent cut continue by themselves, or wait. */
+export function useContinueInterruptedChatsSetting(agentId: string) {
+  return useAgentSettingsWrite(agentId, (enabled: boolean) =>
+    setContinueInterruptedChats(agentId, enabled),
+  );
 }
 
 /**

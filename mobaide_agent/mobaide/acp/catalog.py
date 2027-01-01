@@ -188,7 +188,10 @@ class ChatCatalog:
                     f"{spec.display_name} is not signed in on the PC. "
                     "Start a new chat session to sign in.",
                 )
-            return ChatCatalogError(400 if exc.code == ERR_INVALID_PARAMS else 502, exc.message)
+            # The message can be a generic JSON-RPC line; ``details`` has the reason.
+            details = exc.data.get("details") if isinstance(exc.data, dict) else None
+            reason = details if isinstance(details, str) and details.strip() else exc.message
+            return ChatCatalogError(400 if exc.code == ERR_INVALID_PARAMS else 502, reason)
         await self._drop(kind)
         return ChatCatalogError(502, str(exc) or "The agent did not answer")
 

@@ -79,7 +79,8 @@ class ResetPasswordFailure(val reason: ResetPasswordError) : Exception(
  * How the server should process a self-delete request.
  *
  * [Scheduled] (default) writes a 14-day soft-delete; the user can cancel
- * within the grace window by signing back in or clicking the email link.
+ * within the grace window from the banner after a new sign-in, or with the email
+ * link. A new sign-in alone does not cancel it.
  * [Immediate] cascades the purge now — no grace, no recovery.
  */
 enum class DeletionMode(val wire: String) {
@@ -318,27 +319,25 @@ class AuthRepository(
     fun getUserEmail(): String? = userIdentityStore.getUserEmail()
 
     /**
-     * Full logout: clears user identity AND agent-connection tokens.
+     * Full logout: clears user identity AND agent-connection tokens. The
+     * secure channel keys of the account stay for its next sign-in.
      */
     fun userLogout() {
-        // After an account deletion that the user asked for here, the relay can
-        // close the session before this call. The user ID that the request
-        // kept is then the only one.
-        val remembered = secureChannelKeys?.takeAccountForDeletion()
-        val userId = userIdentityStore.getUserId() ?: remembered
         sessionManager.userLogout()
-        forgetSecureChannelKeys(userId)
     }
 
     /**
-     * Only a sign-out or an account deletion that the user asked for on this
-     * device deletes the device key and the pinned agent keys of the account.
-     * A session that the server ended does not come here, so it keeps them.
-     * After the sign-out, so that nothing uses the keys in between.
+     * The logout after the server accepted the account deletion that the user
+     * asked for on this device. Nothing else deletes the device key and the
+     * pinned agent keys of an account.
      */
-    private fun forgetSecureChannelKeys(userId: String?) {
-        if (userId.isNullOrEmpty()) return
-        secureChannelKeys?.deleteAccountKeys(userId)
+    fun logoutDeletedAccount() {
+        // The relay can close the session before this call: the user ID that
+        // the request kept is then the only one.
+        val userId = secureChannelKeys?.takeAccountForDeletion() ?: userIdentityStore.getUserId()
+        // First, so that nothing uses the keys in between.
+        sessionManager.userLogout()
+        if (!userId.isNullOrEmpty()) secureChannelKeys?.deleteAccountKeys(userId)
     }
 
     /**
@@ -347,16 +346,6 @@ class AuthRepository(
      */
     fun disconnectAgent() {
         sessionManager.agentDisconnect()
-    }
-
-    /**
-     * Force full logout via [SessionManager.forceLogout] so token clearing
-     * and the state-flip happen atomically.
-     */
-    fun logout() {
-        val userId = userIdentityStore.getUserId()
-        sessionManager.forceLogout()
-        forgetSecureChannelKeys(userId)
     }
 
     fun isLoggedIn(): Boolean = sessionManager.isLoggedIn()

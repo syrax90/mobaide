@@ -56,6 +56,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/settings/continue_interrupted_chats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Continue Interrupted Chats */
+        put: operations["put_continue_interrupted_chats_api_agent_settings_continue_interrupted_chats_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/settings/keep_awake": {
         parameters: {
             query?: never;
@@ -1490,10 +1507,12 @@ export interface components {
          * @description ``GET /api/agent/settings``, every settings write, and the
          *     ``agent_settings.changed`` event payload. ``antigravity`` is null on
          *     an agent without the key store, ``previews`` on an agent without
-         *     dev-server previews.
+         *     dev-server previews, ``continue_interrupted_chats`` on an agent that does
+         *     not reopen chats (``RESTORE_CHAT_SESSIONS=false``).
          */
         AgentSettingsResponse: {
             antigravity?: components["schemas"]["AntigravityKeyStatus"] | null;
+            continue_interrupted_chats?: components["schemas"]["ContinueInterruptedChatsStatus"] | null;
             keep_awake: components["schemas"]["KeepAwakeStatus"];
             previews?: components["schemas"]["PreviewsSettingsStatus"] | null;
         };
@@ -1516,6 +1535,7 @@ export interface components {
          */
         AntigravityKeySaveResponse: {
             antigravity?: components["schemas"]["AntigravityKeyStatus"] | null;
+            continue_interrupted_chats?: components["schemas"]["ContinueInterruptedChatsStatus"] | null;
             keep_awake: components["schemas"]["KeepAwakeStatus"];
             /** Note */
             note?: string | null;
@@ -2168,6 +2188,25 @@ export interface components {
             sandbox: "read-only" | "workspace-write" | "danger-full-access";
         };
         /**
+         * ContinueInterruptedChatsRequest
+         * @description ``PUT /api/agent/settings/continue_interrupted_chats``: after a short
+         *     restart of the agent, a chat whose turn was cut sends one message to
+         *     continue it, or waits for the user.
+         */
+        ContinueInterruptedChatsRequest: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /**
+         * ContinueInterruptedChatsStatus
+         * @description The "Continue interrupted chats after a restart" switch. Off by default:
+         *     a continue uses tokens, and a command that was cut can run again.
+         */
+        ContinueInterruptedChatsStatus: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /**
          * CopilotOptionsModel
          * @description Wire DTO for GitHub Copilot CLI launch options (see :class:`CopilotOptions`).
          */
@@ -2181,6 +2220,8 @@ export interface components {
             base_branch?: string | null;
             /** Branch Name */
             branch_name?: string | null;
+            /** Fusion Tier */
+            fusion_tier?: ("standard" | "high" | "max") | null;
             /**
              * Sandbox
              * @default false
@@ -2261,6 +2302,8 @@ export interface components {
             resolved_command?: string | null;
             /** Resolved Name */
             resolved_name?: string | null;
+            /** Rich Answers */
+            rich_answers?: boolean | null;
             /**
              * Rows
              * @default 24
@@ -3493,16 +3536,25 @@ export interface components {
         /**
          * PreviewsSettingsRequest
          * @description ``PUT /api/agent/settings/previews``: allow dev-server previews on this
-         *     computer, or turn them off and close every open preview.
+         *     computer, or turn them off and close every open preview. In strict mode,
+         *     ``allowed: true`` needs ``accept_unencrypted: true``: the user accepts that
+         *     preview pages pass the relay without end-to-end encryption.
          */
         PreviewsSettingsRequest: {
+            /**
+             * Accept Unencrypted
+             * @default false
+             */
+            accept_unencrypted: boolean;
             /** Allowed */
             allowed: boolean;
         };
         /**
          * PreviewsSettingsStatus
-         * @description The "Allow previews" switch. On by default: each grant still needs
-         *     an explicit user action for its port.
+         * @description The "Allow previews" switch, with the value of the current mode. In
+         *     compatible mode it is on by default: each grant still needs an explicit
+         *     user action for its port. In strict mode it is off until the user accepts
+         *     that preview pages are not end-to-end encrypted.
          */
         PreviewsSettingsStatus: {
             /** Allowed */
@@ -4095,6 +4147,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["AntigravityUseForRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSettingsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_continue_interrupted_chats_api_agent_settings_continue_interrupted_chats_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContinueInterruptedChatsRequest"];
             };
         };
         responses: {

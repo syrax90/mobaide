@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -150,7 +151,8 @@ fun GraceBannerSection(
         }
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "Final purge on $scheduledFor. Sign in cancels at any time during the grace window.",
+            text = "Final purge on ${relayDateTime(LocalContext.current, scheduledFor)}. " +
+                "Cancel any time before then to keep your account.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onErrorContainer,
         )

@@ -65,7 +65,7 @@ class SecureChannelLifecycle(
         scope.launch {
             sessionManager.authState.collect { state ->
                 if (state != SessionManager.AuthState.FullyConnected) requestChannels.close()
-                if (sessionManager.isUserAuthenticated()) manager.load()
+                if (sessionManager.isUserAuthenticated()) manager.load() else manager.signedOut()
             }
         }
     }

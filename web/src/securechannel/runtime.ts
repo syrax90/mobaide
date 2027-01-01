@@ -10,11 +10,11 @@
  * - Keys that cannot be read, keys that are not loaded yet, no account, and an
  *   ID that is not valid also mean "open nothing", each with its own reason.
  * - Nothing from the relay deletes a key. Only `deleteAccountKeys` does, and
- *   only the user's own sign-out or account deletion calls it.
+ *   only an account deletion that the user asked for here calls it. A sign-out
+ *   keeps the keys for the next sign-in to that account.
  *
  * The module knows nothing about the session store. `install.ts` gives it the
- * account, so the session store can call `deleteAccountKeys` without an import
- * cycle.
+ * account.
  */
 import { create } from 'zustand';
 import { isValidAgentId, isValidUserId } from '../protocol/ids';
@@ -201,7 +201,7 @@ export function isSecureChannelInstalled(): boolean {
 // Only the newest load of the keys may write the store.
 let loadGeneration = 0;
 // Deletions, the making of a device key and the writing of a pin run one
-// after the other, so a sign-out never races a key back into the store.
+// after the other, so an account deletion never races a key back into the store.
 let keyOps: Promise<unknown> = Promise.resolve();
 // Moves when the user deletes the keys of an account. Work that started
 // before must not write a key of that account after.
@@ -333,9 +333,9 @@ function forgetAccount(userId: string): void {
  * Nothing but `deleteAccountKeys` removes a pin of the signed-in account, and
  * that forgets it here first, so "gone" means that the store lost it.
  *
- * A pin of another account that is gone was deleted by that account's
- * sign-out in another tab. It is forgotten. (A store that lost everything is
- * found by the key store itself, which then rejects every call.)
+ * A pin of another account that is gone was deleted in another tab, with that
+ * account. It is forgotten. (A store that lost everything is found by the key
+ * store itself, which then rejects every call.)
  */
 function lostPin(pins: readonly DevicePin[], agentId: string | null, userId: string): boolean {
   let lost = false;
@@ -682,9 +682,9 @@ export async function reloadAccountKeys(): Promise<void> {
 }
 
 /**
- * The user signed out here, or deleted the account here: the device key and
- * the pinned agent keys of that account go. Nothing else calls this: not an
- * expired session, not a close code, not a message from the server.
+ * The user deleted the account here: the device key and the pinned agent keys of
+ * that account go. Nothing else calls this: not a sign-out, not an expired
+ * session, not a close code, not a message from the server.
  *
  * The marker is written first and removed only after a read showed that the
  * keys are gone, so a deletion that fails is finished at the next start.
@@ -790,7 +790,7 @@ export async function resolveAgentSecurity(agentId: string): Promise<AgentSecuri
 /**
  * The device key of the signed-in account, for the enrolment connection. It
  * only reads: sign-in and startup make the key, and an enrolment that finds
- * none fails. So a sign-out during an enrolment cannot bring a key back.
+ * none fails. So an account deletion during an enrolment cannot bring a key back.
  */
 export async function accountDeviceKey(): Promise<
   | { kind: 'ready'; userId: string; deviceKey: X25519KeyPair; store: SecureChannelKeyStore }
@@ -913,7 +913,7 @@ export async function pinEnrolledAgent(
     if (!stillThisAccount()) return 'signedOut' as const;
     try {
       // One transaction checks the device key and writes the pin, so a
-      // sign-out in another tab cannot leave a pin without its key.
+      // deletion in another tab cannot leave a pin without its key.
       await store.pinAgentKeyForDevice(userId, agentId, key, deviceKey.publicKey, replace);
       return 'pinned' as const;
     } catch {

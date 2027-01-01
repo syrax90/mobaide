@@ -1,7 +1,7 @@
 """Pure-function tests for the ACP → chat wire conversions: text and diff
-caps, content parts, tool merges, config options, plans, usage, permission
-options, elicitation forms, terminal output, Antigravity's command results
-and Codex thread status."""
+caps, content parts, tool merges, config options, plans, usage, plan limits,
+permission options, elicitation forms, terminal output, Antigravity's command
+results and Codex thread status."""
 from __future__ import annotations
 
 import pytest
@@ -1175,6 +1175,175 @@ class TestUsage:
             "size": 100,
             "cost": {"amount": 1.0, "currency": "USD"},
         }
+
+
+class TestPlanUsage:
+    def test_reads_claudes_plan_and_its_weekly_limit_of_one_model(self):
+        snapshot = {
+            "pools": [
+                {
+                    "poolId": "plan",
+                    "label": "Plan usage",
+                    "url": "https://claude.ai/settings/usage",
+                    "state": "available",
+                    "meters": [
+                        {
+                            "meterId": "seven_day",
+                            "label": "Weekly limit",
+                            "usedPercent": 67.2,
+                            "window": "P7D",
+                            "resetsAt": "2026-12-27T13:00:00.000Z",
+                        },
+                        {
+                            "meterId": "five_hour",
+                            "label": "5-hour limit",
+                            "usedPercent": 91,
+                            "window": "PT5H",
+                            "resetsAt": "2026-12-24T19:00:00+02:00",
+                            "status": "ok",
+                        },
+                    ],
+                },
+                {
+                    "poolId": "seven_day_opus",
+                    "label": "Opus weekly",
+                    "meters": [{"meterId": "seven_day", "label": "Weekly limit", "usedPercent": 0, "window": "P7D"}],
+                },
+                {"poolId": "extra_usage", "label": "Extra usage", "state": "unavailable", "meters": []},
+            ]
+        }
+
+        assert nz.plan_usage(snapshot) == [
+            {
+                "label": "5-hour limit",
+                "percent": 91,
+                "window_minutes": 300,
+                "level": "warning",
+                "resets_at": "2026-12-24T17:00:00+00:00",
+            },
+            {
+                "label": "Weekly limit",
+                "percent": 67,
+                "window_minutes": 10080,
+                "level": "ok",
+                "resets_at": "2026-12-27T13:00:00+00:00",
+            },
+            {"label": "Opus weekly", "percent": 0, "window_minutes": 10080, "level": "ok"},
+        ]
+
+    def test_names_codexs_limits_by_their_window_and_drops_the_credit_balance(self):
+        snapshot = {
+            "pools": [
+                {
+                    "poolId": "codex",
+                    "meters": [{"meterId": "primary", "label": "Weekly limit", "usedPercent": 31, "window": "P7D"}],
+                },
+                {
+                    "poolId": "codex_spark",
+                    "label": "GPT-5.3-Codex-Spark",
+                    "meters": [{"meterId": "primary", "label": "5h limit", "usedPercent": 4, "window": "PT300M"}],
+                },
+                {
+                    "poolId": "credits",
+                    "label": "Credits",
+                    "meters": [{"meterId": "balance", "remaining": 0, "unit": "credits", "status": "exceeded"}],
+                },
+            ]
+        }
+
+        meters = nz.plan_usage(snapshot)
+
+        assert meters is not None
+        assert [(m["label"], m["window_minutes"]) for m in meters] == [
+            ("GPT-5.3-Codex-Spark · 5-hour limit", 300),
+            ("Weekly limit", 10080),
+        ]
+
+    def test_the_limit_of_one_model_keeps_its_name_when_the_plan_reports_no_percent(self):
+        """Claude Code sends the percent of a window only with a warning, and no
+        pool for a plan it knows nothing about: the user must not read the Opus
+        limit as the limit of the whole plan."""
+        snapshot = {
+            "pools": [
+                {
+                    "poolId": "plan",
+                    "label": "Plan usage",
+                    "meters": [{"meterId": "five_hour", "label": "5-hour limit", "window": "PT5H", "status": "ok"}],
+                },
+                {
+                    "poolId": "seven_day_opus",
+                    "label": "Opus weekly",
+                    "meters": [
+                        {
+                            "meterId": "seven_day",
+                            "label": "Weekly limit",
+                            "usedPercent": 90,
+                            "window": "P7D",
+                            "status": "warning",
+                        }
+                    ],
+                },
+            ]
+        }
+
+        for pools in (snapshot["pools"], snapshot["pools"][1:]):
+            meters = nz.plan_usage({"pools": pools})
+
+            assert meters is not None
+            assert [m["label"] for m in meters] == ["Opus weekly"]
+
+    @pytest.mark.parametrize(
+        ("used", "status", "level"),
+        [
+            (79.4, None, "ok"),
+            (80, "ok", "warning"),
+            (95, "ok", "danger"),
+            (10, "warning", "warning"),
+            (10, "exceeded", "danger"),
+        ],
+    )
+    def test_the_adapters_status_only_raises_the_level(self, used, status, level):
+        meter = {"usedPercent": used, "window": "PT5H", **({"status": status} if status else {})}
+
+        meters = nz.plan_usage({"pools": [{"poolId": "plan", "meters": [meter]}]})
+
+        assert meters is not None
+        assert [m["level"] for m in meters] == [level]
+
+    @pytest.mark.parametrize("snapshot", [None, [], "pools", {}, {"pools": None}, {"pools": {"meters": []}}])
+    def test_a_malformed_snapshot_is_none_and_an_empty_one_has_no_limits(self, snapshot):
+        assert nz.plan_usage(snapshot) is None
+        assert nz.plan_usage({"pools": []}) == []
+
+    def test_a_hostile_snapshot_is_bounded_and_unreadable_meters_are_dropped(self):
+        good = {"usedPercent": 10**400, "window": "PT5H", "resetsAt": "soon"}
+        unreadable = [
+            None,
+            "meter",
+            {"window": "PT5H"},
+            {"usedPercent": True, "window": "PT5H"},
+            {"usedPercent": "50", "window": "PT5H"},
+            {"usedPercent": float("nan"), "window": "PT5H"},
+            {"usedPercent": 50},
+            {"usedPercent": 50, "window": 300},
+            {"usedPercent": 50, "window": "5 hours"},
+            {"usedPercent": 50, "window": "PT0S"},
+            {"usedPercent": 50, "window": "P" + "9" * 5000 + "D"},
+        ]
+
+        assert nz.plan_usage({"pools": [None, {"meters": 3}, {"meters": [*unreadable, good]}]}) == [
+            {"label": "5-hour limit", "percent": 100, "window_minutes": 300, "level": "danger"}
+        ]
+
+        pool = {"label": "Long\n\x1b[31mname " * 500, "meters": [{**good, "usedPercent": -5}] * 500}
+        meters = nz.plan_usage({"pools": [pool] * 500})
+
+        assert meters is not None
+        assert len(meters) == nz.PLAN_METERS_MAX
+        for meter in meters:
+            assert meter["percent"] == 0
+            assert len(meter["label"]) <= nz.PLAN_LABEL_MAX
+            assert meter["label"].isprintable()
 
 
 class TestPermissionOptions:

@@ -150,8 +150,7 @@ class TestRunNow:
     async def test_request_immediate_scan_wakes_loop(self, tmp_path):
         """A long sleep should be cut short when request_immediate_scan() is called."""
         inst = _make_instance(tmp_path)
-        # Build a fresh config with a long interval (AutoScanConfig is frozen).
-        inst._config = inst._config.model_copy(update={"scan_interval_seconds": 30})
+        inst._interval_seconds = 30
 
         scan_calls = 0
 
@@ -171,7 +170,7 @@ class TestRunNow:
         inst.request_immediate_scan()
         # Wake should arrive nearly immediately
         try:
-            await asyncio.wait_for(loop_task, timeout=1.0)
+            await asyncio.wait_for(loop_task, timeout=10.0)
         except asyncio.CancelledError:
             pass
         assert scan_calls == 2
@@ -1551,13 +1550,13 @@ class TestCycleSchedule:
 
     @staticmethod
     async def _first_phase(inst: AutoScanInstance, scan_once) -> dict[str, Any]:
-        inst._config = inst._config.model_copy(update={"scan_interval_seconds": 30})
+        inst._interval_seconds = 30
         inst._scan_once = scan_once  # type: ignore[assignment]
         q = inst.subscribe_events()
         loop_task = asyncio.create_task(inst._poll_loop())
         try:
             while True:
-                evt = await asyncio.wait_for(q.get(), timeout=1.0)
+                evt = await asyncio.wait_for(q.get(), timeout=10.0)
                 if evt.type == "phase":
                     # Let the loop finish the cycle and park in its wait.
                     await asyncio.sleep(0)

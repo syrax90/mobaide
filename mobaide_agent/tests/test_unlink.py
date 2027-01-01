@@ -322,7 +322,7 @@ class TestUninstallOrderWiring:
         """Records the removals; none runs."""
         removals: list[tuple] = []
 
-        async def handle(removed_prefix, *, installed, voice=None) -> None:
+        async def handle(removed_prefix, *, installed, voice=None, chat_records=None) -> None:
             removals.append((removed_prefix, installed))
 
         monkeypatch.setattr(self_uninstall, "handle_uninstall_request", handle)

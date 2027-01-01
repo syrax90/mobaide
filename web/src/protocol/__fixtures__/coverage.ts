@@ -61,8 +61,8 @@ const OWNER = {
    * here too, as do the transcript cleanup request and response;
    * `VoiceStatusResponse` also rides the `voice.changed` event and keeps its
    * Zod mirror. The keep-awake write body `KeepAwakeSettingsRequest` is
-   * REST-only too, as is the Antigravity key switches body
-   * `AntigravityUseForRequest`; `AgentSettingsResponse` also rides
+   * REST-only too, as are `ContinueInterruptedChatsRequest` and the
+   * Antigravity key switches body `AntigravityUseForRequest`; `AgentSettingsResponse` also rides
    * `agent_settings.changed` and keeps its Zod mirror, and
    * `AntigravityKeySaveResponse` extends that mirror with `note`.
    */
@@ -89,6 +89,7 @@ const OWNER = {
 /** Fixture files this milestone's tests read and assert. */
 export const COVERED_FIXTURES: readonly string[] = [
   'ansi/ansi_sgr.json',
+  'cards/actions.json',
   'frames/terminal_frames.json',
   'frames/autoscan_frames.json',
   'frames/chat_frames.json',
@@ -178,6 +179,7 @@ export const DEFERRED_FIXTURES: Readonly<Record<string, string>> = {
   'dto/agent/GitRebaseResponse.json': OWNER.generated,
   'dto/agent/GitStatusResponse.json': OWNER.generated,
   'dto/agent/KeepAwakeSettingsRequest.json': OWNER.generated,
+  'dto/agent/ContinueInterruptedChatsRequest.json': OWNER.generated,
   // REST-only bodies of dev-server previews; the answers keep Zod mirrors.
   'dto/agent/CreatePreviewRequest.json': OWNER.generated,
   'dto/agent/PreviewsSettingsRequest.json': OWNER.generated,
