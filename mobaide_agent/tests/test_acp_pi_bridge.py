@@ -1427,6 +1427,30 @@ NAMED_CALL = [
 ]
 
 
+def _shell_burst(call_id: str, *outputs: str) -> list[dict[str, Any]]:
+    """A command that starts and prints: Pi sends its whole output each time."""
+    return [
+        {"type": "tool_execution_start", "toolCallId": call_id, "toolName": "bash", "args": BASH},
+        *(
+            {
+                "type": "tool_execution_update",
+                "toolCallId": call_id,
+                "partialResult": {"content": [{"type": "text", "text": output}]},
+            }
+            for output in outputs
+        ),
+    ]
+
+
+def _live_output(client: BridgeClient) -> list[tuple[str, str]]:
+    """The output of the shell calls so far: (tool call id, text)."""
+    return [
+        (update["toolCallId"], update["_meta"]["terminal_output"]["data"])
+        for update in client.of_kind("tool_call_update")
+        if "_meta" in update
+    ]
+
+
 def _text(kind: str, text: str, message_id: str) -> dict[str, Any]:
     return {
         "sessionUpdate": kind,
@@ -1487,6 +1511,48 @@ class TestPrompt:
         assert client.pi_commands("prompt") == [
             {"type": "prompt", "message": "list the files\nof this folder"}
         ]
+
+    async def test_the_last_output_of_a_burst_arrives_while_the_command_is_silent(
+        self, bridge, work
+    ):
+        """Pi sends nothing more until the command prints again, so an update
+        the rate limit only dropped left an old line on the screen."""
+        events = [AGENT_START, *_shell_burst("t1", "step 1\n", "step 1\nstep 2\n")]
+        client = await bridge(turns={"build": {"events": events, "hold": True}})
+        session_id = await client.new_session(work)
+
+        client.prompt(session_id, "build")
+        while len(_live_output(client)) < 2:
+            await client.update("tool_call_update")
+
+        assert [text for _, text in _live_output(client)] == ["step 1\n", "step 1\nstep 2\n"]
+
+    async def test_output_that_still_waits_when_its_command_ends_is_dropped(self, bridge, work):
+        """Sent after the result, it would put the old output back on a
+        finished command."""
+        ended = {
+            "type": "tool_execution_end",
+            "toolCallId": "t1",
+            "isError": False,
+            "result": {"structuredContent": {"output": "a\nb\nc\n", "exit_code": 0}},
+        }
+        events = [
+            AGENT_START,
+            *_shell_burst("t1", "a\n", "a\nb\n"),
+            ended,
+            *_shell_burst("t2", "x\n", "x\ny\n"),
+        ]
+        client = await bridge(turns={"build": {"events": events, "hold": True}})
+        session_id = await client.new_session(work)
+
+        client.prompt(session_id, "build")
+        # The wait of the second command began later, so the one of the first
+        # is over too once this output is in.
+        while "x\ny\n" not in [text for _, text in _live_output(client)]:
+            await client.update("tool_call_update")
+
+        first = client.of_kind("tool_call")[0]["toolCallId"]
+        assert [text for tool_id, text in _live_output(client) if tool_id == first][-1] == "a\nb\nc\n"
 
     async def test_only_the_first_message_names_the_session(self, bridge, work):
         client = await bridge(turns={"hello": {"events": _says("Hi")}})
