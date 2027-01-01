@@ -73,8 +73,9 @@ enum InvalidationReason: Equatable, Sendable {
 ///   carry non-expiring relay tokens, so sign-out must not leave them behind.
 /// - Only `.tokenRejected` / `.accountRemoved` emit on `sessionEvents`
 ///   (replay-1 so a pre-subscription invalidation is still delivered);
-///   `.manual` is silent. `markUserLoggedIn` clears the replay cache so a
-///   stale rejection cannot re-fire after a successful re-login.
+///   `.manual` is silent, and so is `.accountRemoved` while the user's own
+///   deletion request is in flight. `markUserLoggedIn` clears the replay
+///   cache so a stale rejection cannot re-fire after a successful re-login.
 /// - The secure channel keys of an account (its device key and its pinned
 ///   agent keys) are deleted only by `logoutDeletedAccount`, the end of an
 ///   account deletion on this device. A sign-out, a rejected token, a removed
@@ -112,6 +113,7 @@ actor SessionManager {
     private var state: AuthState
     private var inFlightRefresh: Task<RefreshResult, Never>?
     private var refreshGeneration = 0
+    private var ownDeletionInFlight = false
 
     init(
         tokenStore: TokenStore,
@@ -176,7 +178,15 @@ actor SessionManager {
         persist()
         secureChannelKeys?.ensureDeviceKey(userId: userId)
         sessionEventsBroadcaster.clearReplay()
+        ownDeletionInFlight = false
         setState(.userOnly)
+    }
+
+    /// Marks that the user asked on this device to delete the account. The relay
+    /// closes the user socket with 4010 before it answers that request, so the
+    /// close must not read as a removal by an administrator.
+    func setOwnDeletionInFlight(_ inFlight: Bool) {
+        ownDeletionInFlight = inFlight
     }
 
     /// Makes the device key of the signed-in account when it has none: an
@@ -268,6 +278,8 @@ actor SessionManager {
         setState(.unauthenticated)
         cancelInFlightRefresh()
         switch reason {
+        case .accountRemoved where ownDeletionInFlight:
+            break
         case .tokenRejected, .accountRemoved:
             sessionEventsBroadcaster.emit(reason)
         case .manual:

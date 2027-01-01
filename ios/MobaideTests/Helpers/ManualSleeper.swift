@@ -1,4 +1,5 @@
 import Foundation
+import XCTest
 @testable import Mobaide
 
 /// A `Sleeper` whose `sleep(for:)` blocks until the test calls `release()`, so
@@ -21,6 +22,18 @@ final class ManualSleeper: Sleeper, @unchecked Sendable {
     /// hasn't been scheduled yet", since a `tick()` fired into an empty
     /// `waiters` resumes nothing and is silently lost.
     var isWaiting: Bool { lock.withLock { !waiters.isEmpty } }
+
+    /// Waits until the loop under test blocks in `sleep`, so the next `tick()`
+    /// is not lost and what the previous one changed is visible.
+    func waitForSleep(file: StaticString = #filePath, line: UInt = #line) async {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !isWaiting {
+            guard ContinuousClock.now < deadline else {
+                return XCTFail("nothing sleeps", file: file, line: line)
+            }
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+    }
 
     func sleep(for duration: Duration) async throws {
         lock.withLock { recorded.append(duration) }

@@ -57,6 +57,17 @@ final class LoginModelTests: XCTestCase {
         XCTAssertEqual(state, .userOnly)
     }
 
+    func testNetworkFailureShowsTheSystemTextAfterThePrefix() async {
+        StubURLProtocol.enqueueFailure(.offline)
+        let model = makeModel()
+        model.email = "user@example.com"
+        model.password = "pw"
+
+        await model.loginWithPassword()
+
+        XCTAssertEqual(model.error, "Login failed: The Internet connection appears to be offline.")
+    }
+
     func testVerificationRequired403RoutesToVerifyEmail() async throws {
         StubURLProtocol.enqueue(status: 403, body: """
         {"detail":{"error":"verification_required","email":"pending@example.com"}}
@@ -95,6 +106,45 @@ final class LoginModelTests: XCTestCase {
 
         let observeTask = Task { await model.observeSessionEvents() }
         defer { observeTask.cancel() }
+
+        let message = try await messages.next()
+        XCTAssertEqual(message, "Your session has expired. Please sign in again.")
+    }
+
+    func testReturnToTheScreenDoesNotRepeatTheSessionExpiry() async throws {
+        let session = SessionHarness(userLoggedIn: true)
+        harness = RepositoryHarness(session: session)
+        let model = makeModel()
+        let messages = StreamCollector(model.messages())
+        await session.sessionManager.invalidateUserSession(.tokenRejected)
+        let firstVisit = Task { await model.observeSessionEvents() }
+        _ = try await messages.next()
+        firstVisit.cancel()
+        await firstVisit.value
+
+        let secondVisit = Task { await model.observeSessionEvents() }
+        defer { secondVisit.cancel() }
+
+        let silent = await messages.expectNoElement()
+        XCTAssertTrue(silent, "the replayed expiry is announced once for each sign-in screen")
+    }
+
+    func testACancelledVisitDoesNotUseUpTheAnnouncement() async throws {
+        let session = SessionHarness(userLoggedIn: true)
+        harness = RepositoryHarness(session: session)
+        let model = makeModel()
+        let messages = StreamCollector(model.messages())
+        await session.sessionManager.invalidateUserSession(.tokenRejected)
+        // Cancelled before the main actor can start it; the stream still hands
+        // out the buffered replay.
+        let cancelledVisit = Task { await model.observeSessionEvents() }
+        cancelledVisit.cancel()
+        await cancelledVisit.value
+        let silent = await messages.expectNoElement()
+        XCTAssertTrue(silent, "nobody watches a cancelled visit")
+
+        let nextVisit = Task { await model.observeSessionEvents() }
+        defer { nextVisit.cancel() }
 
         let message = try await messages.next()
         XCTAssertEqual(message, "Your session has expired. Please sign in again.")

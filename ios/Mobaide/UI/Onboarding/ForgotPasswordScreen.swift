@@ -121,12 +121,18 @@ final class ForgotPasswordModel {
 
     private let authRepository: AuthRepository
     private let sleeper: any Sleeper
+    private let now: () -> ContinuousClock.Instant
     private let codeSentBroadcaster = Broadcaster<String>(replay: .none)
     private let messageBroadcaster = Broadcaster<String>(replay: .none)
 
-    init(authRepository: AuthRepository, sleeper: any Sleeper = ContinuousSleeper()) {
+    init(
+        authRepository: AuthRepository,
+        sleeper: any Sleeper = ContinuousSleeper(),
+        now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }
+    ) {
         self.authRepository = authRepository
         self.sleeper = sleeper
+        self.now = now
     }
 
     /// Emits the trimmed email the code was requested for.
@@ -163,18 +169,22 @@ final class ForgotPasswordModel {
         cooldownTask?.cancel()
         guard seconds > 0 else { return }
         cooldownSeconds = seconds
+        // iOS suspends the app while the user reads the mail, and no tick runs
+        // then, so the count follows a deadline.
+        let deadline = now() + .seconds(seconds)
         cooldownTask = Task { [weak self, sleeper] in
             while !Task.isCancelled {
                 guard (try? await sleeper.sleep(for: .seconds(1))) != nil else { return }
                 guard let self, !Task.isCancelled else { return }
-                self.cooldownSeconds -= 1
+                let left = Int(((deadline - self.now()) / .seconds(1)).rounded(.up))
+                self.cooldownSeconds = max(0, min(self.cooldownSeconds - 1, left))
                 if self.cooldownSeconds <= 0 { return }
             }
         }
     }
 
     private func describe(_ error: any Error) -> String {
-        (error as? APIError)?.description ?? String(describing: error)
+        (error as? APIError)?.description ?? ErrorText.message(for: error)
     }
 
     private func emitError(_ message: String) {
