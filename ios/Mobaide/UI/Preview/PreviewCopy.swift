@@ -60,6 +60,9 @@ enum PreviewCopy {
     /// `time` is a relative time such as "5 min ago" or "Just now".
     static func opened(_ time: String) -> String { "Opened \(time.prefix(1).lowercased())\(time.dropFirst())" }
 
+    /// A `String`: an integer in a `LocalizedStringKey` gets a group separator ("5 199").
+    static func openPortLabel(_ port: Int) -> String { "Open port \(port)" }
+
     static func stopLabel(_ port: Int) -> String { "Stop the preview of port \(port)" }
 
     static func stopFailed(_ port: Int) -> String { "Couldn’t stop the preview of port \(port). Try again." }

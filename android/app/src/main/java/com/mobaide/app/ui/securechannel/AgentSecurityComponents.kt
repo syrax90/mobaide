@@ -103,9 +103,10 @@ private fun StateIcon(state: AgentSecurityState, modifier: Modifier) {
 
 /**
  * The action that a state offers, or nothing: "Secure this computer" opens the
- * steps, and "Try again" reads the key store again. A device that is not
- * enrolled gets the approval of another device first, when [onGetApproval] is set.
- * [prominent] draws the action as a button, for a place where it is the main action.
+ * steps, and "Try again" reads the key store again. When [onGetApproval] is set,
+ * the approval of another device comes first, except for a changed key: that
+ * needs a pairing at the computer. [prominent] draws the first action as a
+ * button, for a place where it is the main action.
  */
 @Composable
 fun AgentSecurityAction(
@@ -128,16 +129,22 @@ fun AgentSecurityAction(
             prominent = prominent,
             modifier = modifier.testTag("agent_security_retry"),
         )
-        AgentSecurityState.NotEnrolled -> Column(
+        AgentSecurityState.NotEnrolled,
+        AgentSecurityState.OtherAccount,
+        is AgentSecurityState.DeviceRemoved,
+        is AgentSecurityState.ApprovalPending,
+        is AgentSecurityState.ApprovalNeedsUpdate,
+        is AgentSecurityState.ApprovalRefused,
+        -> Column(
             modifier = modifier,
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (onGetApproval != null) {
-                PixelButton(
+                SecurityButton(
                     text = SecureChannelCopy.GET_APPROVAL_ACTION,
                     onClick = onGetApproval,
-                    style = PixelButtonStyle.Primary,
+                    prominent = prominent || state == AgentSecurityState.NotEnrolled,
                     modifier = Modifier.testTag("agent_security_get_approval"),
                 )
             }
@@ -148,13 +155,7 @@ fun AgentSecurityAction(
                 modifier = Modifier.testTag("agent_security_secure"),
             )
         }
-        AgentSecurityState.OtherAccount,
-        is AgentSecurityState.DeviceRemoved,
-        is AgentSecurityState.ApprovalPending,
-        is AgentSecurityState.ApprovalNeedsUpdate,
-        is AgentSecurityState.ApprovalRefused,
-        is AgentSecurityState.KeyChanged,
-        -> SecurityButton(
+        is AgentSecurityState.KeyChanged -> SecurityButton(
             text = SecureChannelCopy.SECURE_ACTION,
             onClick = onSecure,
             prominent = prominent,

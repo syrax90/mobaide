@@ -69,6 +69,43 @@ class AgentSecurityComponentsTest {
         }
     }
 
+    /** A changed key needs a pairing at the computer: an approval does not carry the new key. */
+    @Test
+    fun aDeviceThatLostItsAccess_seesBothWaysIn_butOnlyTheCodeForAChangedKey() {
+        val pinned = SecureChannelSnapshot(ready = true, pins = mapOf("agent-1" to "aaaa bbbb"))
+        val removed = pinned.copy(removed = setOf("agent-1"))
+        val keyChanged = pinned.copy(keyChanged = setOf("agent-1"))
+        var snapshot by mutableStateOf(removed)
+        composeRule.setContent {
+            SecureChannelNotice(
+                state = snapshot.stateOf("agent-1", agentProtocolVersion = 9),
+                onSecure = { actions += "secure" },
+                onRetryKeys = { actions += "retry" },
+                onGetApproval = { actions += "approval" },
+            )
+        }
+
+        for (lost in listOf(
+            removed,
+            removed.copy(approvalPending = mapOf("agent-1" to "Pixel 8")),
+            SecureChannelSnapshot(ready = true, otherAccount = setOf("agent-1")),
+        )) {
+            snapshot = lost
+            composeRule.waitForIdle()
+            actions.clear()
+
+            composeRule.onNodeWithTag("agent_security_get_approval").performClick()
+            composeRule.onNodeWithTag("agent_security_secure").performClick()
+
+            assertEquals("$lost", listOf("approval", "secure"), actions)
+        }
+
+        snapshot = keyChanged
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("agent_security_get_approval").assertDoesNotExist()
+        composeRule.onNodeWithTag("agent_security_secure").assertExists()
+    }
+
     @Test
     fun theSteps_leadWithTheApproval_thenTheCommand_andTakeAPastedCode() {
         composeRule.setContent {

@@ -158,7 +158,7 @@ struct PreviewSheet: View {
         }
         .buttonStyle(PixelButtonStyle(size: .small))
         .disabled(busy)
-        .accessibilityLabel("Open port \(port)")
+        .accessibilityLabel(PreviewCopy.openPortLabel(port))
     }
 
     private func hint(_ text: String) -> some View {
