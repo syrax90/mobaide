@@ -105,12 +105,14 @@ are deferred (CLA-120).
   checks that `CentralAPI.listAgents` still lists it, then mints a token with
   `CentralAPI.getMobileTokens` and uses it once.
 
-iOS has no foreground-service equivalent. The events socket lives while the app
-runs, plus a ~30 s `beginBackgroundTask` grace (`AppLifecycleController`). Events
-missed while suspended are re-derived on foregrounding from a
-`GET /api/sessions` snapshot, whose `attention` field is stamped for this
-recovery. The reconcile posts instances this device has not shown and removes
-alerts whose attention is gone.
+iOS has no foreground-service equivalent. The events sockets live while the app
+runs, plus a ~25 s `beginBackgroundTask` grace (`AppLifecycleController`). At the
+end of the grace the app closes the user-events socket
+(`UserEventBus.suspend()`), so the relay sends the next alerts as APNs pushes at
+once; `resume()` opens it again on foregrounding. Events missed while suspended
+are re-derived on foregrounding from a `GET /api/sessions` snapshot, whose
+`attention` field is stamped for this recovery. The reconcile posts instances
+this device has not shown and removes alerts whose attention is gone.
 
 ### Which attention instance was already shown
 
