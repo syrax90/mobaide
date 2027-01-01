@@ -12,6 +12,7 @@ from mobaide.core.claude_launcher import (
     ClaudeOptions,
 )
 from mobaide.core.workspaces_config import WorkspaceConfig
+from tests.conftest import skip_if_not_linux
 
 
 def _make_workspace(path: str, *, key: str | None = None, conda: str | None = None) -> WorkspaceConfig:
@@ -240,6 +241,92 @@ async def test_mcp_json_written_when_key_present(tmp_path: Path):
     assert settings.exists()
     sdoc = json.loads(settings.read_text())
     assert sdoc["enabledPlugins"]["linear@claude-plugins-official"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+async def test_linear_server_joins_the_projects_own_mcp_json(tmp_path: Path, encoding):
+    """Every Claude start used to write a new ``.mcp.json`` with the Linear
+    server alone, so the user's other MCP servers were lost. Windows PowerShell
+    5.1 saves the file with a byte order mark."""
+    mcp = tmp_path / ".mcp.json"
+    doc = {
+        "note": "équipe données",
+        "mcpServers": {
+            "postgres": {"command": "npx", "args": ["-y", "pg-mcp"], "env": {"DB": "main"}},
+            "linear": {"type": "http", "url": "https://old.example", "headers": {}},
+        },
+    }
+    mcp.write_text(json.dumps(doc, ensure_ascii=False), encoding=encoding)
+    workspace = _make_workspace(str(tmp_path), key="lin_new")
+
+    spec = await ClaudeLauncher().build(workspace, ClaudeOptions())
+
+    linear = {
+        "type": "http",
+        "url": "https://mcp.linear.app/mcp",
+        "headers": {"Authorization": "Bearer lin_new"},
+    }
+    merged = json.loads(mcp.read_text(encoding="utf-8"))
+    assert merged == {**doc, "mcpServers": {**doc["mcpServers"], "linear": linear}}
+    assert str(mcp) in spec.created_files
+
+    # With the entry in place, the next start leaves the user's formatting alone.
+    reformatted = json.dumps(merged, indent=8).encode()
+    mcp.write_bytes(reformatted)
+    spec = await ClaudeLauncher().build(workspace, ClaudeOptions())
+    assert mcp.read_bytes() == reformatted
+    assert str(mcp) in spec.created_files
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        b'{"mcpServers": {"db": {"env": {"PW": "hunter2"}},}}',
+        b'["hunter2"]',
+        b'{"mcpServers": ["hunter2"]}',
+        b'{"mcpServers": {"db": {"env": {"PW": "hunter2 \xff"}}}}',
+    ],
+    ids=["not-json", "not-an-object", "servers-not-an-object", "not-utf-8"],
+)
+async def test_an_mcp_json_that_cannot_be_merged_is_left_as_it_is(
+    tmp_path: Path, caplog, content,
+):
+    """The session starts without the Linear server, and the log says so
+    without the Linear key or the secrets in the file."""
+    mcp = tmp_path / ".mcp.json"
+    mcp.write_bytes(content)
+
+    spec = await ClaudeLauncher().build(
+        _make_workspace(str(tmp_path), key="lin_secret"), ClaudeOptions(),
+    )
+
+    assert mcp.read_bytes() == content
+    assert str(mcp) not in spec.created_files
+    [warning] = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert str(mcp) in warning.getMessage()
+    assert "lin_secret" not in caplog.text
+    assert "hunter2" not in caplog.text
+
+
+@pytest.mark.asyncio
+@skip_if_not_linux
+async def test_linear_server_keeps_the_link_and_the_mode_of_mcp_json(tmp_path: Path):
+    """The file can hold secrets, and a dotfiles setup links it."""
+    shared = tmp_path / "dotfiles" / "mcp.json"
+    shared.parent.mkdir()
+    shared.write_text('{"mcpServers": {"db": {"command": "db-mcp"}}}')
+    shared.chmod(0o640)
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".mcp.json").symlink_to(shared)
+
+    await ClaudeLauncher().build(_make_workspace(str(project), key="lin_xyz"), ClaudeOptions())
+
+    assert (project / ".mcp.json").is_symlink()
+    assert set(json.loads(shared.read_text())["mcpServers"]) == {"db", "linear"}
+    assert shared.stat().st_mode & 0o777 == 0o640
 
 
 @pytest.mark.asyncio

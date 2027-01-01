@@ -833,3 +833,75 @@ class TestPosixNpmFallbacks:
 
         assert str(tmp_path / "data" / "fnm" / "aliases" / "default" / "bin" / "node") in fallbacks
         assert mise in fallbacks
+
+
+class TestCondaEnvBin:
+    """A workspace's conda env, given by name or path, on the session's PATH."""
+
+    @pytest.fixture
+    def conda(self, tmp_path, monkeypatch):
+        """A conda install with the envs ``ml`` and ``other``, next to plain
+        folders ``ml`` and ``stats`` that are no envs, on a Linux PC."""
+        monkeypatch.delenv("CONDA_PREFIX", raising=False)
+        monkeypatch.delenv("CONDA_ROOT", raising=False)
+        monkeypatch.setattr(cli_launcher.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(cli_launcher.Path, "home", classmethod(lambda cls: tmp_path))
+        root = tmp_path / "miniconda3"
+        for env in (root, root / "envs" / "ml", root / "envs" / "other"):
+            (env / "conda-meta").mkdir(parents=True)
+            (env / "bin").mkdir()
+        for name in ("ml", "stats"):
+            (tmp_path / name / "bin").mkdir(parents=True)
+        return root
+
+    @pytest.mark.parametrize("active", [".", "envs/other"], ids=["base", "other-env"])
+    def test_a_name_gives_the_env_of_the_active_install(self, conda, monkeypatch, active):
+        """With the base env active, the folder next to the install came back."""
+        monkeypatch.setenv("CONDA_PREFIX", str(conda / active))
+
+        assert cli_launcher.conda_env_bin("ml") == str(conda / "envs" / "ml" / "bin")
+
+    @pytest.mark.parametrize("base_active", [False, True], ids=["service", "base-active"])
+    def test_a_name_outside_the_active_install_comes_from_condas_list(
+        self, conda, tmp_path, monkeypatch, base_active,
+    ):
+        """A service has no ``CONDA_*`` variable, and conda puts the envs of an
+        install it cannot write to in the user's home."""
+        env = tmp_path / ".conda" / "envs" / "stats"
+        (env / "conda-meta").mkdir(parents=True)
+        (env / "bin").mkdir()
+        deleted = tmp_path / "old" / "envs" / "stats"
+        (tmp_path / ".conda" / "environments.txt").write_text(
+            "".join(f"{path}\n" for path in (conda, deleted, conda / "envs" / "ml", env)),
+            encoding="utf-8",
+        )
+        if base_active:
+            monkeypatch.setenv("CONDA_PREFIX", str(conda))
+
+        assert cli_launcher.conda_env_bin("stats") == str(env / "bin")
+
+    def test_windows_puts_the_folder_of_python_exe_on_path(self, conda, monkeypatch):
+        monkeypatch.setattr(cli_launcher.platform, "system", lambda: "Windows")
+        env = conda / "envs" / "ml"
+        (env / "Scripts").mkdir()
+
+        without_library = cli_launcher.conda_env_bin(str(env))
+        (env / "Library" / "bin").mkdir(parents=True)
+        full = cli_launcher.conda_env_bin(str(env))
+
+        assert without_library == os.pathsep.join([str(env), str(env / "Scripts")])
+        assert full == os.pathsep.join(
+            [str(env), str(env / "Library" / "bin"), str(env / "Scripts")],
+        )
+
+    @pytest.mark.parametrize("by_path", [False, True], ids=["name", "path"])
+    def test_an_env_that_is_not_there_gives_nothing_and_one_warning(
+        self, conda, monkeypatch, caplog, by_path,
+    ):
+        """A folder that does not exist must not go on the session's PATH."""
+        monkeypatch.setenv("CONDA_PREFIX", str(conda))
+        name = str(conda / "envs" / "gone") if by_path else "gone"
+
+        assert cli_launcher.conda_env_bin(name) is None
+        [warning] = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert "gone" in warning.getMessage()

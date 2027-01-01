@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
+from mobaide.agent._env_writer import atomic_write
+
 from .cli_launcher import (
     AdHocLaunch,
     CliBinaryNotFoundError,
@@ -188,6 +190,34 @@ _LOCAL_SETTINGS_TEMPLATE = {
 }
 
 
+def _add_linear_mcp_server(mcp_path: Path, api_key: str) -> None:
+    """Set the ``linear`` server in ``.mcp.json`` and keep the rest of the file.
+
+    Raises ``OSError`` or ``ValueError``, with the file unchanged, when it
+    cannot be read back whole or does not hold a server list.
+    """
+    created = json.loads(json.dumps(_LINEAR_MCP_TEMPLATE))  # deep copy
+    linear = created["mcpServers"]["linear"]
+    linear["headers"]["Authorization"] = f"Bearer {api_key}"
+    path = Path(os.path.realpath(mcp_path))  # the rewrite must not replace a link
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        path.write_text(json.dumps(created, indent=2), encoding="utf-8")
+        return
+    servers = doc.setdefault("mcpServers", {}) if isinstance(doc, dict) else None
+    if not isinstance(servers, dict):
+        raise ValueError("it does not hold a list of MCP servers")
+    if servers.get("linear") == linear:
+        return
+    servers["linear"] = linear
+    atomic_write(
+        path,
+        json.dumps(doc, indent=2, ensure_ascii=False) + "\n",
+        mode=path.stat().st_mode & 0o777,
+    )
+
+
 # Preset environment applied to every Claude CLI session the agent spawns —
 # interactive, Auto Scan, or worktree alike. Values here are authoritative:
 # they override anything the operator's shell has set.
@@ -355,7 +385,10 @@ class ClaudeLauncher:
         hooks_path: Path | None = None,
         cli_settings: dict | None = None,
     ) -> list[str]:
-        argv: list[str] = [self._resolve_binary()]
+        # Through npm's ``claude.cmd``, cmd.exe would parse the arguments and end
+        # the command at the first line break of a system prompt.
+        binary = self._resolve_binary()
+        argv: list[str] = [claude_executable(binary) or binary]
         if options.debug:
             argv.append("--debug")
         # Exactly one --settings source: the hooks file (fast/ultracode already
@@ -516,17 +549,13 @@ class ClaudeLauncher:
             return []
 
         mcp_path = cwd_path / ".mcp.json"
-        mcp_doc = json.loads(json.dumps(_LINEAR_MCP_TEMPLATE))  # deep copy
-        mcp_doc["mcpServers"]["linear"]["headers"][
-            "Authorization"
-        ] = f"Bearer {target.linear_api_key}"
         try:
-            mcp_path.write_text(
-                json.dumps(mcp_doc, indent=2), encoding="utf-8"
-            )
+            _add_linear_mcp_server(mcp_path, target.linear_api_key)
             created.append(str(mcp_path))
-        except OSError:
-            pass
+        except (OSError, ValueError) as exc:
+            logger.warning(
+                "claude_launcher.linear_mcp_server_not_added path=%s: %s", mcp_path, exc,
+            )
 
         settings_dir = cwd_path / ".claude"
         settings_path = settings_dir / "settings.local.json"
