@@ -4115,7 +4115,7 @@ class ChatSession:
                 card_calls.show_result(item, card, as_card=as_card)
             else:
                 self._card_calls[tool_id] = card
-                card_calls.show_running(item)
+                card_calls.show_running(item, card)
         elif script is not None:
             nz.show_script(item, script)
             if item["status"] in nz.TERMINAL_TOOL_STATUSES:

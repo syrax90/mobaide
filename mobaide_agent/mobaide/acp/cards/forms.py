@@ -42,6 +42,8 @@ class CardCall:
     arguments: Any = None
     # A subagent's call that the agent reports in the parent's own stream.
     nested: bool = False
+    # The name of that subagent, when the agent gives one.
+    owner: str | None = None
 
 
 class CardForm:
@@ -61,6 +63,11 @@ class CardForm:
     def nested(self, update: Mapping[str, Any]) -> bool:
         """Whether the update marks the call as a subagent's."""
         return False
+
+    def owner(self, update: Mapping[str, Any]) -> str | None:
+        """The name of the subagent that a nested call belongs to, when the
+        mark of the call holds it."""
+        return None
 
     def subagent_works(self, running: Iterable[Mapping[str, Any]]) -> bool:
         """Whether one of the tool items that run now is a subagent whose
@@ -212,9 +219,17 @@ class OpenCodeForm(CardForm):
     def nested(self, update: Mapping[str, Any]) -> bool:
         return bool(_mapping(update.get("_meta")).get(OPENCODE_CHILD_META))
 
+    def owner(self, update: Mapping[str, Any]) -> str | None:
+        title = _mapping(_mapping(update.get("_meta")).get(OPENCODE_CHILD_META)).get("title")
+        return " ".join(title.split()) or None if isinstance(title, str) else None
+
     def allows(self, params: Mapping[str, Any], server: str, known: CardCall | None) -> bool:
         call = _mapping(params.get("toolCall"))
-        return _server_in(_OPENCODE_TOOL, call.get("name")) == server and not self.nested(call)
+        return (
+            _server_in(_OPENCODE_TOOL, call.get("name")) == server
+            and not self.nested(call)
+            and not (known is not None and known.nested)
+        )
 
 
 class JunieForm(CardForm):

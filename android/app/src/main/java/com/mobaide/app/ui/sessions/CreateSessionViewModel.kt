@@ -573,19 +573,6 @@ val CreateSessionUiState.piChatUnavailableHint: String?
 val CreateSessionUiState.piResumeAvailable: Boolean
     get() = piUsesChat && (piChat as? ChatSupport.Available)?.resume == true
 
-/** `capabilities.chat` of an agent [kind] from the ModePick probe; null = not probed yet, or not a chat agent. */
-fun CreateSessionUiState.chatSupportOf(kind: String): ChatSupport? = when (kind) {
-    "claude" -> claudeChat
-    "codex" -> codexChat
-    "antigravity" -> antigravityChat
-    "opencode" -> opencodeChat
-    "copilot" -> copilotChat
-    "cursor" -> cursorChat
-    "junie" -> junieChat
-    "pi" -> piChat
-    else -> null
-}
-
 private fun CreateSessionUiState.usesChat(kind: String): Boolean = when (kind) {
     "claude" -> claudeUsesChat
     "codex" -> codexUsesChat
@@ -605,7 +592,7 @@ private fun CreateSessionUiState.usesChat(kind: String): Boolean = when (kind) {
  */
 fun CreateSessionUiState.offersRichAnswers(kind: String): Boolean =
     relayAllowsRichAnswers && usesChat(kind) &&
-        (chatSupportOf(kind) as? ChatSupport.Available)?.richAnswers == true
+        (chatSupport(kind) as? ChatSupport.Available)?.richAnswers == true
 
 fun CreateSessionUiState.richAnswersOn(kind: String): Boolean = richAnswers[kind] == true
 
@@ -761,7 +748,7 @@ fun CreateSessionUiState.cliAvailability(kind: String): Boolean? = when (kind) {
     else -> null
 }
 
-/** `capabilities.chat` for [kind] from the ModePick probe; null = not probed yet. */
+/** `capabilities.chat` for [kind] from the ModePick probe; null = not probed yet, or not a chat agent. */
 fun CreateSessionUiState.chatSupport(kind: String): ChatSupport? = when (kind) {
     "claude" -> claudeChat
     "codex" -> codexChat

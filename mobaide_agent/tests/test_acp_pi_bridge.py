@@ -14,6 +14,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -1423,6 +1424,25 @@ class TestMcpServers:
         assert main["mcp_servers"] is not None
         assert helper["argv"] == ["--mode", "rpc", "--no-extensions", "--offline", "--fork", str(path)]
         assert helper["mcp_servers"] is None
+
+
+def test_the_wheel_ships_the_mcp_extension(tmp_path):
+    """A source checkout always has the file. Without it in a release, no Pi chat
+    with rich answers starts."""
+    pytest.importorskip("hatchling")
+    build = subprocess.run(
+        [sys.executable, "-m", "hatchling", "build", "-t", "wheel", "-d", str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+    )
+    assert build.returncode == 0, build.stderr
+    (wheel,) = tmp_path.glob("*.whl")
+
+    with zipfile.ZipFile(wheel) as archive:
+        shipped = archive.read("mobaide/acp/pi_mcp_servers.js")
+
+    assert shipped == Path(pi_bridge.MCP_EXTENSION).read_bytes()
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Pi's extensions run on Node.js")

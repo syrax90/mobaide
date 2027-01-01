@@ -21,6 +21,7 @@ from .forms import CardCall, CardForm
 
 CARD_TITLE = "Show card"
 NOT_SHOWN_TEXT = "The card was not shown"
+_TITLE_MAX = 200
 
 
 def card_call(
@@ -39,17 +40,24 @@ def card_call(
         call = CardCall(server)
     if form.nested(update):
         call.nested = True
+        call.owner = form.owner(update) or call.owner
     arguments = form.arguments(update)
     if arguments is not None:
         call.arguments = arguments
     return call
 
 
-def show_running(item: dict[str, Any]) -> None:
+def _titled(call: CardCall, title: str) -> str:
+    """The item's title: a subagent's name comes before it, as in the title
+    of its other tool calls."""
+    return f"{call.owner}: {title}"[:_TITLE_MAX] if call.owner else title
+
+
+def show_running(item: dict[str, Any], call: CardCall) -> None:
     """A card call that still runs. Run after each ``merge_tool_update``,
     which puts back the agent's title (``<server>: show_card``) and the
     raw input, the card as JSON (Cursor's request has it as content)."""
-    item["title"] = CARD_TITLE
+    item["title"] = _titled(call, CARD_TITLE)
     item["kind"] = "other"
     item["subtitle"] = None
     item["input"] = None
@@ -74,12 +82,12 @@ def show_result(item: dict[str, Any], call: CardCall, *, as_card: bool) -> None:
     from .checker import check_show_card, json_size
 
     check = check_show_card(call.arguments)
-    show_running(item)
+    show_running(item, call)
     item.pop("card", None)
     if item["status"] == "completed" and not check.ok:
         # Junie ends a card that the tool refused like one it accepted.
         item["status"] = "failed"
-    item["title"] = check.title or CARD_TITLE
+    item["title"] = _titled(call, check.title or CARD_TITLE)
     if check.text is not None:
         text = check.text
     elif call.arguments:

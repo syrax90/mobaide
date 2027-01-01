@@ -110,7 +110,7 @@ def child_update(params: Any, root_session_id: str | None) -> ChildUpdate | None
     meta = update.get("_meta")
     # The mark that tells a child's call from one of the conversation itself.
     projected["_meta"] = {
-        OPENCODE_CHILD_META: {"id": child_id},
+        OPENCODE_CHILD_META: {"id": child_id, "title": title},
         **(meta if isinstance(meta, dict) else {}),
     }
     if not tool_id.startswith(f"{child_id}:"):

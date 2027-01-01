@@ -87,7 +87,7 @@ class TestChildUpdate:
         assert update.update == _tool(
             "ses_child:read-1",
             title="Explore: Read app.py",
-            _meta={OPENCODE_CHILD_META: {"id": "ses_child"}},
+            _meta={OPENCODE_CHILD_META: {"id": "ses_child", "title": "Explore"}},
         )
 
     def test_a_call_keeps_its_other_meta_next_to_the_mark(self):
@@ -97,7 +97,7 @@ class TestChildUpdate:
 
         assert update is not None and update.update is not None
         assert update.update["_meta"] == {
-            OPENCODE_CHILD_META: {"id": "ses_child"},
+            OPENCODE_CHILD_META: {"id": "ses_child", "title": "Explore"},
             "opencode/other": True,
         }
 

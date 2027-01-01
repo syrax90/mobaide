@@ -400,7 +400,7 @@ fun CreateSessionScreen(
         else -> null
     }
     if (showResume && resumeKind != null) {
-        val resumeChat = state.chatSupportOf(resumeKind)
+        val resumeChat = state.chatSupport(resumeKind)
         LaunchedEffect(resumeKind) {
             chatResumeViewModel.ensureOpen(
                 resumeKind,

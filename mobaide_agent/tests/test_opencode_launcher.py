@@ -345,9 +345,6 @@ async def test_code_mode_version_check_finds_the_node_next_to_an_npm_opencode(
     assert env["PATH"].split(os.pathsep) == [os.path.join("/opt", "opencode", "bin"), "/usr/bin"]
 
 
-# cwd
-
-
 # A lent MCP server
 
 
@@ -426,6 +423,9 @@ async def test_code_mode_off_keeps_the_file_paths_of_the_own_config_as_written(t
 )
 def test_an_own_config_that_cannot_hold_the_server_lends_none(own):
     assert with_direct_mcp_server({"OPENCODE_CONFIG_CONTENT": own}, "cards", ["python"]) is None
+
+
+# cwd
 
 
 class _RecordingWorktreeMgr:

@@ -4144,6 +4144,29 @@ class TestRichAnswers:
         lent = ([f"--allow-tool={server}(show_card)"], [server])
         assert _starts(log) == [lent, ([], []), lent]
 
+    async def test_the_kill_switch_keeps_the_tool_out_of_the_variables_of_opencode(
+        self, open_chat, tmp_path
+    ):
+        """OpenCode 2 reads the server from its process, not from the session
+        setup: the switch must hold at the start of a new and a restarted chat."""
+        plan = await _card_plan("opencode", tmp_path)
+        allowed = False
+        new = await open_chat(**plan, cards_allowed=lambda: allowed)
+        allowed = True
+        restarted = await open_chat(**plan, cards_allowed=lambda: allowed)
+        assert (new.state["rich_answers"], restarted.state["rich_answers"]) == (False, True)
+
+        allowed = False
+        await restarted.command("prompt", text="crash")
+        await restarted.until(lambda: restarted.status == "error")
+        assert (await restarted.command("restart"))["ok"] is True
+        await restarted.until(lambda: restarted.status == "ready")
+
+        for m in (new, restarted):
+            await m.command("prompt", text="card")
+            await m.until(_turn_done(m, "This chat has no card tool."))
+            assert m.state["rich_answers"] is False
+
     async def test_each_start_asks_how_the_agent_takes_the_tool(self, open_chat, tmp_path):
         """An update of the CLI, or of its settings, can change it: the server
         in the variables of the process, no tool at all, or the server named
@@ -4638,9 +4661,11 @@ class TestCardCalls:
         await m.until(_turn_done(m, "Pick a planet in the card."))
 
         [child] = [item for item in m.of_type("tool") if item["id"].startswith("ses_child")]
-        assert (child["title"], child["status"]) == ("Release check", "completed")
+        assert (child["title"], child["status"]) == ("Explore: Release check", "completed")
         assert child["content"] == [{"type": "text", "text": CARD_ALL_BLOCKS["text"]}]
-        assert all("card" not in sent for sent in _sent_items(m, child["id"]))
+        sent = _sent_items(m, child["id"])
+        assert all("card" not in item for item in sent)
+        assert {item["title"] for item in sent if item["status"] != "completed"} == {"Explore: Show card"}
         # The conversation's own cards show as before.
         assert [item["title"] for item in m.of_type("tool") if "card" in item] == ["Rollout plan", "Pick a planet"]
 
@@ -5023,10 +5048,13 @@ def _own_copilot_ask(server: str) -> dict[str, Any]:
     return _ask({**call, "title": "Show a card"}, [call])
 
 
-def _own_opencode_ask(server: str, **fields: Any) -> dict[str, Any]:
-    """OpenCode 2's request names the tool; a child session's has a mark."""
+def _own_opencode_ask(
+    server: str, *, reported_meta: dict[str, Any] | None = None, **fields: Any
+) -> dict[str, Any]:
+    """OpenCode 2's request names the tool; a child session's has a mark.
+    ``reported_meta``: only the call reported before has it."""
     call = _opencode_card_call("c1", CARD_FORM, server=server, **fields)
-    return _ask(call, [call])
+    return _ask(call, [call if reported_meta is None else {**call, "_meta": reported_meta}])
 
 
 def _own_opencode_1_ask(server: str) -> dict[str, Any]:
@@ -5118,6 +5146,9 @@ _OTHER_ASKS: dict[card_forms.CardForm, dict[str, tuple[Callable[[str], dict[str,
         "opencode other tool": (lambda s: _own_opencode_ask(s, name=f"{s}_other_tool"), {}),
         "opencode child session": (
             lambda s: _own_opencode_ask(s, _meta={OPENCODE_CHILD_META: {"id": "ses_child"}}), {}
+        ),
+        "opencode call of a child session": (
+            lambda s: _own_opencode_ask(s, reported_meta={OPENCODE_CHILD_META: {"id": "ses_child"}}), {}
         ),
         "opencode no tool lent": (_own_opencode_ask, {"rich_answers": False}),
         "opencode 1 own card tool": (_own_opencode_1_ask, {}),
