@@ -1536,10 +1536,25 @@ class TestConsoleText:
 
     @pytest.mark.parametrize(
         "erase",
-        ["\r\x1b[K", "\x1b[2K\r", "\r\x1b[J", "\r        \r"],
-        ids=["to-line-end", "whole-line", "to-screen-end", "spaces"],
+        [
+            "\r\x1b[K",
+            "\x1b[2K\r",
+            "\r\x1b[J",
+            "\r        \r",
+            "\r\x1b[0m\x1b[?25h\x1b[K",
+            "\r\x1b[32m        \x1b[0m\r",
+        ],
+        ids=[
+            "to-line-end",
+            "whole-line",
+            "to-screen-end",
+            "spaces",
+            "to-line-end-after-style",
+            "styled-spaces",
+        ],
     )
     def test_a_line_the_program_erased_stays_blank(self, erase):
+        assert nz.console_text(f"50%{erase}") == ""
         assert nz.console_text(f"50%{erase}\nnext") == "\nnext"
         assert nz.console_text(f"50%{erase}100%") == "100%"
 

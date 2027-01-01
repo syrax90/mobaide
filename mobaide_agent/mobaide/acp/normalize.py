@@ -1144,8 +1144,10 @@ _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ 
 
 
 # What leaves a line empty: erase the whole line, erase to its end from its
-# start, or overwrite it with spaces.
-_ERASE_LINE = re.compile(r"\x1b\[2K|\r\x1b\[0?[JK]|\r +(?=\r)")
+# start, or overwrite it with spaces. Programs reset the color or show the
+# cursor in between.
+_STYLE = r"(?:\x1b\[[0-?]*[hlm])*"
+_ERASE_LINE = re.compile(rf"\x1b\[2K|\r{_STYLE}\x1b\[0?[JK]|\r{_STYLE} +{_STYLE}(?=\r)")
 
 
 def console_text(raw: str) -> str:

@@ -926,7 +926,7 @@ On every task start, the supervisor (`mobaide_launcher.py`) is launched by `pyth
 2. It joins a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so everything it starts dies with it. `Stop-ScheduledTask` / `schtasks /End` terminate only the supervisor.
 3. It reads `<prefix>\current_version`, resolves the active release's `python.exe`, and spawns `python.exe -m mobaide.launcher` as a subprocess.
 
-The launcher does crash-loop detection + rollback exactly as on Linux/macOS: it rewrites `<prefix>\current_version` to a stable **complete** sibling release (one carrying the `.installed` sentinel, or the legacy `mobaide-agent.exe` console script) if the active one crashes 3 times within 60 s. An incomplete release is never selected or booted. It also writes the failing version to `<prefix>\rolled_back_from`, so the automatic updater does not install that version again (see [Rolled-back release](versioning-and-updates.md)).
+The launcher rolls back a bad release by the same rule as on Linux/macOS: after 3 failed starts of a release that has never run for 10 minutes on this computer, it rewrites `<prefix>\current_version` to a **complete** sibling release (one carrying the `.installed` sentinel, or the legacy `mobaide-agent.exe` console script). See **Release trial** in [versioning-and-updates.md](versioning-and-updates.md#install-layout). An incomplete release is never selected or booted. It also writes the failing version to `<prefix>\rolled_back_from`, so the automatic updater does not install that version again (see [Rolled-back release](versioning-and-updates.md)).
 
 The agent's stderr is captured to `<prefix>\logs\agent.err.log` and its stdout (structlog records, uvicorn access logs, every `pairing_monitor.*` and `relay_client.*` event) to `<prefix>\logs\agent.out.log`. Each is rotated at 5 MB, one backup kept.
 
@@ -949,8 +949,8 @@ The supervisor starts the launcher again only on exit `75` (`_EXIT_RESTART_REQUE
 - 5 s for the first 3 crashes in a row, then 10, 20, 40, … up to 300 s. The launcher never gives up.
 - An agent run of 10 minutes or longer sets the delay back to 5 s.
 - The launcher counts the boots of the same version in `<prefix>\.boot_journal` since the last gap of 10 minutes or more between two boots. A boot after logon or after a requested restart counts too, so a release that was restarted several times just before a crash can start with a longer delay. A new release starts with the 5 s delay.
-- Each restart is a full launcher boot, so a release that crashes at start reaches the 3 boots in 60 s of the rollback above. If the agent needs more than about 25 s to reach the crash, 3 boots do not fit in 60 s, and it only restarts with the growing delay.
-- A crash that the release did not cause, such as a busy port 8000, also counts for the rollback, as on Linux and macOS.
+- Each restart is a full launcher boot. A new release that crashes 3 times is rolled back at the next boot, also when each run lasts minutes. The launcher counts a crash after the delay, so a stop during the delay does not count.
+- A crash that the release did not cause, such as a busy port 8000, also counts while the release is new. A release that has run for 10 minutes once is not rolled back; it restarts with the growing delay until the cause is gone.
 
 **Stopping the agent.** Use `Stop-ScheduledTask`. It ends the supervisor, and its Job Object ends the launcher and the agent, also during a restart delay. If you kill only the agent process, it starts again after the delay.
 
@@ -985,7 +985,7 @@ Get-Content "$Prefix\logs\agent.err.log" -Tail 50
 Get-Content "$Prefix\logs\agent.out.log" -Tail 100
 ```
 
-A supervisor installed before the kill-on-close job leaves the launcher and agent running after `Stop-ScheduledTask`. A `Start-ScheduledTask` then starts a second agent, which crashes on the busy port, restarts in a loop and rolls the release back while the first agent keeps serving. An agent release that ships a newer supervisor replaces the file at its first start, and the new file runs from the next task start, so this can happen once more after that update. Re-run the installer to replace the supervisor at once; it stops every process running from the prefix first. The `mobaide-agent` verbs that restart the agent (`re-pair`, `pair`, `pair-qr --wait`) also stop such leftovers, but skip the restart when run from inside one of the agent's own terminal sessions.
+A supervisor installed before the kill-on-close job leaves the launcher and agent running after `Stop-ScheduledTask`. A `Start-ScheduledTask` then starts a second agent, which crashes on the busy port and restarts in a loop while the first agent keeps serving. A release that has not run for 10 minutes yet is then also rolled back. An agent release that ships a newer supervisor replaces the file at its first start, and the new file runs from the next task start, so this can happen once more after that update. Re-run the installer to replace the supervisor at once; it stops every process running from the prefix first. The `mobaide-agent` verbs that restart the agent (`re-pair`, `pair`, `pair-qr --wait`) also stop such leftovers, but skip the restart when run from inside one of the agent's own terminal sessions.
 
 The task runs as the installing user (one task per user); no Group Managed Service Account / virtual account configuration is needed or supported.
 
@@ -1020,11 +1020,11 @@ The sentinel is the same "complete release" contract the auto-updater uses — s
 
 * **Linux** — installs `mobaide-agent.service` (systemd).
   * `ExecStart` is the generated `<prefix>/bin/mobaide-agent-launcher.sh` wrapper (the same wrapper macOS launchd uses).
-  * The wrapper self-heals a missing, corrupt, or incomplete current-release venv by rolling `current_version` forward to the newest complete sibling release before exec. The in-venv launcher then does the 3-strike crash-loop rollback.
+  * The wrapper self-heals a missing, corrupt, or incomplete current-release venv by rolling `current_version` forward to the newest complete sibling release before exec. The in-venv launcher then rolls back a new release after 3 failed starts (**Release trial** in [versioning-and-updates.md](versioning-and-updates.md#install-layout)).
   * The unit sets `StartLimitBurst=10 / StartLimitIntervalSec=600` so those recovery paths can retry before systemd stops the unit, and `RestartForceExitStatus=75` so the updater's restart trigger is honoured.
   * The agent runs as the user who invoked `sudo` (resolved from `$SUDO_USER`) so it can read/write the developer's `/home/<user>/<repo>` source trees. Override with `MOBAIDE_RUN_AS_USER=<user>` for CI / non-interactive provisioning.
 * **macOS** — installs `~/Library/LaunchAgents/com.mobaide.agent.plist` (launchd).
-  * `ThrottleInterval=10` gives the boot journal the same rollback window on macOS.
+  * `ThrottleInterval=10` spaces the restarts after a crash. A new release that crashes at start is rolled back after about 30 s.
   * The agent runs as the logged-in GUI user (not root). The installer resolves the target user (`MOBAIDE_RUN_AS_USER` → `$SUDO_USER` → console owner) and `chown`s the install prefix to that user.
   * It loads the LaunchAgent into that user's GUI domain via `launchctl bootstrap gui/<uid>` (run with `launchctl asuser` from root), falling back to a legacy `launchctl load` on headless/no-GUI hosts.
   * Override the user with `MOBAIDE_RUN_AS_USER=<user>`.

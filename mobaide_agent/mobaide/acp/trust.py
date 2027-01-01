@@ -167,7 +167,8 @@ class ClaudeFolderTrust:
         if not isinstance(projects, dict):
             projects = {}
             data["projects"] = projects
-        folder = os.path.realpath(self._cwd)
+        # The last spelling: the CLI on Windows does not read a C:\x key.
+        folder = _spellings(os.path.realpath(self._cwd))[-1]
         entry = projects.get(folder)
         entry = dict(entry) if isinstance(entry, dict) else {}
         entry["hasTrustDialogAccepted"] = True

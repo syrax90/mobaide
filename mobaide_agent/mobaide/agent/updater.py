@@ -309,6 +309,11 @@ class InstallLayout:
         # crash-loop rollback; one version string.
         return self.prefix / "rolled_back_from"
 
+    @property
+    def release_state_file(self) -> Path:
+        # Shared with mobaide.launcher (RELEASE_STATE_FILE).
+        return self.prefix / "run" / "release_state.json"
+
 
 @dataclass(frozen=True)
 class ManagedPython:

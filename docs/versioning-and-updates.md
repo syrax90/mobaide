@@ -719,6 +719,8 @@ OpenSSL CA store.
 ├── svc/                             # Windows only: the Scheduled Task's supervisor
 │   ├── mobaide_launcher.py          # windows_launcher.py; a release can replace it
 │   └── runtime/                     # venv the task runs it with, on the agent's own Python
+├── run/
+│   └── release_state.json           # trial of the current release (see Release trial below)
 └── bin/                             # launcher wrapper; Windows mobaide-agent.cmd
 ```
 
@@ -756,15 +758,17 @@ It then execs
 
 1. Reads `<prefix>/current_version`.
 2. Appends the boot attempt to `<prefix>/.boot_journal` (timestamp + version).
-3. If the current version has been booted **3 times within 60s**, picks the
-   highest-versioned sibling release from `<prefix>/releases/` (skipping any
-   that lacks a usable `venv`), atomically rewrites `current_version` to that
-   target, and logs `ERROR — version <X> crashed N+ times…; rolling back to
-   <Y>`. It also writes `<X>` to `<prefix>/rolled_back_from` (one version
+3. If the current version is still on trial and has **3 failed starts** (see
+   **Release trial** below), picks the highest-versioned sibling release from
+   `<prefix>/releases/`, atomically rewrites `current_version` to that target,
+   and logs `ERROR — version <X> failed 3 starts; rolling back to <Y>`. It skips
+   a sibling that lacks a usable `venv`, the version in
+   `<prefix>/rolled_back_from`, and any release above both that version and the
+   current one, so a chain of rollbacks only goes down. It also writes `<X>` to `<prefix>/rolled_back_from` (one version
    string), so the updater does not install `<X>` again (see **Rolled-back
-   release** below). With no eligible sibling, it logs the rollback miss and
-   continues into the failing release. systemd's start limit finally stops the
-   loop; launchd and Windows keep restarting.
+   release** below). With no eligible sibling, it logs that and continues into
+   the failing release. systemd's start limit stops a loop of fast crashes;
+   launchd and Windows keep restarting.
 4. Garbage-collects superseded release directories, keeping the current version
    plus the rollback target (`MOBAIDE_AGENT_KEEP_RELEASES`; see
    **Rollback target** below). Then it removes each `<prefix>/python/cpython-*`
@@ -779,10 +783,45 @@ It then execs
    On Windows it starts the agent as a child process, waits for it, and
    restarts it after a crash (see **Supervisor restart** below).
 
+**Release trial.** A new release is on trial until it has run well on this
+computer, as in the boot counting of systemd. `<prefix>/run/release_state.json`
+holds the trial of the current version:
+
+| Field | Meaning |
+|---|---|
+| `version` | The release this state belongs to. A boot of another version starts a new state. |
+| `proven` | The server has run for 10 minutes without a break. The agent sets it and resets `failed_starts`. |
+| `failed_starts` | Starts of the release on trial that ended in a crash. A requested restart or a clean stop in between does not change the number. |
+| `pending` | Linux and macOS: a start whose end nobody has explained yet. |
+
+* **Proven releases are never rolled back.** When one fails later, the cause is
+  most likely the computer (a busy port, a broken `.env`), and the older release
+  would fail in the same way. The supervisor keeps trying.
+* **Who counts a failed start.**
+  * Windows: `mobaide.launcher` reads the agent's exit code. A code other than
+    `0` and `75` counts. The launcher writes it after the restart delay, so a
+    logoff, a shutdown, `Stop-ScheduledTask` and the kill sweep of the installer
+    or the CLI do not count.
+  * Linux and macOS: the launcher sets `pending` and the agent replaces it. The
+    agent clears `pending` when a stop signal arrives and in `request_restart`.
+    The next boot that still finds it counts a failed start.
+* **No clock.** The rule has no time window and reads no wall-clock time.
+  `.boot_journal` does not take part in it. The Windows restart delay and the
+  launchers of older releases still read the journal.
+* **Limits.**
+  * A fault of the computer during the trial (a busy port for 3 starts) still
+    rolls the release back.
+  * On Linux and macOS, a power loss, `kill -9`, or a stop in the first seconds
+    of a start counts as a failed start.
+  * A release that exits `75` again and again, or that hangs, is not rolled back.
+* A missing or damaged file starts a new trial. A source run never writes the
+  file. The launcher makes `run/`, the agent never does, so a late write cannot
+  bring it back after a self-uninstall.
+
 A swap of `current_version` followed by a process restart is all that rolling
 forward (or back) needs. The launcher's rollback gives a deployed install one
-automatic recovery step before operator intervention is needed. Matching
-supervisor settings give the rolled-back release time to prove stable:
+automatic recovery step before operator intervention is needed. The supervisor
+settings leave room for the 4 boots of a rollback:
 
 - systemd: `StartLimitBurst=10`/`StartLimitIntervalSec=600`
 - launchd: `ThrottleInterval=10`
@@ -865,8 +904,8 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
     version number. Publishing an older manifest again changes nothing:
     agents refuse it, and `GET /api/version` does not offer it in
     `latest_agent_version`.
-* **Rolled-back release** — after a crash-loop rollback from `<X>`, the
-  launcher writes `<X>` to `<prefix>/rolled_back_from`.
+* **Rolled-back release** — after a rollback from `<X>` (see **Release trial**
+  above), the launcher writes `<X>` to `<prefix>/rolled_back_from`.
   * Relay delivery, the hourly check, the pre-connect check, 4002 protocol
     recovery and the idle retry do not stage that exact version. They return
     `no_change` and log `updater.skip_rolled_back version=<X>` (once per
@@ -878,8 +917,8 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
     higher version deletes the record.
   * **Override:** operator "Install now" (the apps' banner or
     `POST /api/agent/update/force_now`) and `mobaide-agent update` install
-    `<X>` anyway. If it crash-loops again, the launcher rolls back and writes
-    the record again. Deleting `<prefix>/rolled_back_from` also lets the next
+    `<X>` anyway. It starts a new trial. If it fails 3 starts again, the
+    launcher rolls back and writes the record again. Deleting `<prefix>/rolled_back_from` also lets the next
     automatic check install it.
   * The apps still show `<X>` as available, so "Install now" stays reachable.
 * **Pinned dependencies** — the signed manifest names the SHA-256 of
@@ -932,7 +971,8 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
 * **Supervisor restart** — the running agent calls
   `mobaide.agent.restart.request_restart`. It stops the uvicorn server
   gracefully, and the process then exits with code `75`. A 60 s watchdog
-  hard-exits with `75` if the shutdown hangs. `RestartForceExitStatus=75`
+  hard-exits with `75` if the shutdown hangs. The request also clears
+  `pending`, so this end is not a failed start. `RestartForceExitStatus=75`
   (systemd), launchd `KeepAlive`, and the Windows `mobaide_launcher.py`
   supervisor's exit-code-75 respawn loop restart it into the freshly-pinned
   release.
@@ -947,7 +987,7 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
   * Do not call `sys.exit(75)` in the running agent. During lifespan startup
     (the HTTPS bootstrap below), uvicorn turns it into exit code `3`. In a
     FastAPI background task (the "Install now" route), uvicorn logs it and
-    keeps serving.
+    keeps serving. On Linux and macOS it also counts as a failed start.
   * The `mobaide-agent update` CLI verb has no server. After an install it
     prints the installed version and returns exit code `75`, and `main()`
     ends the process with that code.
@@ -955,7 +995,9 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
   version plus up to `MOBAIDE_AGENT_KEEP_RELEASES - 1` highest-versioned
   **complete** siblings (default: one previous release). Dirs that are
   incomplete, lack a usable venv, or whose name is not a parseable version are
-  never selected. Set `MOBAIDE_AGENT_KEEP_RELEASES=<n>` (floor `2`) to retain
+  never selected. The version in `<prefix>/rolled_back_from` is kept only when
+  no other complete sibling needs the place, because the launcher never rolls
+  back to it. Set `MOBAIDE_AGENT_KEEP_RELEASES=<n>` (floor `2`) to retain
   more rollback targets.
 
 ### Windows supervisor updates
