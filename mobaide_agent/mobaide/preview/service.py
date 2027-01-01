@@ -2,8 +2,8 @@
 
 Grants live in memory, so an agent restart closes them. A grant exists only
 while previews are on: strict mode without the user's consent, the switch
-turned off, or a relay without previews closes every grant. See PROTOCOL.md,
-"Dev-server preview".
+turned off, or a relay without previews closes every grant. So does a device
+that leaves the device list. See PROTOCOL.md, "Dev-server preview".
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import contextlib
 import logging
 import secrets
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -91,6 +91,8 @@ class Grant:
     created_mono: float
     last_used_at: float | None
     last_used_mono: float
+    # The keys of the devices that could open this grant until now.
+    devices: frozenset[str]
 
     def expires_mono(self) -> float:
         return min(self.last_used_mono + GRANT_IDLE_SECONDS, self.created_mono + GRANT_MAX_SECONDS)
@@ -114,7 +116,7 @@ class PreviewService:
         agent_port: int,
         allowed: Callable[[bool], bool] = lambda strict: not strict,
         strict_mode: Callable[[], bool] = lambda: False,
-        enrolled_devices: Callable[[], bool] = lambda: False,
+        enrolled_devices: Callable[[], Collection[str]] = frozenset,
         session_pid: Callable[[str], Awaitable[int | None]] | None = None,
         publish: Callable[[str, dict[str, Any]], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -170,13 +172,28 @@ class PreviewService:
         the rule is for the whole agent."""
         if secure:
             return
-        try:
-            enrolled = bool(self._enrolled_devices())
-        except Exception:
-            logger.exception("preview.device_list_read_failed — treating as enrolled")
-            enrolled = True
-        if enrolled:
+        devices = self._device_keys()
+        if devices is None or devices:
             raise secure_channel_required()
+
+    def _device_keys(self) -> frozenset[str] | None:
+        """The keys of the enrolled devices. None: the list cannot be read."""
+        try:
+            return frozenset(self._enrolled_devices())
+        except Exception:
+            logger.exception("preview.device_list_read_failed")
+            return None
+
+    def _device_left(self) -> bool:
+        """Whether a device that could open a grant is off the list now. A list
+        that cannot be read counts as one without it."""
+        devices = self._device_keys()
+        if devices is None or any(not g.devices <= devices for g in self._grants.values()):
+            return True
+        # A device that came later can open the older grants too.
+        for grant in self._grants.values():
+            grant.devices = devices
+        return False
 
     def subscribe(self, listener: Callable[[], None]) -> Callable[[], None]:
         """Call ``listener`` after each change of the grants or of ``reason()``."""
@@ -230,14 +247,16 @@ class PreviewService:
         self.settle()
 
     def settle(self) -> PreviewsOffReason | None:
-        """Close every grant while previews are off, announce a change, and
-        return ``reason()``. Called on each change of the mode or of the stored
-        choice, and before answers."""
+        """Close every grant while previews are off or after a device left the
+        list, announce a change, and return ``reason()``. Called on each change
+        of the mode or of the stored choice, by the sweeper, and before answers."""
         reason = self.reason()
-        closed = reason is not None and bool(self._grants)
+        # Every grant, not only those the device opened: the relay makes the
+        # launch links, so the agent never learns which device uses a grant.
+        closed = bool(self._grants) and (reason is not None or self._device_left())
         if closed:
             self._grants.clear()
-            logger.info("preview.grants_closed reason=%s", reason)
+            logger.info("preview.grants_closed reason=%s", reason or "device_removed")
         if closed or reason != self._announced_reason:
             self._announced_reason = reason
             self._changed()
@@ -273,6 +292,9 @@ class PreviewService:
         if port == self._agent_port:
             raise PreviewError(409, "port_is_agent", "This port is the Mobaide agent itself.")
         async with self._create_lock:
+            # Before the checks: a device that is removed while they run must
+            # not keep the grant that it asked for.
+            devices = self._device_keys() or frozenset()
             current = next((g for g in self._grants.values() if g.port == port), None)
             # Another program can hold the port on the other address: on Windows,
             # WSL forwards the ports of its own dev servers to 127.0.0.1.
@@ -307,6 +329,7 @@ class PreviewService:
                 created_mono=mono,
                 last_used_at=None,
                 last_used_mono=mono,
+                devices=devices,
             )
             if current is not None:
                 del self._grants[current.id]

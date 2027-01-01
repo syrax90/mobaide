@@ -35,7 +35,8 @@ class _Clock:
 class _Flags:
     def __init__(self) -> None:
         self.strict = False
-        self.enrolled = False
+        # The keys on the device list.
+        self.devices: set[str] = set()
         # The stored "Allow previews" choice of each mode.
         self.allowed = True
         self.allowed_strict = False
@@ -99,7 +100,7 @@ async def previews(flags, clock):
         agent_port=AGENT_PORT,
         allowed=lambda strict: flags.allowed_strict if strict else flags.allowed,
         strict_mode=lambda: flags.strict,
-        enrolled_devices=lambda: flags.enrolled,
+        enrolled_devices=lambda: flags.devices,
         publish=lambda kind, payload: events.append((kind, payload)),
         clock=clock,
         wall=lambda: clock.now + 1_700_000_000,
@@ -298,6 +299,55 @@ class TestClose:
             ("previews.changed", {"enabled": False, "reason": reason, "grants": []}),
         ]
 
+    async def test_a_device_that_leaves_the_list_closes_every_grant(self, previews, flags, servers):
+        """The relay lets each signed-in device into each open grant, so the
+        agent cannot know which one the removed device still uses."""
+        flags.devices = {"phone"}
+        older, _ = await previews.create(await servers(), None)
+        flags.devices = {"phone", "tablet"}
+        previews.sweep()
+        newer, _ = await previews.create(await servers(), None)
+        previews.sweep()
+        assert [grant.id for grant in previews.public_grants()] == [older.id, newer.id]
+        previews.events.clear()
+
+        flags.devices = {"phone"}
+        previews.sweep()
+
+        assert previews.public_grants() == []
+        assert previews.events == [
+            ("previews.changed", {"enabled": True, "reason": None, "grants": []}),
+        ]
+        # The devices that stay can open it again.
+        _, created = await previews.create(await servers(), None)
+        previews.sweep()
+        assert created and len(previews.public_grants()) == 1
+
+    async def test_a_device_removed_while_its_grant_opens_does_not_keep_it(
+        self, previews, flags, servers
+    ):
+        flags.devices = {"phone", "tablet"}
+
+        async def session_pid(session_id: str) -> None:
+            flags.devices = {"phone"}
+
+        previews._session_pid = session_pid
+        await previews.create(await servers(), "s1")
+        previews.sweep()
+
+        assert previews.public_grants() == []
+
+    async def test_a_device_list_that_turns_unreadable_closes_every_grant(self, previews, servers):
+        await previews.create(await servers(), None)
+
+        def broken() -> set[str]:
+            raise OSError("devices file unreadable")
+
+        previews._enrolled_devices = broken
+        previews.sweep()
+
+        assert previews.public_grants() == []
+
     async def test_a_grant_ends_after_two_hours_without_traffic(self, previews, servers, clock):
         grant, _ = await previews.create(await servers(), None)
         previews.events.clear()
@@ -355,7 +405,7 @@ class TestClose:
 class TestChangePath:
     def test_with_an_enrolled_device_only_the_secure_path_may_change_grants(self, previews, flags):
         previews.require_change_path(secure=False)
-        flags.enrolled = True
+        flags.devices.add("phone")
 
         with pytest.raises(PreviewError) as refused:
             previews.require_change_path(secure=False)
@@ -364,7 +414,7 @@ class TestChangePath:
         assert (refused.value.status, refused.value.code) == (403, "secure_channel_required")
 
     def test_a_device_list_that_cannot_be_read_counts_as_enrolled(self):
-        def broken() -> bool:
+        def broken() -> set[str]:
             raise OSError("devices file unreadable")
 
         service = PreviewService(agent_port=AGENT_PORT, enrolled_devices=broken)

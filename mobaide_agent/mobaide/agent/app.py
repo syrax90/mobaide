@@ -1120,15 +1120,13 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         settings = getattr(app.state, "secure_settings", None)
         return isinstance(settings, SecureSettings) and settings.strict_mode
 
-    def _has_enrolled_devices() -> bool:
+    def _enrolled_devices() -> set[str]:
         state = getattr(app.state, "secure_channel", None)
         if state is not None:
-            return bool(state.devices.all())
+            return state.devices.keys()
         # The secure channel failed to load: read the device file itself. A
-        # damaged file raises, and the preview service counts that as enrolled.
-        return bool(
-            DeviceList(secure_channel_dir(state_prefix(test_mode=config.is_test_mode))).all()
-        )
+        # damaged file raises, and the preview service then opens nothing.
+        return DeviceList(secure_channel_dir(state_prefix(test_mode=config.is_test_mode))).keys()
 
     async def _session_pid(session_id: str) -> int | None:
         session = await app.state.session_manager.get_session(session_id)
@@ -1138,7 +1136,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         agent_port=config.port,
         allowed=PreviewPermission(settings_file).allowed,
         strict_mode=_strict_mode,
-        enrolled_devices=_has_enrolled_devices,
+        enrolled_devices=_enrolled_devices,
         session_pid=_session_pid,
         publish=app.state.event_bus.publish,
     )
