@@ -48,6 +48,7 @@ from mobaide.core import (
 )
 from mobaide.acp.agents import ChatAgentUnavailableError
 from mobaide.acp.install import PROBE_POOL
+from mobaide.core.claude_launcher import claude_executable
 from mobaide.core.cli_launcher import CliLauncher, append_path_dir, probe_cli_available
 from mobaide.core.host_path import refresh_login_path
 from mobaide.core.opencode_launcher import INITIAL_PROMPT_MAX
@@ -218,9 +219,11 @@ def _through_cmd_shim(launcher: CliLauncher) -> bool:
     if sys.platform != "win32":
         return False
     try:
-        return launcher.resolve_binary().lower().endswith((".cmd", ".bat"))
+        binary = launcher.resolve_binary()
     except CliBinaryNotFoundError:
         return False
+    # Claude Code runs the executable behind npm's shim when there is one.
+    return (claude_executable(binary) or binary).lower().endswith((".cmd", ".bat"))
 
 
 # Characters ``cmd.exe`` acts on even inside a quoted argument (``%``, ``!``),

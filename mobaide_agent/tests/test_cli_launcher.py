@@ -850,6 +850,7 @@ class TestCondaEnvBin:
         for env in (root, root / "envs" / "ml", root / "envs" / "other"):
             (env / "conda-meta").mkdir(parents=True)
             (env / "bin").mkdir()
+        (root / "condabin").mkdir()
         for name in ("ml", "stats"):
             (tmp_path / name / "bin").mkdir(parents=True)
         return root
@@ -879,6 +880,18 @@ class TestCondaEnvBin:
             monkeypatch.setenv("CONDA_PREFIX", str(conda))
 
         assert cli_launcher.conda_env_bin("stats") == str(env / "bin")
+
+    @pytest.mark.parametrize("active", [None, ".", "envs/other"], ids=["service", "base", "env"])
+    def test_base_is_the_install_itself(self, conda, tmp_path, monkeypatch, active):
+        """``conda env list`` shows the install under this name, not its folder's."""
+        if active:
+            monkeypatch.setenv("CONDA_PREFIX", str(conda / active))
+        else:
+            registry = tmp_path / ".conda" / "environments.txt"
+            registry.parent.mkdir()
+            registry.write_text(f"{conda / 'envs' / 'ml'}\n{conda}\n", encoding="utf-8")
+
+        assert cli_launcher.conda_env_bin("base") == str(conda / "bin")
 
     def test_windows_puts_the_folder_of_python_exe_on_path(self, conda, monkeypatch):
         monkeypatch.setattr(cli_launcher.platform, "system", lambda: "Windows")

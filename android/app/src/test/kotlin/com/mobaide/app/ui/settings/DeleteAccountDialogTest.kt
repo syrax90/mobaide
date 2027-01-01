@@ -44,7 +44,7 @@ class DeleteAccountDialogTest {
         val secureOrders = mockk<SecureOrders> {
             every { waitingOrders() } returns flowOf(emptyList())
         }
-        val viewModel = SettingsViewModel(authRepository, preferencesStore, mockk(relaxed = true), secureOrders)
+        val viewModel = SettingsViewModel(authRepository, preferencesStore, secureOrders)
         viewModel.startDeleteAccount()
         composeRule.setContent {
             val uiState by viewModel.uiState.collectAsState()
