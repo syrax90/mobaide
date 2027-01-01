@@ -183,7 +183,7 @@ fun SettingsScreen(
             PixelButton(
                 style = PixelButtonStyle.Danger,
                 onClick = {
-                    if (viewModel.logoutLosesEncryption()) {
+                    if (uiState.waitingOrders > 0) {
                         confirmLogout = true
                     } else {
                         viewModel.logout()
@@ -221,7 +221,7 @@ fun SettingsScreen(
                         modifier = Modifier.verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(SecureChannelCopy.LOGOUT_TEXT)
+                        // The queue can drain while the question is open.
                         if (uiState.waitingOrders > 0) {
                             Text(
                                 text = SecureChannelCopy.logoutOrders(uiState.waitingOrders),

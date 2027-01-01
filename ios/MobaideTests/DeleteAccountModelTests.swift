@@ -6,14 +6,29 @@ private struct FakeGoogleProvider: GoogleSignInProviding {
     func signIn() async -> SignInResult { result }
 }
 
+/// Records the accounts whose secure channel keys this device deleted.
+private final class FakeAccountKeys: SecureChannelAccountKeys, @unchecked Sendable {
+    private let lock = NSLock()
+    private var deletedStorage: [String] = []
+    var deleted: [String] { lock.withLock { deletedStorage } }
+
+    func ensureDeviceKey(userId: String) -> Bool { true }
+
+    func deleteAccount(userId: String) {
+        lock.withLock { deletedStorage.append(userId) }
+    }
+}
+
 @MainActor
 final class DeleteAccountModelTests: XCTestCase {
     private var harness: RepositoryHarness!
+    private var accountKeys: FakeAccountKeys!
 
     override func setUp() {
         super.setUp()
         StubURLProtocol.reset()
-        harness = RepositoryHarness(session: SessionHarness(userLoggedIn: true))
+        accountKeys = FakeAccountKeys()
+        harness = RepositoryHarness(session: SessionHarness(userLoggedIn: true, secureChannelKeys: accountKeys))
     }
 
     private func makeModel(google: SignInResult = .cancelled) -> DeleteAccountModel {
@@ -128,5 +143,47 @@ final class DeleteAccountModelTests: XCTestCase {
         XCTAssertEqual(model.step, .hidden)
         let state = await harness.session.sessionManager.currentAuthState
         XCTAssertEqual(state, .unauthenticated)
+    }
+
+    /// The relay closes the user socket with 4010 before it answers the
+    /// request, so no user ID is on file when the answer comes.
+    func testAnAcceptedDeletionDeletesTheKeysOfTheAccountAlsoWhenTheCloseCodeCameFirst() async {
+        StubURLProtocol.enqueue(status: 204, body: "")
+        StubURLProtocol.hold = { _ in true }
+        let model = makeModel()
+        model.start()
+        model.chooseMethod(.password)
+        model.onPasswordChange("pw")
+        model.confirmPasswordReauth()
+        model.onTypedEmailChange("user@example.com")
+
+        let submit = Task { await model.submit() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while StubURLProtocol.requests.isEmpty, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        await harness.session.sessionManager.invalidateUserSession(.accountRemoved)
+        let deletedByTheCloseCode = accountKeys.deleted
+        StubURLProtocol.releaseHeld()
+        await submit.value
+
+        XCTAssertEqual(deletedByTheCloseCode, [])
+        XCTAssertEqual(accountKeys.deleted, ["u1"])
+    }
+
+    func testARefusedDeletionKeepsTheKeys() async {
+        StubURLProtocol.enqueue(status: 403, body: #"{"detail":"wrong password"}"#)
+        let model = makeModel()
+        model.start()
+        model.chooseMethod(.password)
+        model.onPasswordChange("pw")
+        model.confirmPasswordReauth()
+        model.onTypedEmailChange("user@example.com")
+
+        await model.submit()
+
+        XCTAssertEqual(accountKeys.deleted, [])
+        let state = await harness.session.sessionManager.currentAuthState
+        XCTAssertEqual(state, .userOnly)
     }
 }

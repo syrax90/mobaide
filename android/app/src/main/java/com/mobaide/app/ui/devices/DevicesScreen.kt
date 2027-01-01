@@ -50,8 +50,6 @@ import androidx.compose.foundation.verticalScroll
 import com.mobaide.app.data.securechannel.ComputerRemoval
 import com.mobaide.app.data.securechannel.RemovalStatus
 import com.mobaide.app.data.securechannel.WaitingOrder
-import android.text.format.DateFormat
-import java.util.Date
 import com.mobaide.app.ui.theme.pixel
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -59,7 +57,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.hilt.navigation.compose.hiltViewModel
-import com.mobaide.app.ui.chat.parseIsoMillis
+import com.mobaide.app.ui.common.relayDateTime
+import com.mobaide.app.ui.common.shortDateTime
 import com.mobaide.app.ui.securechannel.DeviceApprovalCopy
 import com.mobaide.app.ui.securechannel.DeviceApprovalHost
 import com.mobaide.app.ui.securechannel.DeviceApprovalViewModel
@@ -365,15 +364,6 @@ internal fun WaitingOrdersCard(orders: List<WaitingOrder>, modifier: Modifier = 
         }
     }
 }
-
-/** The short local date and time of the device, with its 12- or 24-hour setting. */
-private fun shortDateTime(context: android.content.Context, timeMs: Long): String {
-    val date = Date(timeMs)
-    return "${DateFormat.getDateFormat(context).format(date)} ${DateFormat.getTimeFormat(context).format(date)}"
-}
-
-private fun relayDateTime(context: android.content.Context, iso: String): String =
-    parseIsoMillis(iso)?.let { shortDateTime(context, it) } ?: iso
 
 private val PREVIEW_WAITING_ORDERS = listOf(
     WaitingOrder("r1", WaitingOrder.Kind.REMOVE, "Pixel 7", "workstation", 1_765_000_000_000L),

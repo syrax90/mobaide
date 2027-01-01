@@ -182,7 +182,8 @@ private fun ExplainBody(
             selected = state.mode == DeletionMode.Scheduled,
             onClick = { onModeChange(DeletionMode.Scheduled) },
             title = "Schedule for 14 days (recommended)",
-            subtitle = "You can cancel any time during the grace window — sign back in or use the email link.",
+            subtitle = "You can cancel any time during the grace window — sign back in and use the banner, " +
+                "or follow the emailed link.",
             danger = false,
         )
         Spacer(Modifier.height(6.dp))

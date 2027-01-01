@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stubLocalStorage } from '../../test/localStorageStub';
@@ -25,6 +25,11 @@ vi.mock('../../notifications/notificationService', () => ({
 const { useNotificationPrefsStore } = await import('../../stores/notificationPrefsStore');
 const { useSessionStore } = await import('../../auth/sessionStore');
 const { useThemeStore } = await import('../../stores/themeStore');
+const { ORDER_PATHS, orderQueueStore } = await import('../../securechannel/orderQueue');
+const { installOrderQueue } = await import('../../securechannel/orders');
+const { activateAccount, installSecureChannelRuntime, useSecureChannelStore } = await import(
+  '../../securechannel/runtime'
+);
 const { SettingsScreen } = await import('./SettingsScreen');
 
 let client: QueryClient;
@@ -142,5 +147,44 @@ describe('SettingsScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     expect(invalidate).toHaveBeenCalledWith('manual');
+  });
+
+  it('asks before the sign-out while an order waits, and not for an encrypted computer alone', () => {
+    const invalidate = vi.fn();
+    useSessionStore.setState({ invalidateUserSession: invalidate } as never);
+    const queue = orderQueueStore(null);
+    installSecureChannelRuntime({
+      keyStore: null,
+      userId: () => 'u-1',
+      x25519Supported: () => Promise.resolve(true),
+    });
+    activateAccount('u-1');
+    installOrderQueue(queue);
+    useSecureChannelStore.setState({ pinned: new Map([['agent-1', 'fingerprint']]) });
+    renderScreen();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    // The removal of a device that did not reach its computer stops while signed out.
+    queue.append('u-1', {
+      agent_id: 'agent-1',
+      path: ORDER_PATHS.remove,
+      body: { device_id: 'x' },
+      request_id: 'r-1',
+      created_at: Date.now(),
+    });
+    installOrderQueue(queue);
+    renderScreen();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+
+    const question = screen.getByRole('alertdialog');
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(question).getByRole('button', { name: 'Sign out' }));
+    expect(invalidate).toHaveBeenCalledTimes(2);
+
+    installOrderQueue(null);
+    installSecureChannelRuntime(null);
   });
 });

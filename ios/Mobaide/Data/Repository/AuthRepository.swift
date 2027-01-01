@@ -212,8 +212,8 @@ struct AuthRepository: Sendable {
 
     func isLoggedIn() async -> Bool { await sessionManager.isLoggedIn() }
 
-    func userLogout(rememberedUserId: String? = nil) async {
-        await sessionManager.userLogout(rememberedUserId: rememberedUserId)
+    func logoutDeletedAccount(userId: String?) async {
+        await sessionManager.logoutDeletedAccount(userId: userId)
     }
 
     func getUserId() -> String? { userIdentityStore.getUserId() }

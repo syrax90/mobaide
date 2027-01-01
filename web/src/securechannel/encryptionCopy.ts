@@ -306,10 +306,9 @@ export function notIncludedLine(computerName: string, approverName: string): str
   return `Not included: ${computerName}. ${approverName} does not use it with encryption, or could not add this browser there.`;
 }
 
-/** Before a sign-out while this account has a pinned computer: the sign-out deletes the keys. */
+/** Before a sign-out while orders of this account wait. */
 export const SIGN_OUT_COPY = {
   title: 'Sign out?',
-  body: 'This browser loses its encrypted access to your computers. To get it back, approve this browser from a phone, or run mobaide-agent devices add on the computer (on Windows, as administrator) and paste the code line.',
   confirm: 'Sign out',
   cancel: 'Cancel',
   /** After the count of the orders that wait (PROTOCOL.md "Secure channel order queue", Sign-out). */
@@ -317,11 +316,11 @@ export const SIGN_OUT_COPY = {
     'To remove a device another way, open the devices of that computer on another phone, or run mobaide-agent devices remove on the computer.',
 } as const;
 
-/** The sign-out deletes the queue with the keys: the orders that wait are lost. */
+/** The queue stays with the keys, but nothing goes out while signed out. */
 export function signOutOrdersLine(count: number): string {
   return count === 1
-    ? '1 order has not reached your computers. It is lost when you sign out.'
-    : `${String(count)} orders have not reached your computers. They are lost when you sign out.`;
+    ? '1 order has not reached your computers. This browser sends it only after you sign in to this account here again.'
+    : `${String(count)} orders have not reached your computers. This browser sends them only after you sign in to this account here again.`;
 }
 
 /**

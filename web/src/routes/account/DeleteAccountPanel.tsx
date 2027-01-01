@@ -10,6 +10,7 @@ import { disableGoogleAutoSelect } from '../../auth/googleSignIn';
 import { useSessionStore } from '../../auth/sessionStore';
 import { AppleSignInButton } from '../../components/auth/AppleSignInButton';
 import { GoogleSignInButton } from '../../components/auth/GoogleSignInButton';
+import { deleteAccountKeys } from '../../securechannel/runtime';
 
 /**
  * `Explain -> ReAuth -> ConfirmEmail`, the same machine as Android's
@@ -61,6 +62,9 @@ export function DeleteAccountPanel({ email, onClose }: DeleteAccountPanelProps) 
     }
     setError(null);
     setBusy(true);
+    // Read before the request: the server's 4010 close can end the session here
+    // before the response arrives.
+    const userId = useSessionStore.getState().session?.userId ?? null;
     try {
       await deleteAccount({
         method: step.method,
@@ -78,6 +82,8 @@ export function DeleteAccountPanel({ email, onClose }: DeleteAccountPanelProps) 
       // leaves no grace window, so telling the user to sign back in to cancel
       // would send them at an account that no longer exists.
       invalidateUserSession(mode === 'scheduled' ? 'deletionScheduled' : 'manual');
+      // The one place that deletes the encryption keys: a sign-out keeps them.
+      if (userId !== null) deleteAccountKeys(userId);
     } catch (cause) {
       setError(deleteAccountMessage(cause));
       setBusy(false);
@@ -115,9 +121,7 @@ export function DeleteAccountPanel({ email, onClose }: DeleteAccountPanelProps) 
               <span>
                 <strong>Schedule for 14 days (recommended)</strong>
                 {/* Signing in does not itself cancel — it only surfaces the
-                    banner carrying the cancel button. Android and iOS both
-                    still offer "sign back in" as a cancellation method, which
-                    is false on the same evidence as the grace banner. */}
+                    banner carrying the cancel button. */}
                 <small>
                   You can cancel any time during the grace window — sign back in
                   and use the banner, or follow the emailed link.

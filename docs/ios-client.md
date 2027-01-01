@@ -672,7 +672,7 @@ The client half of the secure channel. The app reads the full alert text from th
 
 | File | Role |
 |---|---|
-| `Data/SecureChannel/SecureChannelKeyStore.swift` | One device key per account and the pinned agent keys, in the keychain (`afterFirstUnlockThisDeviceOnly`). |
+| `Data/SecureChannel/SecureChannelKeyStore.swift` | One device key per account and the pinned agent keys, in the keychain (`afterFirstUnlockThisDeviceOnly`). A sign-out keeps them; only `SessionManager.logoutDeletedAccount` deletes them. |
 | `Data/SecureChannel/SecureChannelKeyring.swift` | Decides for each agent: plaintext, secure only, or blocked. |
 | `Data/SecureChannel/NoiseIK.swift`, `SecureChannel.swift` | The Noise handshake and the records. |
 | `Data/SecureChannel/SecureTransportFactory.swift`, `SecureWebSocketConnection.swift` | The one place that opens an agent WebSocket; the secure route for a pinned agent. |

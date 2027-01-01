@@ -3,9 +3,9 @@ package com.mobaide.app.data.securechannel
 import android.content.Context
 
 /**
- * The accounts whose keys a sign-out must still delete. The marker is written
- * before the delete and removed after it, so a delete that failed or was cut
- * short finishes at the next start, before any key is made or used.
+ * The accounts whose keys an account deletion must still delete. The marker is
+ * written before the delete and removed after it, so a delete that failed or
+ * was cut short finishes at the next start, before any key is made or used.
  */
 interface PendingKeyDeletes {
     fun pending(): Set<String>
