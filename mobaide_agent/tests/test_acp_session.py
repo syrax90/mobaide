@@ -41,6 +41,7 @@ import psutil
 import pytest
 
 from mobaide.acp import fork as fk
+from mobaide.acp import junie_transcript
 from mobaide.acp import session as session_mod
 from mobaide.acp import signin
 from mobaide.acp.agents import (
@@ -93,6 +94,7 @@ from mobaide.core.codex_launcher import CodexLauncher, CodexOptions
 from mobaide.core.copilot_launcher import CopilotLauncher, CopilotOptions
 from mobaide.core.cursor_launcher import CursorLauncher, CursorOptions
 from mobaide.core.hook_settings import chat_hook_settings
+from mobaide.core.junie_launcher import JunieLauncher, JunieOptions
 from mobaide.core.models import SessionConfig, SessionKind, SessionState
 from mobaide.core.opencode_launcher import OpenCodeLauncher, OpenCodeOptions
 from mobaide.core.pi_launcher import PiLauncher, PiOptions
@@ -4450,6 +4452,50 @@ def _pi_card_call(
     }
 
 
+def _junie_text(text: str) -> list[dict[str, Any]]:
+    return [{"type": "content", "content": {"type": "text", "text": text}}]
+
+
+def _junie_source(arguments: Any) -> str:
+    """The tool input as Junie writes it."""
+    return "\n" + orjson.dumps(arguments, option=orjson.OPT_INDENT_2).decode()
+
+
+def _junie_card_call(
+    tool: str, arguments: Any, *, server: str = _OTHER_CARD_SERVER, name: str = "show_card", **fields: Any
+) -> dict[str, Any]:
+    """A ``show_card`` call as Junie reports it while it runs: the input is
+    JSON text in ``content``."""
+    return {
+        "sessionUpdate": "tool_call",
+        "toolCallId": tool,
+        "title": f"{server}/{name}",
+        "kind": "other",
+        "status": "in_progress",
+        "content": _junie_text(_junie_source(arguments)),
+        "locations": [],
+        "_meta": {"is_mcp_tool_call": True},
+        **fields,
+    }
+
+
+def _ended_junie_card_call(tool: str, **fields: Any) -> dict[str, Any]:
+    """The same call at its end and in a replay: a summary replaces the input,
+    also for a card that the tool refused."""
+    return _junie_card_call(tool, None, **{"status": "completed", "content": _junie_text("Show a card"), **fields})
+
+
+_JUNIE_SUBAGENT = {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "agent-1",
+    "title": "Subagent junie-cli-docs",
+    "kind": "think",
+    "status": "in_progress",
+    "content": [],
+    "locations": [],
+}
+
+
 # How OpenCode 2 ends a call that the user stopped while the model wrote it.
 _OPENCODE_INTERRUPTED = {
     "sessionUpdate": "tool_call_update",
@@ -4485,6 +4531,7 @@ async def _card_plan(kind: str, tmp_path: Path) -> dict[str, Any]:
         "copilot": (CopilotLauncher(), CopilotOptions()),
         "opencode": (OpenCodeLauncher(), OpenCodeOptions()),
         "pi": (PiLauncher(), PiOptions()),
+        "junie": (JunieLauncher(), JunieOptions()),
     }[kind]
     spec = build_chat_agents({kind: launcher}, test_mode=True)[kind]
     plan = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), options)
@@ -4573,9 +4620,7 @@ class TestCardCalls:
         }
         running_titles = {"Show card"}
         if kind == "cursor":
-            # It reports a card that the tool refused as completed, and a call
-            # first without its tool.
-            expected["Office map"]["status"] = "completed"
+            # It reports a call first without its tool.
             running_titles.add("MCP: tool")
         cards = {item["title"]: item for item in m.of_type("tool") if item["title"] in expected}
         assert {title: _without_id(item) for title, item in cards.items()} == expected
@@ -4639,29 +4684,33 @@ class TestCardCalls:
         assert m.items["c1"] == shown
 
     @pytest.mark.parametrize(
-        ("form", "update", "title", "text"),
+        ("form", "update", "status", "title", "text"),
         [
             (
                 card_forms.CODEX,
                 _codex_card_call("c1", CARD_FORM, status="failed"),
+                "failed",
                 "Pick a planet",
                 CARD_FORM["text"],
             ),
             (
                 card_forms.CLAUDE,
                 _claude_card_call("c1", CARD_UNKNOWN_BLOCK, status="completed"),
+                "failed",
                 "Office map",
                 CARD_UNKNOWN_BLOCK["text"],
             ),
             (
                 card_forms.CLAUDE,
                 _claude_card_call("c1", CARD_FORM, parent="toolu_parent", status="completed"),
+                "completed",
                 "Pick a planet",
                 CARD_FORM["text"],
             ),
             (
                 card_forms.ANTIGRAVITY,
                 _antigravity_card_call(f"{_AGY_SUBAGENT}:c1", CARD_FORM, status="completed"),
+                "completed",
                 "Pick a planet",
                 CARD_FORM["text"],
             ),
@@ -4670,6 +4719,7 @@ class TestCardCalls:
                 _copilot_card_call(
                     "c1", CARD_FORM, status="completed", _meta={"github.com/copilot": {"agentId": "a1"}}
                 ),
+                "completed",
                 "Pick a planet",
                 CARD_FORM["text"],
             ),
@@ -4678,12 +4728,14 @@ class TestCardCalls:
                 _opencode_card_call(
                     "ses_child:c1", CARD_FORM, status="completed", _meta={OPENCODE_CHILD_META: {"id": "ses_child"}}
                 ),
+                "completed",
                 "Pick a planet",
                 CARD_FORM["text"],
             ),
             (
                 card_forms.CLAUDE,
                 _claude_card_call("c1", {"card": CARD_FORM["card"]}, status="completed"),
+                "failed",
                 "Show card",
                 "The card was not shown:\n- ",
             ),
@@ -4698,7 +4750,11 @@ class TestCardCalls:
             "no text version",
         ],
     )
-    async def test_a_call_that_ends_without_a_card_shows_its_text(self, open_chat, form, update, title, text):
+    async def test_a_call_that_ends_without_a_card_shows_its_text(
+        self, open_chat, form, update, status, title, text
+    ):
+        """A call that the agent reports as completed is failed when its card
+        does not pass the check; a subagent's valid card stays completed."""
         tool_id = update["toolCallId"]
         m = await open_chat(argv=MINI_AGENT_ARGV, card_form=form)
 
@@ -4707,7 +4763,7 @@ class TestCardCalls:
 
         tool = m.items[tool_id]
         assert "card" not in tool
-        assert (tool["title"], tool["kind"], tool["input"]) == (title, "other", None)
+        assert (tool["status"], tool["title"], tool["kind"], tool["input"]) == (status, title, "other", None)
         [part] = tool["content"]
         assert part["type"] == "text"
         assert part["text"].startswith(text)
@@ -4890,6 +4946,7 @@ class TestCardCalls:
         assert m.state["rich_answers"] is False
         assert _without_id(m.items["r-all"]) == _fixture_tool("events_card")
         assert "card" not in m.items["r-tampered"]
+        assert m.items["r-tampered"]["status"] == "failed"
         assert m.items["r-tampered"]["content"] == [{"type": "text", "text": CARD_ALL_BLOCKS["text"]}]
 
 
@@ -4977,6 +5034,22 @@ def _own_opencode_1_ask(server: str) -> dict[str, Any]:
     return _ask(call, [call])
 
 
+def _own_junie_ask(
+    server: str,
+    *,
+    arguments: Any = CARD_FORM,
+    tool: str = "show_card",
+    reported_server: str | None = None,
+    before: tuple[dict[str, Any], ...] = (),
+    **fields: Any,
+) -> dict[str, Any]:
+    """Junie's request: the call it reported before, once more, with its input.
+    ``fields`` are of the request alone."""
+    call = _junie_card_call("c1", arguments, server=reported_server or server, name=tool)
+    asked = _junie_card_call("c1", arguments, server=server, name=tool, status="pending")
+    return _ask({**asked, **fields}, [*before, call])
+
+
 def _from_child(request: dict[str, Any]) -> dict[str, Any]:
     """The same request and the updates before it, from a child session."""
     announce = {"sessionUpdate": "subagent_update", "sessionId": "asks-agent-1", "title": "Explore",
@@ -5049,6 +5122,23 @@ _OTHER_ASKS: dict[card_forms.CardForm, dict[str, tuple[Callable[[str], dict[str,
         "opencode no tool lent": (_own_opencode_ask, {"rich_answers": False}),
         "opencode 1 own card tool": (_own_opencode_1_ask, {}),
     },
+    card_forms.JUNIE: {
+        "junie no mcp mark": (lambda s: _own_junie_ask(s, _meta={}), {}),
+        "junie other server": (lambda s: _own_junie_ask(_FOREIGN_CARD_SERVER), {}),
+        "junie call of other server": (
+            lambda s: _own_junie_ask(s, reported_server=_FOREIGN_CARD_SERVER), {}
+        ),
+        "junie other tool": (lambda s: _own_junie_ask(s, tool="other_tool"), {}),
+        "junie longer title": (lambda s: _own_junie_ask(s, title=f"{s}/show_card and more"), {}),
+        "junie refused card": (lambda s: _own_junie_ask(s, arguments=CARD_UNKNOWN_BLOCK), {}),
+        "junie cut input": (
+            lambda s: _own_junie_ask(s, content=_junie_text(_junie_source(CARD_FORM)[:-20])), {}
+        ),
+        "junie input not json": (lambda s: _own_junie_ask(s, content=_junie_text("Show a card")), {}),
+        "junie other call": (lambda s: _own_junie_ask(s, toolCallId="c2"), {}),
+        "junie subagent": (lambda s: _own_junie_ask(s, before=(_JUNIE_SUBAGENT,)), {}),
+        "junie no tool lent": (_own_junie_ask, {"rich_answers": False}),
+    },
 }
 
 
@@ -5065,8 +5155,9 @@ class TestCardPermission:
             (card_forms.ANTIGRAVITY, _own_antigravity_ask),
             (card_forms.ANTIGRAVITY, functools.partial(_own_antigravity_ask, deferred=True)),
             (card_forms.OPENCODE, _own_opencode_ask),
+            (card_forms.JUNIE, _own_junie_ask),
         ],
-        ids=["claude", "codex", "cursor", "antigravity", "antigravity deferred", "opencode"],
+        ids=["claude", "codex", "cursor", "antigravity", "antigravity deferred", "opencode", "junie"],
     )
     async def test_the_own_card_tool_is_allowed_without_asking(self, open_chat, form, ask):
         m = await open_chat(argv=CLIENT_REQUEST_AGENT_ARGV, rich_answers=True, card_form=form)
@@ -5130,6 +5221,60 @@ class TestCardPermission:
 
         assert m.items["sub-1"]["status"] == status
 
+    @pytest.mark.parametrize(
+        ("form", "ask", "plan_fields", "text"),
+        [
+            (card_forms.COPILOT, _own_copilot_ask, {}, CARD_FORM["text"]),
+            (card_forms.OPENCODE, _own_opencode_1_ask, {}, CARD_FORM["text"]),
+            (
+                card_forms.CLAUDE,
+                lambda s: _own_claude_ask(s, parentToolUseId="toolu_parent"),
+                {},
+                CARD_FORM["text"],
+            ),
+            (card_forms.CURSOR, lambda s: _from_child(_own_cursor_ask(s)), {"subagents": True}, CARD_FORM["text"]),
+            (
+                card_forms.JUNIE,
+                lambda s: _own_junie_ask(s, arguments=CARD_UNKNOWN_BLOCK),
+                {},
+                CARD_UNKNOWN_BLOCK["text"],
+            ),
+            (
+                card_forms.JUNIE,
+                lambda s: _own_junie_ask(s, arguments={**CARD_FORM, "text": "Open https://example.com"}),
+                {},
+                None,
+            ),
+            (card_forms.JUNIE, lambda s: _own_junie_ask(s, arguments=[CARD_FORM]), {}, None),
+        ],
+        ids=[
+            "copilot",
+            "opencode 1",
+            "claude subagent",
+            "cursor child session",
+            "junie refused card",
+            "text version refused",
+            "no input",
+        ],
+    )
+    async def test_a_request_about_a_card_shows_the_card_as_text(self, open_chat, form, ask, plan_fields, text):
+        """The row of the running call shows nothing, so the request says what
+        the card is, never with the input as JSON or an unchecked text."""
+        m = await open_chat(
+            argv=CLIENT_REQUEST_AGENT_ARGV, rich_answers=True, card_form=form, **plan_fields
+        )
+        server = card_lend.server_name(m.session.session_id)
+
+        await m.command("prompt", text=orjson.dumps(ask(server)).decode())
+        await m.until(lambda: bool(m.state.get("requests")))
+
+        [request] = m.state["requests"]
+        # A child session's request has the child's name in front.
+        assert request["title"].endswith("Show card")
+        assert request["content"] == ([] if text is None else [{"type": "text", "text": text}])
+        row = m.items[request["tool_call_id"]]
+        assert (row["status"], row["input"], row["content"]) == ("pending", None, [])
+
     async def test_a_copilot_command_with_the_title_of_the_card_tool_is_asked_as_a_command(self, open_chat):
         m = await open_chat(
             argv=CLIENT_REQUEST_AGENT_ARGV, rich_answers=True, card_form=card_forms.COPILOT
@@ -5146,6 +5291,199 @@ class TestCardPermission:
         assert orjson.loads(m.items["c1"]["input"]) == command
         await m.command("respond", request_id=request["id"], option_id="reject")
         await m.until(_turn_done(m, '{"result": {"outcome": {"optionId": "reject", "outcome": "selected"}}}'))
+
+
+def _asked_tools(m: TimelineMirror) -> set[str]:
+    """The tool call ids of every request the user saw."""
+    patches = [
+        ev["patch"] for f in m.frames if f["t"] == "events" for ev in f["events"] if ev["type"] == "state"
+    ]
+    return {request["tool_call_id"] for patch in patches for request in patch.get("requests") or []}
+
+
+def _shows_no_source(m: TimelineMirror, tool_id: str) -> bool:
+    """Whether every copy of the item that went out while the call ran has
+    nothing of the input."""
+    running = [item for item in _sent_items(m, tool_id) if item["status"] in ("pending", "in_progress")]
+    return bool(running) and all(
+        (item["title"], item["input"], item["content"]) == ("Show card", None, []) for item in running
+    )
+
+
+class TestJunieCards:
+    """``show_card`` in a Junie chat. Junie asks for every call, sends the
+    input as JSON text that its end and a replay lack, and reports the calls
+    of a subagent without a mark and without an end."""
+
+    @pytest.mark.parametrize("option", ["Yes", "No"])
+    async def test_only_the_card_that_the_tool_refuses_is_asked(self, open_chat, tmp_path, option):
+        """Once allowed, Junie reports the refused card as completed: its row
+        is failed all the same."""
+        m = await open_chat(**await _card_plan("junie", tmp_path))
+
+        await m.command("prompt", text="card")
+        await m.until(lambda: bool(m.state.get("requests")))
+        [request] = m.state["requests"]
+        assert request["title"] == "Show card"
+        assert request["content"] == [{"type": "text", "text": CARD_UNKNOWN_BLOCK["text"]}]
+        await m.command("respond", request_id=request["id"], option_id=option)
+        await m.until(_turn_done(m, "Pick a planet in the card."))
+
+        assert m.state["rich_answers"] is True
+        cards = {item["title"]: item for item in m.of_type("tool")}
+        assert {title: _without_id(item) for title, item in cards.items()} == {
+            "Release check": _fixture_tool("events_card"),
+            "Rollout plan": _fixture_tool("events_card_more_blocks"),
+            "Office map": _fixture_tool("events_card_failed"),
+            "Pick a planet": _fixture_tool("snapshot_card_replayed"),
+        }
+        assert _asked_tools(m) == {cards["Office map"]["id"]}
+        assert all(_shows_no_source(m, item["id"]) for item in cards.values())
+
+    @pytest.mark.parametrize(("option", "status"), [("Yes", "completed"), ("No", "failed")])
+    async def test_a_subagent_s_card_is_asked_and_shows_as_its_text(self, open_chat, tmp_path, option, status):
+        m = await open_chat(**await _card_plan("junie", tmp_path))
+
+        await m.command("prompt", text="card subagent")
+        await m.until(lambda: bool(m.state.get("requests")))
+        [request] = m.state["requests"]
+        nested = request["tool_call_id"]
+        assert request["content"] == [{"type": "text", "text": CARD_ALL_BLOCKS["text"]}]
+        await m.command("respond", request_id=request["id"], option_id=option)
+        await m.until(lambda: any(r["tool_call_id"] != nested for r in m.state["requests"]))
+        # The subagent is done, and Junie says nothing more of its card.
+        assert [t["status"] for t in m.of_type("tool") if t["kind"] == "think"] == ["completed"]
+        [refused] = m.state["requests"]
+        await m.command("respond", request_id=refused["id"], option_id="No")
+        await m.until(_turn_done(m, "Pick a planet in the card."))
+
+        card = m.items[nested]
+        assert (card["title"], card["status"]) == ("Release check", status)
+        assert card["content"] == [{"type": "text", "text": CARD_ALL_BLOCKS["text"]}]
+        assert all("card" not in sent for sent in _sent_items(m, nested))
+        assert _shows_no_source(m, nested)
+        # After the subagent the conversation's own cards show without a question.
+        assert [item["title"] for item in m.of_type("tool") if "card" in item] == ["Rollout plan", "Pick a planet"]
+        assert _asked_tools(m) == {nested, refused["tool_call_id"]}
+
+    @pytest.mark.parametrize(
+        ("arguments", "option", "status"),
+        [(CARD_FORM, "allow", "completed"), (CARD_FORM, "reject", "failed"), (CARD_UNKNOWN_BLOCK, "allow", "failed")],
+        ids=["allowed", "rejected", "allowed but refused by the tool"],
+    )
+    async def test_a_subagent_s_card_that_only_its_request_reported_ends_as_answered(
+        self, open_chat, arguments, option, status
+    ):
+        m = await open_chat(argv=CLIENT_REQUEST_AGENT_ARGV, rich_answers=True, card_form=card_forms.JUNIE)
+        call = _junie_card_call("c1", arguments, server=card_lend.server_name(m.session.session_id), status="pending")
+
+        await m.command("prompt", text=orjson.dumps(_ask(call, [_JUNIE_SUBAGENT])).decode())
+        await m.until(lambda: bool(m.state.get("requests")))
+        [request] = m.state["requests"]
+        await m.command("respond", request_id=request["id"], option_id=option)
+        await m.until(lambda: m.status == "ready" and bool(m.texts("agent")))
+
+        assert "card" not in m.items["c1"]
+        assert (m.items["c1"]["title"], m.items["c1"]["status"]) == (arguments["title"], status)
+        assert m.items["c1"]["content"] == [{"type": "text", "text": arguments["text"]}]
+
+    async def test_a_subagent_s_card_that_junie_did_not_ask_for_ends_with_the_turn(self, open_chat):
+        """A rule in the user's own allowlist lets the call run at once."""
+        m = await open_chat(argv=CLIENT_REQUEST_AGENT_ARGV, card_form=card_forms.JUNIE)
+        updates = [
+            _JUNIE_SUBAGENT,
+            _junie_card_call("c1", CARD_FORM),
+            {**_JUNIE_SUBAGENT, "sessionUpdate": "tool_call_update", "status": "completed"},
+        ]
+
+        turn = {"updates": updates, "method": "_test/done", "notify": True}
+        await m.command("prompt", text=orjson.dumps(turn).decode())
+        await m.until(_turn_done(m, '{"notified": true}'))
+
+        assert "card" not in m.items["c1"]
+        assert (m.items["c1"]["title"], m.items["c1"]["status"]) == ("Pick a planet", "completed")
+        assert m.items["c1"]["content"] == [{"type": "text", "text": CARD_FORM["text"]}]
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            _junie_text(_junie_source(CARD_FORM)[:-20]),
+            _junie_text("Show a card"),
+            _junie_text(_junie_source([CARD_FORM])),
+            [],
+        ],
+        ids=["cut", "not json", "not an object", "no content"],
+    )
+    async def test_an_input_that_cannot_be_read_gives_the_normal_row_without_a_card(self, open_chat, content):
+        m = await open_chat(argv=MINI_AGENT_ARGV, card_form=card_forms.JUNIE)
+
+        _agent_sends(m, _junie_card_call("c1", CARD_FORM, content=content))
+        await m.until(lambda: "c1" in m.items)
+        _agent_sends(m, _ended_junie_card_call("c1", sessionUpdate="tool_call_update"))
+        await m.until(lambda: m.items["c1"]["status"] in ("completed", "failed"))
+
+        assert _without_id(m.items["c1"]) == _NO_INPUT_ITEM
+        assert _shows_no_source(m, "c1")
+
+    async def test_the_same_title_without_the_mcp_mark_is_no_card(self, open_chat):
+        m = await open_chat(argv=MINI_AGENT_ARGV, card_form=card_forms.JUNIE)
+        call = _junie_card_call("c1", CARD_FORM, _meta={})
+
+        _agent_sends(m, call)
+        _agent_sends(m, {**call, "sessionUpdate": "tool_call_update", "status": "completed"})
+        await m.until(lambda: m.items.get("c1", {}).get("status") == "completed")
+
+        assert "card" not in m.items["c1"]
+        assert m.items["c1"]["title"] == call["title"]
+
+    async def test_stored_cards_come_back_at_a_reload_and_after_a_restart(self, open_chat, tmp_path):
+        """The replay has a summary for each call; the inputs are in Junie's
+        own record, which stays as it was."""
+        record = tmp_path / "junie-home" / "sessions" / "session-261116-204456-ieyl" / "events.jsonl"
+        record.parent.mkdir(parents=True)
+        stored = {
+            "r-all": (CARD_ALL_BLOCKS, "MainAgent"),
+            "r-refused": (CARD_UNKNOWN_BLOCK, "MainAgent"),
+            "r-subagent": (CARD_FORM, "SubAgent"),
+        }
+        events = [
+            {"event": {"agentEvent": {
+                "kind": "McpBlockUpdatedEvent", "stepId": step, "toolName": f"{_OTHER_CARD_SERVER}/show_card",
+                "input": _junie_source(arguments), "agent": {"kind": agent}}}}
+            for step, (arguments, agent) in stored.items()
+        ]
+        record.write_bytes(b"".join(orjson.dumps(event) + b"\n" for event in events))
+        before = record.read_bytes()
+        m = await open_chat(
+            argv=_replay_agent([_ended_junie_card_call(step) for step in (*stored, "r-not-stored")]),
+            load_session_id=record.parent.name,
+            card_form=card_forms.JUNIE,
+            stored_cards=functools.partial(junie_transcript.stored_card_calls, tmp_path / "junie-home"),
+        )
+
+        def shown() -> dict[str, Any]:
+            return {item_id: _without_id(item) for item_id, item in m.items.items() if item["type"] == "tool"}
+
+        await m.until(lambda: len(shown()) == 4)
+        first = shown()
+        assert first["r-all"] == _fixture_tool("events_card")
+        assert first["r-refused"] == _fixture_tool("events_card_failed")
+        assert first["r-subagent"] == {
+            **_NO_INPUT_ITEM,
+            "title": "Pick a planet",
+            "status": "completed",
+            "content": [{"type": "text", "text": CARD_FORM["text"]}],
+        }
+        assert first["r-not-stored"] == _NO_INPUT_ITEM
+
+        assert m.session.pid is not None
+        psutil.Process(m.session.pid).kill()
+        await m.until(lambda: m.status == "error")
+        assert (await m.command("restart"))["ok"] is True
+        await m.until(lambda: m.status == "ready" and len(shown()) == 4)
+        assert shown() == first
+        assert [path for path in (tmp_path / "junie-home").rglob("*") if path.is_file()] == [record]
+        assert record.read_bytes() == before
 
 
 class TestAntigravityModel:

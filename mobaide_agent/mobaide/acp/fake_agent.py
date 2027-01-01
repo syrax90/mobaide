@@ -89,20 +89,20 @@ prompt text picks the scenario:
   ``clientCapabilities.session.promptSuggestions``, sends a predicted next
   prompt (``prompt_suggestions_update``) a moment after the reply. The next
   prompt withdraws it (an empty list) before its turn starts;
-* ``card`` — every flavor but Junie calls ``show_card`` of the card server
+* ``card`` — every flavor calls ``show_card`` of the card server
   lent in ``mcpServers`` (the OpenCode flavor: in its inline config), in the
   form of its agent (see :mod:`.cards.forms`), with the tool server's own
   answer: two valid cards that use all 19 blocks, a card the tool refuses (an
   unknown block), and a form, whose input the Claude and Codex flavors send
   partial first, then whole. With ``permission`` in the prompt, those two,
   Copilot and OpenCode ask to run the form's call first, as a rule of the user
-  would make them. Cursor and Antigravity ask for every call, and so does
-  Copilot when it was not started with ``--allow-tool`` for the tool. With
+  would make them. Cursor, Antigravity and Junie ask for every call, and so
+  does Copilot when it was not started with ``--allow-tool`` for the tool. With
   ``deferred`` in the prompt the Antigravity flavor reads the tool's
   description from a file and uses ``call_mcp_tool``, as for a tool it did not
   load at the start. With ``subagent`` in the prompt a child session of the
-  OpenCode flavor shows the first card. Without a lent card server the agent
-  says so;
+  OpenCode flavor or a subagent of the Junie flavor shows the first card.
+  Without a lent card server the agent says so;
 * ``fail`` — the turn fails (the Codex flavor first streams the provider's
   reason as text, then fails the prompt, as codex-acp ≥ 2.16);
 * ``crash`` — the process exits;
@@ -1494,7 +1494,7 @@ class FakeAgent:
             raise _RpcError(-32002, "No models are currently available for submission", {"reason": "model_not_available"})
         ok = True
         words = {word.strip(".,:;!?") for word in lower.split()}
-        if words & {"card", "cards"} and not self.junie:
+        if words & {"card", "cards"}:
             ok = await self.cards(
                 sid, ask="permission" in lower, deferred="deferred" in words, subagent="subagent" in lower
             )
@@ -1712,6 +1712,8 @@ class FakeAgent:
                 ok = await self.opencode_card_call(sid, server, arguments, ask=ask and partial, child=child)
             elif self.pi:
                 ok = await self.pi_card_call(sid, server, arguments)
+            elif self.junie:
+                ok = await self.junie_card_call(sid, server, arguments, subagent=subagent and arguments is CARD_ALL_BLOCKS)
             else:
                 ok = await self.card_call(sid, server, arguments, partial=partial, ask=ask and partial)
             if not ok:
@@ -1882,6 +1884,38 @@ class FakeAgent:
         self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tool,
                           "status": "failed" if result.get("isError") else "completed",
                           "content": [{"type": "content", "content": block} for block in result["content"]]})
+        return not self.stopped(sid)
+
+    async def junie_card_call(self, sid: str, server: str, arguments: dict[str, Any], *, subagent: bool) -> bool:
+        """Junie sends the input as JSON text with every update, asks for
+        every MCP call, and ends with a short summary, also for a card that
+        the tool refused. The call of a ``subagent`` has no mark and no end."""
+        def text(value: str) -> list[dict[str, Any]]:
+            return [{"type": "content", "content": {"type": "text", "text": value}}]
+
+        owner = {"toolCallId": self.tool_id("subagent"), "title": "Subagent junie-cli-docs", "kind": "think"}
+        if subagent:
+            self.update(sid, {"sessionUpdate": "tool_call", **owner, "status": "in_progress", "content": [], "locations": []})
+        source = text("\n" + json.dumps(arguments, indent=4))
+        call = {"toolCallId": self.tool_id("card"), "title": f"{server}/show_card", "_meta": {"is_mcp_tool_call": True}}
+        running = {**call, "kind": "other", "status": "in_progress", "content": source, "locations": []}
+        self.update(sid, {"sessionUpdate": "tool_call", **running})
+        await asyncio.sleep(0.1)
+        allowed = await self.allowed(sid, {
+            "toolCall": {**call, "status": "pending", "content": source},
+            "options": [{"optionId": "Yes", "name": "Yes", "kind": "allow_once"},
+                        {"optionId": "No", "name": "No", "kind": "reject_once"},
+                        {"optionId": "always-tool", "name": "Always allow (this tool)", "kind": "allow_always"},
+                        {"optionId": "always-server", "name": "Always allow (all tools of the server)", "kind": "allow_always"}],
+        })
+        if allowed:
+            self.update(sid, {"sessionUpdate": "tool_call_update", **running})
+            await asyncio.sleep(0.1)
+        if subagent:
+            self.update(sid, {"sessionUpdate": "tool_call_update", **owner, "status": "completed", "content": text("The card is shown.")})
+        else:
+            end = {"status": "completed", "content": text("Show a card")} if allowed else {"status": "failed", "content": source}
+            self.update(sid, {"sessionUpdate": "tool_call_update", **running, **end})
         return not self.stopped(sid)
 
     async def card_call(self, sid: str, server: str, arguments: dict[str, Any], *, partial: bool, ask: bool) -> bool:

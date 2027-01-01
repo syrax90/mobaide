@@ -115,6 +115,19 @@ Example card:
 {EXAMPLE_TEXT}"""
 
 
+_LEAD, _, _RULES = DESCRIPTION.partition("\n\n")
+# Junie tells its model about subagents and skills next to the tools. Asked for
+# "a card", the model then looked for a card feature of Junie: it gave the task
+# to a subagent or wrote a Markdown table. Junie puts no limit on a description,
+# and its tool filter sees only the start of it.
+JUNIE_DESCRIPTION = f"""\
+{_LEAD}
+
+When the user asks for a card, or for something "in a card" or "with a card", they mean this tool. Call it yourself, as your first step. Do not hand the card to a subagent, do not look for documentation, skills or files about cards, and do not write the card as Markdown text: the schema below is all you need.
+
+{_RULES}"""
+
+
 def _string(description: str, **extra: Any) -> dict[str, Any]:
     return {"type": "string", "description": description, **extra}
 
@@ -266,12 +279,12 @@ def input_schema() -> dict[str, Any]:
     }
 
 
-def tool_definition() -> dict[str, Any]:
+def tool_definition(description: str = DESCRIPTION) -> dict[str, Any]:
     """The ``tools/list`` entry of ``show_card``."""
     return {
         "name": cat.TOOL_NAME,
         "title": "Show a card",
-        "description": DESCRIPTION,
+        "description": description,
         "inputSchema": input_schema(),
         # The call changes nothing anywhere: in its default mode Codex then
         # runs it without asking.

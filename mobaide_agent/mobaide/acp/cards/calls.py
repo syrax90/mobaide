@@ -8,8 +8,8 @@ the PC only through the coding agent), and a card that passes goes on the tool
 item as ``card``. The item's text content is the text version of the card,
 which clients that know no cards show.
 
-The checker loads at the first finished call: until then this module needs
-only the standard library.
+The checker loads at the first finished call or the first request about one:
+until then this module needs only the standard library.
 """
 from __future__ import annotations
 
@@ -56,6 +56,15 @@ def show_running(item: dict[str, Any]) -> None:
     item["content"] = []
 
 
+def request_content(call: CardCall) -> list[dict[str, Any]]:
+    """What a permission request for a card call shows: the card's text
+    version, as the item of the running call shows nothing."""
+    from .checker import check_show_card
+
+    text = check_show_card(call.arguments).text
+    return [{"type": "text", "text": text}] if text is not None else []
+
+
 def show_result(item: dict[str, Any], call: CardCall, *, as_card: bool) -> None:
     """A card call that ended. ``as_card``: it completed in the
     conversation's own session. A failed call, a call that fails the check
@@ -67,6 +76,9 @@ def show_result(item: dict[str, Any], call: CardCall, *, as_card: bool) -> None:
     check = check_show_card(call.arguments)
     show_running(item)
     item.pop("card", None)
+    if item["status"] == "completed" and not check.ok:
+        # Junie ends a card that the tool refused like one it accepted.
+        item["status"] = "failed"
     item["title"] = check.title or CARD_TITLE
     if check.text is not None:
         text = check.text

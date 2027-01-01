@@ -49,6 +49,8 @@ from mobaide.acp.agents import (
     pi_sign_in_methods,
     resolve_antigravity_config,
 )
+from mobaide.acp.cards import forms as card_forms
+from mobaide.acp.fake_agent import CARD_FORM
 from mobaide.acp.install import INSTALLED_MARKER
 from mobaide.acp.trust import (
     AntigravityFolderTrust,
@@ -2101,6 +2103,26 @@ class TestJuniePrepare:
         assert asked.trust.is_trusted() is False
         assert isinstance(known.trust, JunieFolderTrust)
         assert known.trust.is_trusted() is True
+
+    async def test_stored_cards_are_read_from_the_junie_the_launch_env_points_to(self, tmp_path):
+        record = tmp_path / "junie-home" / "sessions" / "session-1" / "events.jsonl"
+        record.parent.mkdir(parents=True)
+        event = {
+            "kind": "McpBlockUpdatedEvent",
+            "stepId": "c1",
+            "toolName": "mobaide_cards_0a1b2c/show_card",
+            "input": json.dumps(CARD_FORM),
+            "agent": {"kind": "MainAgent"},
+        }
+        record.write_text(json.dumps({"event": {"agentEvent": event}}) + "\n", encoding="utf-8")
+        spec = JunieChatSpec(FakeJunieLauncher(env={"JUNIE_HOME": str(tmp_path / "junie-home")}))
+
+        plan = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), JunieOptions())
+
+        assert (spec.rich_answers, plan.card_form) == (True, card_forms.JUNIE)
+        assert plan.stored_cards is not None
+        assert plan.stored_cards("session-1") == {"c1": card_forms.CardCall("mobaide_cards_0a1b2c", CARD_FORM)}
+        assert plan.stored_cards("session-2") == {}
 
     async def test_no_junie_fails_before_the_launcher_runs(self, tmp_path):
         launcher = FakeJunieLauncher(binary=None)

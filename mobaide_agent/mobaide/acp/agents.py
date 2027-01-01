@@ -56,7 +56,7 @@ from mobaide.core.cli_launcher import (
 )
 from mobaide.core.workspaces_config import WorkspaceConfig
 
-from . import codex_bridge, pi_bridge
+from . import codex_bridge, junie_transcript, pi_bridge
 from .cards import forms as card_forms
 from .cards.leftovers import remove_card_folder, remove_stale_card_folders
 from .cards.lend import CardStart, copilot_allow_args
@@ -408,6 +408,11 @@ class ChatLaunchPlan:
     # Blocking; removes what the agent keeps on disk of the lent server, by
     # the server's name, once the chat closed.
     card_cleanup: Callable[[str], None] | None = field(default=None, repr=False)
+    # Blocking; the card calls of a stored conversation by tool call id, from
+    # the agent's own files: for an agent that replays a call without its input.
+    stored_cards: Callable[[str], dict[str, card_forms.CardCall]] | None = field(
+        default=None, repr=False
+    )
     # The agent takes the Agent SDK's ``allowedTools`` (claude-agent-acp): a
     # tool that Mobaide lends is named there, so the agent runs it without
     # asking. A deny or ask rule in the user's own settings still wins.
@@ -1850,6 +1855,7 @@ class JunieChatSpec(_ChatSpecBase):
 
     kind = "junie"
     display_name = "Junie"
+    rich_answers = True
     command_env = JUNIE_ACP_COMMAND_ENV
     fake_flavor = "junie"
     lists_real_folder = True
@@ -1928,6 +1934,8 @@ class JunieChatSpec(_ChatSpecBase):
             # Junie's own Brave mode still asks before it implements a plan.
             decision_tool_prefixes=(JUNIE_PLAN_REVIEW_PREFIX,),
             restore_skip_option_ids=(JUNIE_BRAVE_OPTION,),
+            card_form=card_forms.JUNIE,
+            stored_cards=functools.partial(junie_transcript.stored_card_calls, junie_home(env)),
         )
 
 

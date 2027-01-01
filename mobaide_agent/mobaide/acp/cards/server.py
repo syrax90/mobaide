@@ -18,12 +18,13 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import dataclass
 from typing import Any, BinaryIO
 
 from mobaide import __version__
 
 from . import catalog as cat
-from .guide import DESCRIPTION, FORMAT_REMINDER, tool_definition
+from .guide import DESCRIPTION, FORMAT_REMINDER, JUNIE_DESCRIPTION, tool_definition
 
 # Newest first: a client that asks for a version not listed here gets the first.
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -39,6 +40,9 @@ INSTRUCTIONS = (
 # tool asks, and puts the instructions in a file that its model then reads
 # before the first card: a step in the chat that tells it nothing new.
 ANTIGRAVITY_CLIENT = "antigravity-client"
+# The MCP client name of Junie. It gives its model no instructions of a server,
+# so what it needs to know is in the description.
+JUNIE_CLIENT = "junie-client"
 SERVER_INFO = {
     "name": "mobaide-cards",
     "title": "Mobaide cards",
@@ -59,6 +63,13 @@ ACCEPTED_TEXT = "Card accepted. The user sees it in the app."
 REJECTED_TEXT = "Card rejected. Fix these problems and call show_card again:"
 
 
+@dataclass
+class Client:
+    """The agent on the other side, as its ``initialize`` named it."""
+
+    name: str = ""
+
+
 class _RpcError(Exception):
     def __init__(self, code: int, message: str) -> None:
         super().__init__(message)
@@ -70,7 +81,7 @@ def _error(msg_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}
 
 
-def _initialize(params: Any) -> dict[str, Any]:
+def _initialize(params: Any, client: Client) -> dict[str, Any]:
     params = params if isinstance(params, dict) else {}
     requested = params.get("protocolVersion")
     version = requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
@@ -80,8 +91,9 @@ def _initialize(params: Any) -> dict[str, Any]:
         "serverInfo": SERVER_INFO,
         "instructions": INSTRUCTIONS,
     }
-    client = params.get("clientInfo")
-    if isinstance(client, dict) and client.get("name") == ANTIGRAVITY_CLIENT:
+    info = params.get("clientInfo")
+    client.name = str(info.get("name") or "") if isinstance(info, dict) else ""
+    if client.name == ANTIGRAVITY_CLIENT:
         del result["instructions"]
     return result
 
@@ -115,8 +127,10 @@ def _format_help(arguments: Any) -> str:
     return f"How to use the tool:\n{DESCRIPTION}"
 
 
-def handle(message: Any) -> dict[str, Any] | None:
-    """The reply to one JSON-RPC message, or None when it needs none."""
+def handle(message: Any, client: Client | None = None) -> dict[str, Any] | None:
+    """The reply to one JSON-RPC message, or None when it needs none.
+    ``client`` carries what ``initialize`` said to the later messages."""
+    client = client if client is not None else Client()
     if not isinstance(message, dict):
         return _error(None, ERR_INVALID_REQUEST, "Invalid request")
     if "id" not in message or "method" not in message:
@@ -129,11 +143,12 @@ def handle(message: Any) -> dict[str, Any] | None:
     params = message.get("params")
     try:
         if method == "initialize":
-            result = _initialize(params)
+            result = _initialize(params, client)
         elif method == "ping":
             result = {}
         elif method == "tools/list":
-            result = {"tools": [tool_definition()]}
+            junie = client.name == JUNIE_CLIENT
+            result = {"tools": [tool_definition(JUNIE_DESCRIPTION if junie else DESCRIPTION)]}
         elif method == "tools/call":
             result = _call_tool(params)
         else:
@@ -146,7 +161,7 @@ def handle(message: Any) -> dict[str, Any] | None:
     return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
 
-def _answer_next(stdin: BinaryIO) -> tuple[bool, dict[str, Any] | None]:
+def _answer_next(stdin: BinaryIO, client: Client) -> tuple[bool, dict[str, Any] | None]:
     """``(more, reply)``: read one line and make its reply, None when it
     needs none. ``more`` is False at the end of the input."""
     line = stdin.readline(MAX_LINE_BYTES + 1)
@@ -164,13 +179,14 @@ def _answer_next(stdin: BinaryIO) -> tuple[bool, dict[str, Any] | None]:
         message = json.loads(line)
     except (ValueError, RecursionError):
         return True, _error(None, ERR_PARSE, "Parse error")
-    return True, handle(message)
+    return True, handle(message, client)
 
 
 def serve(stdin: BinaryIO, stdout: BinaryIO) -> None:
     """Answer messages until the client closes the input."""
+    client = Client()
     while True:
-        more, reply = _answer_next(stdin)
+        more, reply = _answer_next(stdin, client)
         if not more:
             return
         if reply is None:

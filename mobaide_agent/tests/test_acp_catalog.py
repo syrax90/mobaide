@@ -936,7 +936,7 @@ class TestChatRest:
             "opencode": {"resume": True, "live": False, "code_mode": True, "rich_answers": True},
             "copilot": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
             "cursor": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
-            "junie": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
+            "junie": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
             "pi": {"resume": True, "live": False, "code_mode": True, "rich_answers": True},
         }
 
