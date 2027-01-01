@@ -739,11 +739,11 @@ def _conda_env_dirs(conda_env: str) -> list[Path]:
     path = Path(conda_env)
     if path.is_absolute():
         return [path]
-    dirs: list[Path] = []
-    for variable in ("CONDA_PREFIX", "CONDA_ROOT"):
-        if value := os.environ.get(variable):
-            # The base env holds the named ones; a named one is their sibling.
-            dirs += [Path(value, "envs", conda_env), Path(value).parent / conda_env]
+    active = [
+        Path(value)
+        for variable in ("CONDA_PREFIX", "CONDA_ROOT")
+        if (value := os.environ.get(variable))
+    ]
     # An agent that runs as a service has no ``CONDA_*`` variable. Conda lists
     # every env it creates in this file.
     try:
@@ -752,9 +752,19 @@ def _conda_env_dirs(conda_env: str) -> list[Path]:
         )
     except OSError:
         registry = ""
-    known = (Path(line.strip()) for line in registry.splitlines())
-    name = os.path.normcase(conda_env)
-    dirs += [env_dir for env_dir in known if os.path.normcase(env_dir.name) == name]
+    known = [Path(line.strip()) for line in registry.splitlines()]
+    dirs: list[Path] = []
+    if conda_env == "base":
+        # The install itself, the only env folder with a ``condabin``.
+        for prefix in active:
+            dirs += [prefix, prefix.parent.parent]
+        dirs = [env_dir for env_dir in dirs + known if os.path.isdir(env_dir / "condabin")]
+    else:
+        for prefix in active:
+            # The base env holds the named ones; a named one is their sibling.
+            dirs += [prefix / "envs" / conda_env, prefix.parent / conda_env]
+        name = os.path.normcase(conda_env)
+        dirs += [env_dir for env_dir in known if os.path.normcase(env_dir.name) == name]
     return [env_dir for env_dir in dirs if os.path.isdir(env_dir / "conda-meta")]
 
 
