@@ -1387,10 +1387,10 @@ install_systemd_unit() {
     # to exactly what the agent needs ($RUN_HOME for code, the install
     # prefix for releases / agent.env / projects.json). PrivateTmp +
     # NoNewPrivileges complete the residual hardening.
-    # StartLimitBurst/IntervalSec give the launcher's 3-strike rollback
-    # heuristic room to retry a stable sibling release before systemd
-    # gives up; RestartForceExitStatus=75 lets the updater request its
-    # own restart.
+    # StartLimitBurst/IntervalSec leave room for the launcher's rollback (the
+    # 4th boot, after 3 failed starts) and the start of the older release
+    # before systemd gives up; RestartForceExitStatus=75 lets the updater
+    # request its own restart.
     cat > "$unit" <<EOF
 [Unit]
 Description=Mobaide Agent (FastAPI/uvicorn)

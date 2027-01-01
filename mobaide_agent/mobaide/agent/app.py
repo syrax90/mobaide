@@ -7,7 +7,6 @@ import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from asgi_correlation_id import CorrelationIdMiddleware
 from asgi_correlation_id.context import correlation_id
@@ -112,7 +111,8 @@ from .install_paths import (
 from .logging import bind_request_context, clear_request_context, get_logger
 from .logging_setup import configure_logging, shutdown_logging
 from .workspaces.router import router as workspaces_router
-from .restart import restart_requested
+from .release_state import ReleaseStateFile, prove_release
+from .restart import request_restart, restart_requested
 from .sessions.router import chat_router
 from .sessions.router import router as sessions_router
 from .events import EventBus
@@ -126,7 +126,7 @@ from .update_check import (
     run_https_update_check,
     run_periodic_check_loop,
 )
-from .updater import newer_version
+from .updater import InstallLayout, newer_version
 from .updater_router import router as updater_router
 from .ws.event_fanout import SessionListBroadcaster
 from .ws.events import router as ws_events_router
@@ -136,9 +136,6 @@ from .ws.session_io import (
     stop_fanout,
 )
 from .ws.session_list import router as ws_session_list_router
-
-if TYPE_CHECKING:
-    from mobaide.agent.updater import InstallLayout
 
 logger = get_logger(__name__)
 
@@ -176,6 +173,15 @@ def _is_running_managed_release(layout: InstallLayout) -> bool:
     return running.is_relative_to(releases)
 
 
+def _release_state_file() -> ReleaseStateFile | None:
+    """The trial state of the running release, or None for a source run."""
+    layout = InstallLayout(prefix=default_prefix())
+    if not _is_running_managed_release(layout):
+        return None
+    # ``<prefix>/releases/<v>/venv``: the launcher knows the release by its folder.
+    return ReleaseStateFile(layout.release_state_file, Path(sys.prefix).parent.name)
+
+
 def _build_updater(app: FastAPI):
     """Return a ``StagedBinaryUpdater`` bound to this agent's session
     manager, or ``None`` when the auto-updater must stay disabled.
@@ -190,10 +196,8 @@ def _build_updater(app: FastAPI):
       updater off ``__version__`` — from staging over and destroying the
       installed release when its version differs from the published manifest.
     """
-    from mobaide.agent.restart import request_restart
     from mobaide.agent.updater import (
         IDLE_RECHECK_SECONDS,
-        InstallLayout,
         StagedBinaryUpdater,
     )
 
@@ -384,7 +388,6 @@ async def _start_relay_in_process(
     # advertises the capability so a local stack can exercise the flow, but
     # handle_uninstall_request deletes nothing for it.
     from mobaide.agent.self_uninstall import handle_uninstall_request
-    from mobaide.agent.updater import InstallLayout
 
     uninstall_layout = InstallLayout(prefix=default_prefix())
     installed = _is_running_managed_release(uninstall_layout)
@@ -624,23 +627,15 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
                         claim.agent_id, boot_relay_cfg.server_url,
                     )
                 except Exception as exc:
-                    # In-process startup failed (rare). The .env is
-                    # already correct, so the supervisor's next restart
-                    # will see the new credentials and start the relay
-                    # client normally. Fall back to ``sys.exit(75)`` so
-                    # the operator does not have to wait for a manual
-                    # restart. This is the legacy code path, now used
-                    # only as a backup.
-                    from mobaide.agent.updater import EXIT_RESTART_REQUESTED
-
+                    # The .env is already correct, so a restart starts the
+                    # relay client. Not a bare ``sys.exit(75)``: on Linux
+                    # and macOS the launcher would count it as a failed start.
                     logger.error(
                         "agent.in_process_relay_start_failed: %s; "
-                        "requesting supervisor restart via exit code %d",
-                        exc, EXIT_RESTART_REQUESTED,
+                        "requesting a supervisor restart",
+                        exc,
                     )
-                    asyncio.get_running_loop().call_later(
-                        0.5, sys.exit, EXIT_RESTART_REQUESTED,
-                    )
+                    asyncio.get_running_loop().call_later(0.5, request_restart)
 
             layout = default_layout()
             pairing_task = asyncio.create_task(
@@ -698,8 +693,15 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         if not restart_requested():
             app.state.session_manager.start_restored_chats()
             await app.state.voice.start()
+        proving = (
+            asyncio.create_task(prove_release(app.state.release_state), name="release-proven")
+            if app.state.release_state is not None
+            else None
+        )
         yield
         logger.info("agent.shutting_down")
+        if proving is not None:
+            proving.cancel()
         await app.state.session_manager.save_chats()
         if restart_requested():
             await app.state.agent_settings.bridge()
@@ -882,6 +884,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     )
 
     app.state.config = config
+    app.state.release_state = _release_state_file()
     app.state.pairing_pending = pairing_pending
     # Loaded at startup (lifespan), not here: tools that only build the app,
     # such as the OpenAPI dump, must not make a key in the install prefix.

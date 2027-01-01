@@ -417,6 +417,7 @@ def _run_agent() -> None:
     from mobaide.agent.restart import bind_server, requested_exit_code
 
     app = create_app()
+    release_state = getattr(app.state, "release_state", None)
     config = uvicorn.Config(
         app,
         host=app.state.config.host,
@@ -437,6 +438,11 @@ def _run_agent() -> None:
     class _Server(uvicorn.Server):
         def handle_exit(self, sig: int, frame: FrameType | None) -> None:
             super().handle_exit(sig, frame)
+            if release_state is not None:
+                # Now, not at the end of the shutdown: the supervisor can kill
+                # a slow one. Not in the lifespan shutdown either: uvicorn runs
+                # it also when it cannot bind the port, which is a failed start.
+                release_state.clear_pending()
             # uvicorn starts the shutdown up to 0.1 s later and first closes
             # the connections: too late for the chats.
             with contextlib.suppress(RuntimeError):  # no loop runs (any more)
@@ -449,7 +455,7 @@ def _run_agent() -> None:
     # process then exits with the requested code. uvicorn turns a raw
     # ``sys.exit(75)`` during startup into its own exit code 3, which counts
     # as a crash.
-    bind_server(server)
+    bind_server(server, release_state)
     try:
         _serve(server)
     except SystemExit:
