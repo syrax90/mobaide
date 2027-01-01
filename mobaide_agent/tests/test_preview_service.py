@@ -37,6 +37,7 @@ class _Flags:
         self.strict = False
         # The keys on the device list.
         self.devices: set[str] = set()
+        self.browsers_refused = False
         # The stored "Allow previews" choice of each mode.
         self.allowed = True
         self.allowed_strict = False
@@ -101,6 +102,7 @@ async def previews(flags, clock):
         allowed=lambda strict: flags.allowed_strict if strict else flags.allowed,
         strict_mode=lambda: flags.strict,
         enrolled_devices=lambda: flags.devices,
+        browsers_refused=lambda: flags.browsers_refused,
         publish=lambda kind, payload: events.append((kind, payload)),
         clock=clock,
         wall=lambda: clock.now + 1_700_000_000,
@@ -330,6 +332,41 @@ class TestClose:
 
         async def session_pid(session_id: str) -> None:
             flags.devices = {"phone"}
+
+        previews._session_pid = session_pid
+        await previews.create(await servers(), "s1")
+        previews.sweep()
+
+        assert previews.public_grants() == []
+
+    async def test_refusing_browsers_closes_every_grant_that_a_browser_could_open(
+        self, previews, flags, servers
+    ):
+        flags.devices = {"phone"}
+        flags.browsers_refused = True
+        await previews.create(await servers(), None)
+        previews.sweep()
+        assert len(previews.public_grants()) == 1
+
+        # Browsers that are allowed later can open the older grant too.
+        flags.browsers_refused = False
+        previews.sweep()
+        assert len(previews.public_grants()) == 1
+        previews.events.clear()
+
+        flags.browsers_refused = True
+        previews.sweep()
+
+        assert previews.public_grants() == []
+        assert previews.events == [
+            ("previews.changed", {"enabled": True, "reason": None, "grants": []}),
+        ]
+
+    async def test_browsers_refused_while_a_grant_opens_do_not_keep_it(
+        self, previews, flags, servers
+    ):
+        async def session_pid(session_id: str) -> None:
+            flags.browsers_refused = True
 
         previews._session_pid = session_pid
         await previews.create(await servers(), "s1")

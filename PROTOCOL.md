@@ -682,7 +682,7 @@ The payload has the same ``devices``, ``refuse_browsers`` and ``strict_mode`` as
 The agent setting ``refuse_browsers`` (decision D6 of the rollout plan) is ``false`` by default. While it is ``true``:
 
 * The agent refuses the open request of a device whose record has the platform ``web``. For a device that is not on the list yet (a pairing secret or an approval ticket), the platform of its hello decides. The open result is ``browsers_refused``, and the agent closes with ``4024``. A pairing secret stays unused, and a ticket stays valid.
-* Within a few seconds, the agent closes each open connection of such a device with ``4024``.
+* Within a few seconds, the agent closes each open connection of such a device with ``4024``. It also closes the open grants of the [dev-server preview](#dev-server-preview).
 * The agent answers an add order for the platform ``web`` with ``403`` ``browsers_refused``.
 * The agent keeps the records of browsers. When the setting goes back to ``false``, they connect again.
 
@@ -1101,6 +1101,7 @@ The agent part, the relay part (preview hosts, launch, limits) and the Android, 
 * ``POST`` checks the port with a TCP connect to ``127.0.0.1`` and then to ``::1``, 1 second each (current Node.js often listens on ``::1`` only). When a process of the session ``session_id`` listens on the port, its address is checked first: another program can hold the port on the other address (on Windows, WSL forwards its ports to ``127.0.0.1``). Else the address of an open grant for that port is checked first. The grant keeps the address that answered. The agent never connects to another address for it. When the other address answers for a port with an open grant, a new grant replaces that one (``201``).
 * At most 8 open grants for each agent. Grants live in memory: an agent restart closes them.
 * When a device leaves the device list (removed by a phone or at the computer, or by a new agent key), the agent closes every grant within 2 seconds. It closes all of them, not only those that the device opened: the relay makes a launch link for each signed-in device of the account, so the agent does not know which devices use a grant. A device list that cannot be read closes them too. The devices that stay can open their previews again.
+* When ``refuse_browsers`` changes from ``false`` to ``true`` (see [Secure channel browser setting](#secure-channel-browser-setting)), the agent closes every grant within 2 seconds, for the same reason. A grant that opens while the setting is ``true`` stays open.
 * Errors, each as ``{"detail": {"code", "message"}}``:
 
 | Status | ``code`` | When |

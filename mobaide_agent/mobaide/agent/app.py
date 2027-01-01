@@ -1120,6 +1120,10 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         settings = getattr(app.state, "secure_settings", None)
         return isinstance(settings, SecureSettings) and settings.strict_mode
 
+    def _browsers_refused() -> bool:
+        settings = getattr(app.state, "secure_settings", None)
+        return isinstance(settings, SecureSettings) and settings.refuse_browsers
+
     def _enrolled_devices() -> set[str]:
         state = getattr(app.state, "secure_channel", None)
         if state is not None:
@@ -1137,6 +1141,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         allowed=PreviewPermission(settings_file).allowed,
         strict_mode=_strict_mode,
         enrolled_devices=_enrolled_devices,
+        browsers_refused=_browsers_refused,
         session_pid=_session_pid,
         publish=app.state.event_bus.publish,
     )

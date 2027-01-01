@@ -408,6 +408,28 @@ def test_a_new_install_without_a_consent_serves_previews_only_in_compatible_mode
     assert ended.status_code == 403
     assert (again.status, again.body["detail"]["code"]) == (403, "strict_mode")
     assert [request["target"] for request in dev_server.seen] == ["/hello"]
+
+
+def test_refusing_browsers_at_the_computer_ends_an_open_page(preview_stack, dev_server):
+    """A browser may hold the page, and the agent cannot know: it ends every
+    page, and a phone can open the preview again."""
+    def browsers(choice: str) -> None:
+        result = preview_stack.agent_cli("devices", "browsers", choice)
+        assert result.returncode == 0, result.stderr
+
+    with _tab(preview_stack, dev_server.port) as tab:
+        assert tab.get("/hello").status_code == 200
+        browsers("refuse")
+        try:
+            _wait_until(lambda: tab.get("/hello").status_code == 403, "the open page to end")
+            with _tab(preview_stack, dev_server.port) as again:
+                # Longer than two rounds of the agent's check.
+                time.sleep(5)
+                assert again.get("/hello").status_code == 200
+        finally:
+            browsers("allow")
+
+
 def test_a_strict_agent_serves_previews_only_with_the_consent_and_keeps_every_other_path_closed(
     preview_stack, tapped_preview_agent, dev_server
 ):
