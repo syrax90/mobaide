@@ -782,6 +782,21 @@ def test_only_a_windows_cmd_or_bat_shim_runs_through_cmd_exe(
     assert scanner._through_cmd_shim(_WindowsAgent(binary)) is through_cmd
 
 
+@pytest.mark.parametrize("has_exe", [True, False], ids=["exe", "shim-only"])
+def test_claude_behind_an_npm_shim_gets_the_issue_text_as_written(monkeypatch, tmp_path, has_exe):
+    """Its terminal sessions run the ``claude.exe`` behind the shim, but the
+    issue still lost its line breaks, quotes and ``%``."""
+    exe = tmp_path / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+    exe.parent.mkdir(parents=True)
+    if has_exe:
+        exe.write_bytes(b"MZ\x90\x00")
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    shim = _WindowsAgent(str(tmp_path / "claude.cmd"))
+
+    assert scanner._through_cmd_shim(shim) is not has_exe
+
+
 async def test_issue_text_reaches_a_windows_cmd_shim_sanitized(tmp_path, monkeypatch):
     agent = _WindowsAgent(r"C:\x\codex.cmd")
     source = _FakeSource([_issue(7, 'a" & calc & "b', "%PATH% !x!\r\nnext ^|<>")])

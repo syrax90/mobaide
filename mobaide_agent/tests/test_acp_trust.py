@@ -8,6 +8,7 @@ import json
 import os
 import re
 import stat
+import sys
 import tomllib
 from pathlib import Path
 
@@ -63,11 +64,14 @@ def _write_config(path: Path, data: object) -> None:
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
+def _claude_key(folder: Path) -> str:
+    key = os.path.realpath(folder)
+    return key.replace("\\", "/") if sys.platform == "win32" else key
+
+
 def _trusted(*folders: Path) -> dict:
     return {
-        "projects": {
-            os.path.realpath(folder): {"hasTrustDialogAccepted": True} for folder in folders
-        }
+        "projects": {_claude_key(folder): {"hasTrustDialogAccepted": True} for folder in folders}
     }
 
 
@@ -158,7 +162,7 @@ class TestGrant:
 
     def test_keeps_every_other_key_and_project(self, tmp_path):
         project = _project(tmp_path)
-        folder = os.path.realpath(project)
+        folder = _claude_key(project)
         config = tmp_path / ".claude.json"
         _write_config(
             config,
@@ -232,6 +236,20 @@ class TestGrant:
 
         assert config.read_text(encoding="utf-8") == content
         assert sorted(os.listdir(tmp_path)) == [".claude.json", "work"]
+
+
+def test_on_windows_the_grant_has_the_spelling_the_cli_reads(tmp_path, monkeypatch):
+    """Claude Code there ignores a ``C:\\x`` key, so an Auto Scan session in a
+    terminal stayed at the trust question."""
+    folder = f"{tmp_path}\\app"
+    os.makedirs(folder)
+    config = tmp_path / ".claude.json"
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    assert ClaudeFolderTrust(folder, config_path=config).grant() is True
+
+    projects = json.loads(config.read_text(encoding="utf-8"))["projects"]
+    assert projects[os.path.realpath(folder).replace("\\", "/")]["hasTrustDialogAccepted"] is True
 
 
 class TestRepositoryBoundary:
@@ -1981,7 +1999,7 @@ class TestChatInALinkedWorktree:
         assert self._claude(linked, config).is_trusted() is True
 
         assert self._claude_trusts(config) == {
-            os.path.realpath(f) for f in (main, linked, inside)
+            _claude_key(f) for f in (main, linked, inside)
         }
 
     def test_one_answer_covers_the_main_checkout_and_later_worktrees(self, tmp_path):
@@ -1994,7 +2012,7 @@ class TestChatInALinkedWorktree:
         assert os.path.realpath(main) in trust.prompt_text
         assert trust.grant() is True
 
-        assert self._claude_trusts(config) == {os.path.realpath(main), os.path.realpath(linked)}
+        assert self._claude_trusts(config) == {_claude_key(main), _claude_key(linked)}
         later = _worktree(main, tmp_path / "work" / "later")
         assert self._claude(later, config).is_trusted() is True
 
@@ -2037,7 +2055,7 @@ class TestChatInALinkedWorktree:
         # An answer for this folder says nothing about the one it names.
         _write_config(config, {})
         assert trust.grant() is True
-        assert self._claude_trusts(config) == {os.path.realpath(fake)}
+        assert self._claude_trusts(config) == {_claude_key(fake)}
 
     def test_a_repository_inside_the_folder_does_not_vouch_for_it(self, tmp_path):
         """One archive can hold a folder and, inside it, the repository that

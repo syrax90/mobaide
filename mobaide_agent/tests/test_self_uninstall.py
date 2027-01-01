@@ -24,6 +24,7 @@ import pytest
 from mobaide.acp.restore import ChatRecord, ChatRecordStore
 from mobaide.agent import self_uninstall
 from mobaide.agent._env_writer import parse_env_file
+from mobaide.agent.release_state import ReleaseStateFile
 from mobaide.agent.self_uninstall import (
     PREFIX_ENTRIES,
     disarm,
@@ -33,6 +34,7 @@ from mobaide.agent.self_uninstall import (
     uninstall,
 )
 from mobaide.agent.settings.store import SETTINGS_FILE_NAME
+from mobaide.agent.updater import InstallLayout
 from mobaide.core.antigravity_auth import KEY_FILE_NAME, KEY_SETTINGS_FILE_NAME
 from mobaide.core.terminal_size import TERMINAL_SIZE_FILE_NAME
 from mobaide.launcher import __main__ as launcher
@@ -191,6 +193,22 @@ class TestRemovePrefixEntries:
         remove_prefix_entries(prefix)
 
         assert not prefix.exists()
+
+    def test_late_write_of_the_release_state_does_not_bring_run_back(self, prefix):
+        """On macOS the agent deletes the files first and gets its stop signal
+        last, and the 10 minutes of the release trial can end in between."""
+        launcher._write_release_state(
+            prefix, launcher._ReleaseState("0.9.0", pending=True)
+        )
+        state_file = InstallLayout(prefix).release_state_file
+        state_file.with_suffix(".json.tmp").write_text("{", encoding="utf-8")
+
+        remove_prefix_entries(prefix)
+        agent = ReleaseStateFile(state_file, "0.9.0")
+        agent.mark_proven()
+        agent.clear_pending()
+
+        assert _remaining(prefix) == set(_FOREIGN)
 
     def test_keep_spares_the_entry_and_the_prefix(self, prefix):
         for name in _FOREIGN:
