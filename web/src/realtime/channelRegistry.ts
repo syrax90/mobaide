@@ -72,6 +72,9 @@ export function startUserEvents(client: QueryClient): WebSocketChannel {
     switch (event.kind) {
       case 'connected':
         refreshOnUserEventsConnect(client);
+        // The relay answers again. An agent channel that used up its token
+        // mints during the outage has stopped, and nothing else starts it.
+        for (const { channel: agentChannel } of agentEvents.values()) agentChannel.rearm();
         break;
       case 'message': {
         // Decoded once and routed twice: `parseWireJson`'s source-access reviver

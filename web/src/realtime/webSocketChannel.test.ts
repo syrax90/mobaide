@@ -757,6 +757,47 @@ describe('WebSocketChannel unbuildable agent URLs', () => {
     expect(h.channel.currentState.status).toBe('stopped');
   });
 
+  it('keeps retrying when rearm() lands during the last mint and that mint fails', async () => {
+    // A mint that began in the outage can still fail after the relay is back.
+    const answers: ((url: string | null) => void)[] = [];
+    const h = harness({
+      name: 'agent-events:A1',
+      axis: 'agent',
+      buildUrl: () =>
+        new Promise((resolve) => {
+          answers.push(resolve);
+        }),
+    });
+    h.channel.connect();
+    for (let failed = 0; failed < 4; failed += 1) {
+      answers.at(-1)?.(null);
+      await settle();
+      h.timers.runNext();
+    }
+    expect(answers).toHaveLength(5);
+
+    h.channel.rearm();
+    expect(answers).toHaveLength(5);
+    answers.at(-1)?.(null);
+    await settle();
+
+    expect(h.channel.currentState.status).toBe('connecting');
+    h.timers.runNext();
+    answers.at(-1)?.(CHANNEL_URL);
+    await settle();
+    h.sockets[0]?.accept();
+    expect(h.channel.currentState.status).toBe('connected');
+
+    // On a live socket the same call changes nothing.
+    h.channel.rearm();
+    await settle();
+
+    expect(answers).toHaveLength(6);
+    expect(h.sockets).toHaveLength(1);
+    expect(h.sockets[0]?.clientCloses).toEqual([]);
+    expect(h.channel.currentState.status).toBe('connected');
+  });
+
   it.each([
     {
       // Chat and the Auto Scan monitor re-arm with `forceReconnect()` alone.

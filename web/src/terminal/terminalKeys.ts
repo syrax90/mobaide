@@ -33,6 +33,7 @@ export interface KeyEventChord {
   shiftKey: boolean;
   altKey: boolean;
   metaKey: boolean;
+  keyCode?: number;
 }
 
 export interface KeyPolicyContext {
@@ -46,12 +47,25 @@ export interface KeyPolicyContext {
   isMac: boolean;
 }
 
+/**
+ * On a Cyrillic, Greek, Hebrew or Arabic layout `key` is that layout's own
+ * letter. xterm encodes Ctrl+letter from `keyCode`, so the policy falls back to
+ * it too: otherwise the same press would reach the program as `0x03` or `0x16`.
+ */
+function pressedLetter(chord: KeyEventChord): string {
+  const key = chord.key.toLowerCase();
+  if (/^[a-z]$/.test(key)) return key;
+  if (chord.keyCode === 67) return 'c';
+  if (chord.keyCode === 86) return 'v';
+  return key;
+}
+
 export function resolveKeyAction(
   chord: KeyEventChord,
   context: KeyPolicyContext,
 ): TerminalKeyAction {
   if (chord.type !== 'keydown') return 'terminal';
-  const key = chord.key.toLowerCase();
+  const key = pressedLetter(chord);
 
   if (context.isMac && chord.metaKey && !chord.ctrlKey && !chord.altKey) {
     if (key === 'c') return context.hasSelection ? 'copy' : 'terminal';
