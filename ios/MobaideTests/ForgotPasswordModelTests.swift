@@ -49,6 +49,49 @@ final class ForgotPasswordModelTests: XCTestCase {
         XCTAssertEqual(model.cooldownSeconds, 0)
     }
 
+    func testCooldownCatchesUpAfterTheAppWasSuspended() async {
+        StubURLProtocol.enqueue(status: 429, body: """
+        {"detail":{"error":"reset_ip_rate_limited","retry_after_seconds":60}}
+        """)
+        let sleeper = ManualSleeper()
+        var now = ContinuousClock.now
+        let model = ForgotPasswordModel(authRepository: harness.repository, sleeper: sleeper, now: { now })
+        model.email = "user@example.com"
+
+        await model.submit()
+        await sleeper.waitForSleep()
+        XCTAssertEqual(model.cooldownSeconds, 60)
+
+        // A real tick is always a little late.
+        now += .milliseconds(1010)
+        sleeper.tick()
+        await sleeper.waitForSleep()
+        XCTAssertEqual(model.cooldownSeconds, 59)
+
+        now += .seconds(40)
+        sleeper.tick()
+        await sleeper.waitForSleep()
+        XCTAssertEqual(model.cooldownSeconds, 19)
+
+        now += .seconds(600)
+        sleeper.release()
+        await model.cooldownTask?.value
+        XCTAssertEqual(model.cooldownSeconds, 0)
+        XCTAssertEqual(sleeper.durations.count, 3, "the first tick after the deadline ends the count")
+    }
+
+    func testNetworkFailureShowsTheSystemTextAfterThePrefix() async {
+        StubURLProtocol.enqueueFailure(.offline)
+        let model = makeModel()
+        model.email = "user@example.com"
+
+        await model.submit()
+
+        XCTAssertEqual(
+            model.error, "Couldn't request a reset code: The Internet connection appears to be offline."
+        )
+    }
+
     func testSubmitIsGatedWhileCoolingDown() async {
         StubURLProtocol.enqueue(status: 429, body: """
         {"detail":{"error":"reset_ip_rate_limited","retry_after_seconds":60}}

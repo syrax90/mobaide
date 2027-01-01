@@ -9,7 +9,8 @@ Cross-platform (Windows / macOS / Linux). Reuses the automated harness recipe
 * mobaide agent in REAL mode (real PTY; claude/codex/antigravity/opencode/copilot/cursor/junie/pi sessions work) with
   all state isolated under a throwaway MOBAIDE_AGENT_PREFIX;
 * the agent in STRICT mode: it accepts only end-to-end encrypted connections
-  from enrolled devices (`devices add` enrols one; `up --compatible` also
+  from enrolled devices. The apps and the browser that `up` launches enrol by
+  themselves; `devices add` enrols any other one (`up --compatible` also
   accepts connections that are not encrypted);
 * a persisted account + agent (state.json) so the phone stays logged in across
   restarts;
@@ -162,6 +163,12 @@ IOS_DEV_LOGIN_PASSWORD_ARG = "-MobaideDevLoginPassword"
 # A pairing code that the DEBUG iOS app takes as a scan (the simulator has no
 # camera).
 IOS_DEV_PAIRING_CODE_ARG = "-MobaideDevPairingCode"
+# An enrolment code that the DEBUG apps use by themselves after the sign-in,
+# with no dialog (ios DevEnrolment.swift, android DevEnrolment.kt).
+IOS_DEV_ENROL_CODE_ARG = "-MobaideDevEnrolCode"
+ANDROID_DEV_ENROL_CODE_EXTRA = "com.mobaide.app.extra.DEV_ENROL_CODE"
+# How long `up` waits before it names the clients that did not enrol.
+ENROL_REPORT_TIMEOUT = 120.0
 ANDROID_DEV_LOGIN_EMAIL_EXTRA = "com.mobaide.app.extra.DEV_LOGIN_EMAIL"
 ANDROID_DEV_LOGIN_PASSWORD_EXTRA = "com.mobaide.app.extra.DEV_LOGIN_PASSWORD"
 ANDROID_MAIN_ACTIVITY = f"{ANDROID_APP_ID}/.MainActivity"
@@ -204,6 +211,7 @@ SANITIZED_ENV_VARS = (
     "MOBAIDE_WEB_PROXY_TARGET",
     "MOBAIDE_WEB_DEV_LOGIN_EMAIL",
     "MOBAIDE_WEB_DEV_LOGIN_PASSWORD",
+    "MOBAIDE_WEB_DEV_ENROL_CODE",
     "MOBAIDE_VOICE_FAKE",
     "MOBAIDE_VOICE_DIR",
     "MOBAIDE_WORKTREES_DIR",
@@ -1353,7 +1361,9 @@ def cmd_show_qr(args: argparse.Namespace) -> int:
     return subprocess.call(command, env=env, cwd=args.state_dir)
 
 
-def build_web_env(args: argparse.Namespace, state: dict) -> dict:
+def build_web_env(
+    args: argparse.Namespace, state: dict, enrol_code: str | None = None
+) -> dict:
     env = base_child_env()
     env.pop("NODE_ENV", None)  # `vite dev` must stay in development mode
     env["MOBAIDE_WEB_PROXY_TARGET"] = (
@@ -1363,6 +1373,8 @@ def build_web_env(args: argparse.Namespace, state: dict) -> dict:
     # only under `vite dev` -- see devLogin() there.
     env["MOBAIDE_WEB_DEV_LOGIN_EMAIL"] = state["email"]
     env["MOBAIDE_WEB_DEV_LOGIN_PASSWORD"] = state["password"]
+    if enrol_code:
+        env["MOBAIDE_WEB_DEV_ENROL_CODE"] = enrol_code
     return env
 
 
@@ -1425,8 +1437,11 @@ def ensure_agent(client, state: dict, save, prefix: str = "") -> None:
     log(f"created agent '{name}' ({agent_id[:8]}...)")
 
 
-def smoke_enrolment_code(state_dir: Path, state: dict) -> str:
-    """A fresh `devices add` code of the stack agent. Never logged."""
+def fresh_enrolment_code(state_dir: Path, state: dict) -> str | None:
+    """A fresh `devices add` code of the stack agent, or None. Never logged.
+
+    It works once and for 10 minutes, so each client gets its own.
+    """
     agent_dir = state_dir / "agent"
     env = base_child_env()
     env["MOBAIDE_AGENT_PREFIX"] = str(agent_dir)
@@ -1441,7 +1456,64 @@ def smoke_enrolment_code(state_dir: Path, state: dict) -> str:
     for line in result.stdout.splitlines():
         if line.startswith("MOBA2|"):
             return line
-    die(f"smoke: `devices add` gave no code (exit {result.returncode}): {result.stderr}")
+    log(f"WARNING: `devices add` gave no code (exit {result.returncode}): "
+        f"{result.stderr.strip()}")
+    return None
+
+
+def wants_auto_enrol(args: argparse.Namespace) -> bool:
+    """Whether the clients that this run launches get an enrolment code.
+
+    Not in compatible mode, which is there to see the "Not encrypted" states,
+    and not with ``--unpaired``, where the pairing scan enrols the app.
+    """
+    return wants_strict_mode(args) and not args.unpaired and not args.no_enrol
+
+
+def running_stack_enrolment_code(state_dir: Path, state: dict) -> str | None:
+    """A code for an app that `android` / `ios --install-app` launches against a
+    running `up` that enrols its clients."""
+    if not (state.get("runtime") or {}).get("auto_enrol"):
+        return None
+    return fresh_enrolment_code(state_dir, state)
+
+
+class EnrolmentWatch:
+    """Tells the tester when each launched client enrolled, or that one did not.
+
+    ``expected`` holds device platforms. A device that enrols again keeps its
+    record but gets a new ``added_at``.
+    """
+
+    def __init__(self, prefix: Path) -> None:
+        from mobaide.secure_channel.store import DeviceList, secure_channel_dir
+
+        self._devices = DeviceList(secure_channel_dir(prefix))
+        self._known = self._records()
+        self.expected: set[str] = set()
+        self._deadline = 0.0
+
+    def _records(self) -> dict[str, str]:
+        return {r.device_key: r.added_at for r in self._devices.all()}
+
+    def expect(self, platform_name: str) -> None:
+        self.expected.add(platform_name)
+        self._deadline = time.monotonic() + ENROL_REPORT_TIMEOUT
+
+    def poll(self) -> None:
+        if not self.expected:
+            return
+        for record in self._devices.all():
+            if (record.platform in self.expected
+                    and self._known.get(record.device_key) != record.added_at):
+                self.expected.discard(record.platform)
+                log(f"encrypted end to end: {record.platform} client '{record.name}' is enrolled")
+        if not self.expected:
+            log("every client that this stack launched is enrolled and encrypted")
+        elif time.monotonic() > self._deadline:
+            log(f"WARNING: not enrolled: {', '.join(sorted(self.expected))}. Enrol by hand: "
+                "python tests/e2e/manual_stack.py devices add")
+            self.expected.clear()
 
 
 async def secure_smoke(deps, client, state: dict, state_dir: Path, marker: bytes) -> bytes:
@@ -1451,7 +1523,10 @@ async def secure_smoke(deps, client, state: dict, state_dir: Path, marker: bytes
     agent_id = state["agent_id"]
     device = deps.mmc.MockDevice(name="manual-stack-smoke")
     token = client.mint_mobile_token(agent_id, device=device)
-    await client.enrol(device, smoke_enrolment_code(state_dir, state), mobile_token=token)
+    code = fresh_enrolment_code(state_dir, state)
+    if code is None:
+        die("smoke: no enrolment code (see the warning above)")
+    await client.enrol(device, code, mobile_token=token)
     try:
         created = await client.secure_request(
             device, agent_id, token, "POST", "/api/sessions", {})
@@ -1745,6 +1820,14 @@ def agent_source_tarball(root: Path) -> bytes:
     return buf.getvalue()
 
 
+def supervisor_tarball() -> bytes:
+    """``deploy/windows_launcher.py`` alone, as an uncompressed tar."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        tar.add(REPO_ROOT / "deploy" / "windows_launcher.py", arcname="windows_launcher.py")
+    return buf.getvalue()
+
+
 def prepare_wsl_agent(cfg: SimpleNamespace, *, reinstall: bool, fresh: bool) -> str:
     """Copy this checkout's agent into the distro and ready its venv.
 
@@ -1784,6 +1867,11 @@ def prepare_wsl_agent(cfg: SimpleNamespace, *, reinstall: bool, fresh: bool) -> 
         cfg, _WSL_SYNC_SOURCE_SCRIPT, f"{work}/src/mobaide_agent",
         stdin=agent_source_tarball(REPO_ROOT / "mobaide_agent"),
     ), "copying the agent source")
+    # The agent build takes the Windows supervisor from ../deploy.
+    _wsl_check(run_wsl(
+        cfg, _WSL_SYNC_SOURCE_SCRIPT, f"{work}/src/deploy",
+        stdin=supervisor_tarball(),
+    ), "copying the Windows supervisor")
     deps = hashlib.sha256(
         (REPO_ROOT / "mobaide_agent" / "pyproject.toml").read_bytes()
     ).hexdigest()
@@ -2935,7 +3023,7 @@ def wait_for_emulator(emu: SimpleNamespace, log_path: Path,
     return False
 
 
-def android_launch_command(state: dict) -> str:
+def android_launch_command(state: dict, enrol_code: str | None = None) -> str:
     """The remote-shell ``am start`` line: one quoted string, because adb hands
     it to the device's sh, where the default password's ``>`` would redirect.
 
@@ -2943,28 +3031,35 @@ def android_launch_command(state: dict) -> str:
     a task left behind (e.g. under the notification-permission dialog) gets
     the intent "delivered to the top-most instance", and the extras are lost.
     """
-    return shlex.join([
+    words = [
         "am", "start", "-S", "--activity-clear-task", "-n", ANDROID_MAIN_ACTIVITY,
         "-a", "android.intent.action.MAIN",
         "-c", "android.intent.category.LAUNCHER",
         "--es", ANDROID_DEV_LOGIN_EMAIL_EXTRA, state["email"],
         "--es", ANDROID_DEV_LOGIN_PASSWORD_EXTRA, state["password"],
-    ])
+    ]
+    if enrol_code:
+        words += ["--es", ANDROID_DEV_ENROL_CODE_EXTRA, enrol_code]
+    return shlex.join(words)
 
 
-def launch_android_app(emu: SimpleNamespace, state: dict) -> None:
+def launch_android_app(
+    emu: SimpleNamespace, state: dict, enrol_code: str | None = None
+) -> bool:
     """Start the app with the stack's credentials, so a signed-out DEBUG build
-    signs itself in (see DevLoginHandoff)."""
+    signs itself in (see DevLoginHandoff), and with ``enrol_code`` enrols
+    itself. The code is a secret, so it never goes to the log."""
     result = _run_tool([
-        emu.adb, "-s", emu.serial, "shell", android_launch_command(state),
+        emu.adb, "-s", emu.serial, "shell", android_launch_command(state, enrol_code),
     ])
     output = (result.stdout + result.stderr) if result is not None else ""
     if result is not None and result.returncode == 0 and "Error" not in output:
         log(f"launched {ANDROID_APP_ID} on {emu.serial} (signs in as "
             f"{state['email']} if signed out)")
-    else:
-        log(f"WARNING: could not launch {ANDROID_APP_ID} on {emu.serial} "
-            f"({output.strip()[-200:] or 'adb failed'})")
+        return True
+    log(f"WARNING: could not launch {ANDROID_APP_ID} on {emu.serial} "
+        f"({output.strip()[-200:] or 'adb failed'})")
+    return False
 
 
 def default_emulator_when_no_device(args: argparse.Namespace) -> None:
@@ -3143,12 +3238,16 @@ def prepare_simulator(requested: str | None) -> str | None:
     return udid
 
 
-def launch_ios_app(udid: str, state: dict, *, pairing_code: str | None = None) -> bool:
+def launch_ios_app(
+    udid: str, state: dict, *, pairing_code: str | None = None,
+    enrol_code: str | None = None,
+) -> bool:
     """Start the app with the stack's credentials, so a signed-out DEBUG build
     signs itself in (see LoginModel.signInWithDevLoginIfRequested).
 
     ``pairing_code``: a code that the app takes as if the camera scanned it.
-    It is a secret, so it never goes to the log.
+    ``enrol_code``: a code that the app uses by itself, with no dialog. Both
+    are secrets, so they never go to the log.
     """
     cmd = [
         "xcrun", "simctl", "launch", "--terminate-running-process", udid, IOS_BUNDLE_ID,
@@ -3157,6 +3256,8 @@ def launch_ios_app(udid: str, state: dict, *, pairing_code: str | None = None) -
     ]
     if pairing_code:
         cmd += [IOS_DEV_PAIRING_CODE_ARG, pairing_code]
+    elif enrol_code:
+        cmd += [IOS_DEV_ENROL_CODE_ARG, enrol_code]
     result = _run_tool(cmd, timeout=60)
     if result is None or result.returncode != 0:
         detail = (result.stderr.strip() if result else "") or "could not run simctl"
@@ -3362,8 +3463,12 @@ def print_ready_banner(
         lines.append(f"  Agent:              {state['agent_name']} (online, id "
                      f"{state['agent_id'][:8]}...)")
     if wants_strict_mode(args):
-        lines.append("  Encryption:         end to end, required (strict mode): enrol each "
-                     "app and browser once:")
+        lines.append("  Encryption:         end to end, required (strict mode)")
+        if wants_auto_enrol(args):
+            lines.append("      clients that this stack launches enrol by themselves; "
+                         "for any other app or browser:")
+        else:
+            lines.append("      enrol each app and browser once:")
         if getattr(args, "unpaired", False):
             lines.append("      the pairing scan enrols the first one; for more: "
                          "python tests/e2e/manual_stack.py devices add")
@@ -3612,6 +3717,7 @@ def cmd_up(args: argparse.Namespace) -> int:
     ios_installed = False
     children: list[ChildProcess] = []
     fake_speech: FakeSpeechService | None = None
+    web_code: str | None = None
     (state_dir / FAKE_SPEECH_DOWN_NAME).unlink(missing_ok=True)
     client = None
     wsl_work = None
@@ -3805,16 +3911,25 @@ def cmd_up(args: argparse.Namespace) -> int:
             else:
                 log("--smoke needs --fake-pty (deterministic echo backend); skipping")
 
+        auto_enrol = wants_auto_enrol(args)
+        state["runtime"]["auto_enrol"] = auto_enrol
+        save()
+        enrolments = EnrolmentWatch(agent_prefix)
+
+        def client_code() -> str | None:
+            return fresh_enrolment_code(state_dir, state) if auto_enrol else None
+
         # Web boots last so a server/agent startup failure never has vite log
         # lines interleaved into its diagnostics; the Vite proxy connects per
         # request, so nothing here depends on boot order.
         if args.web:
             assert npm is not None  # resolved by the pre-boot --web block
+            web_code = client_code()
             log(f"starting web client (vite dev) on http://localhost:{args.web_port}")
             web = ChildProcess(
                 "web",
                 [npm, "run", "dev", "--", "--port", str(args.web_port), "--strictPort"],
-                build_web_env(args, state),
+                build_web_env(args, state, web_code),
                 WEB_DIR,
                 logs_dir / "web.log",
                 ignore_console_ctrl_c=True,
@@ -3833,16 +3948,23 @@ def cmd_up(args: argparse.Namespace) -> int:
 
         if args.web and not args.no_browser:
             open_web_client(args.web_port)
+            if web_code:
+                enrolments.expect("web")
         # Only now: launched earlier, the apps would try to sign in to a server
         # that is not listening yet.
         if android_installed and emulator is not None:
-            launch_android_app(emulator, state)
+            code = client_code()
+            if launch_android_app(emulator, state, code) and code:
+                enrolments.expect("android")
         if ios_installed and simulator_udid is not None:
-            launch_ios_app(simulator_udid, state)
+            code = client_code()
+            if launch_ios_app(simulator_udid, state, enrol_code=code) and code:
+                enrolments.expect("ios")
 
         paired_by_qr = False
         while True:
             time.sleep(1)
+            enrolments.poll()
             if args.unpaired and not paired_by_qr:
                 qr_agent_id = unpaired_agent_id(agent_prefix)
                 if qr_agent_id:
@@ -3948,7 +4070,7 @@ def cmd_android(args: argparse.Namespace) -> int:
     if args.install_app and install_on_emulator_or_device(
         emulator, log_path, emulator_requested=bool(args.emulator)
     ) and emulator is not None:
-        launch_android_app(emulator, state)
+        launch_android_app(emulator, state, running_stack_enrolment_code(state_dir, state))
     return 0
 
 
@@ -3974,7 +4096,10 @@ def cmd_ios(args: argparse.Namespace) -> int:
             reset_keychain=not args.ios_keep_keychain, udid=udid,
         ):
             assert udid is not None
-            launch_ios_app(udid, state, pairing_code=args.pairing_code)
+            enrol_code = (None if args.pairing_code
+                          else running_stack_enrolment_code(state_dir, state))
+            launch_ios_app(udid, state, pairing_code=args.pairing_code,
+                           enrol_code=enrol_code)
     elif args.pairing_code and udid is not None:
         launch_ios_app(udid, state, pairing_code=args.pairing_code)
     return 0
@@ -4303,7 +4428,11 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--compatible", action="store_true",
                     help="boot the agents in compatible mode, which also accepts "
                          "connections that are not encrypted (default: strict "
-                         "mode, so each app must be enrolled with `devices add`)")
+                         "mode: the clients that `up` launches enrol by "
+                         "themselves, any other one needs `devices add`)")
+    up.add_argument("--no-enrol", action="store_true",
+                    help="do not enrol the launched apps and browser: they start "
+                         "refused, as new devices of a strict computer")
     up.add_argument("--fake-voice", action="store_true",
                     help="run voice input with MOBAIDE_VOICE_FAKE=1: a tiny "
                          "generated model and a deterministic transcript, so "

@@ -63,14 +63,20 @@ describe('UsageIndicator — plan limits', () => {
     expect(screen.getByText('5-hour limit')).toBeInTheDocument();
   });
 
-  it('stays open while its own list scrolls and closes when the page scrolls underneath it', () => {
-    render(<UsageIndicator usage={null} planUsage={[meter('5-hour limit', 300, 91, 'warning', 600)]} />);
+  it('stays open while its own list or the conversation scrolls and closes when the page scrolls underneath it', () => {
+    render(
+      <>
+        <div role="region" aria-label="Conversation" />
+        <UsageIndicator usage={null} planUsage={[meter('5-hour limit', 300, 91, 'warning', 600)]} />
+      </>,
+    );
     const trigger = screen.getByRole('button');
     fireEvent.click(trigger);
     const popover = document.querySelector('[popover]');
     if (popover === null) throw new Error('no popover');
 
     fireEvent.scroll(popover);
+    fireEvent.scroll(screen.getByRole('region'));
     expect(trigger).toHaveAttribute('aria-expanded', 'true');
 
     fireEvent.scroll(document.body);

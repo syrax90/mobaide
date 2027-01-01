@@ -1,5 +1,15 @@
 # central_server Changelog
 
+## [0.2.51](https://github.com/syrax90/mobaide/compare/server-v0.2.50...server-v0.2.51) (2026-12-31)
+
+
+### Features
+
+* **agent,android,ios,web:** add a Copilot Fusion tier choice to GitHub Copilot sessions ([#1202](https://github.com/syrax90/mobaide/issues/1202)) ([#1263](https://github.com/syrax90/mobaide/issues/1263)) ([9caa3df](https://github.com/syrax90/mobaide/commit/9caa3df726c9ee795bcd40753e9cd46cb74440d7))
+* **agent,server,android,ios,web:** add rich-answer cards to Claude and Codex chat answers ([#1150](https://github.com/syrax90/mobaide/issues/1150)) ([#1272](https://github.com/syrax90/mobaide/issues/1272)) ([111d3c8](https://github.com/syrax90/mobaide/commit/111d3c87890cf5d3cfd200e5ac4b7ab698cdd004))
+* **agent,server,web:** add GitHub Copilot and Radius sign-in to Pi chats ([#1262](https://github.com/syrax90/mobaide/issues/1262)) ([9f52246](https://github.com/syrax90/mobaide/commit/9f52246909e04048aa7028015130366ac61b167c))
+* **server:** add the rich answers page to the website ([#1310](https://github.com/syrax90/mobaide/issues/1310)) ([4db168e](https://github.com/syrax90/mobaide/commit/4db168e335bfdc963860a83047b10a004017bc16))
+
 ## [0.2.50](https://github.com/syrax90/mobaide/compare/server-v0.2.49...server-v0.2.50) (2026-12-24)
 
 

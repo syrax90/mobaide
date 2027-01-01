@@ -27,7 +27,7 @@ be used to enumerate either the address itself or its verification state.
     │  {email}
     ├──────────────────────────▶
     │                           per-IP cap check (429 if exhausted)
-    │                           load user by email
+    │                           load user by email (upper / lower case ignored)
     │                           per-email cap check (silent throttle)
     │                           generate 6-digit code
     │                           store HMAC-SHA256(secret, f"{user_id}:{code}")
@@ -40,8 +40,9 @@ be used to enumerate either the address itself or its verification state.
     │  POST /api/auth/reset-password
     │  {email, code, new_password}
     ├──────────────────────────▶
+    │                           compare new with current  (Argon2id check)
     │                           atomic CAS on password_reset_tokens
-    │                           verify new != current  (Argon2id check)
+    │                             (code stays live when new == current)
     │                           hash + update users.password_hash
     │                           UPDATE mobile_refresh_tokens
     │                             SET revoked_at = now()
@@ -65,7 +66,7 @@ be used to enumerate either the address itself or its verification state.
 | Wrong code | `400 {"detail":{"error":"reset_code_invalid"}}` | "That code isn't right. Try again." Every guess (right or wrong) bumps the attempt counter atomically; after `PASSWORD_RESET_MAX_ATTEMPTS` the active token is invalidated. |
 | Expired code | `410 {"detail":{"error":"reset_code_expired"}}` | "That code expired. Tap Resend to get a new one." |
 | Exhausted attempts | `429 {"detail":{"error":"reset_attempts_exhausted"}}` | "Too many attempts. Request a new code." |
-| New = current password | `400 {"detail":{"error":"new_password_same_as_old"}}` | "New password must differ from your current password." |
+| New = current password | `400 {"detail":{"error":"new_password_same_as_old"}}` | "New password must differ from your current password." Only a caller with the right code gets this answer. The code stays valid, so the user can submit it again with another password. The try counts toward `PASSWORD_RESET_MAX_ATTEMPTS`. |
 
 ## Dev setup (local machine)
 

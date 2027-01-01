@@ -73,11 +73,12 @@ enum InvalidationReason: Equatable, Sendable {
 ///   carry non-expiring relay tokens, so sign-out must not leave them behind.
 /// - Only `.tokenRejected` / `.accountRemoved` emit on `sessionEvents`
 ///   (replay-1 so a pre-subscription invalidation is still delivered);
-///   `.manual` is silent. `markUserLoggedIn` clears the replay cache so a
-///   stale rejection cannot re-fire after a successful re-login.
+///   `.manual` is silent, and so is `.accountRemoved` while the user's own
+///   deletion request is in flight. `markUserLoggedIn` clears the replay
+///   cache so a stale rejection cannot re-fire after a successful re-login.
 /// - The secure channel keys of an account (its device key and its pinned
-///   agent keys) are deleted only by an explicit sign-out, which is also how
-///   an account deletion on this device ends. A rejected token, a removed
+///   agent keys) are deleted only by `logoutDeletedAccount`, the end of an
+///   account deletion on this device. A sign-out, a rejected token, a removed
 ///   account and an account switch keep them: a lost key costs the user a
 ///   new pairing at each computer, and a close code is never a reason to
 ///   delete one.
@@ -112,6 +113,7 @@ actor SessionManager {
     private var state: AuthState
     private var inFlightRefresh: Task<RefreshResult, Never>?
     private var refreshGeneration = 0
+    private var ownDeletionInFlight = false
 
     init(
         tokenStore: TokenStore,
@@ -176,7 +178,15 @@ actor SessionManager {
         persist()
         secureChannelKeys?.ensureDeviceKey(userId: userId)
         sessionEventsBroadcaster.clearReplay()
+        ownDeletionInFlight = false
         setState(.userOnly)
+    }
+
+    /// Marks that the user asked on this device to delete the account. The relay
+    /// closes the user socket with 4010 before it answers that request, so the
+    /// close must not read as a removal by an administrator.
+    func setOwnDeletionInFlight(_ inFlight: Bool) {
+        ownDeletionInFlight = inFlight
     }
 
     /// Makes the device key of the signed-in account when it has none: an
@@ -189,8 +199,8 @@ actor SessionManager {
 
     /// Runs `persist` only while `expectedUserId` is the signed-in account.
     /// Actor-isolated with the sign-out teardown, so a sign-out is strictly
-    /// before (nothing is written, nil) or strictly after (the teardown
-    /// deletes what `persist` wrote).
+    /// before (nothing is written, nil) or strictly after (the account was
+    /// still signed in when `persist` wrote).
     func persistForAccount<T: Sendable>(expectedUserId: String, _ persist: () throws -> T) rethrows -> T? {
         guard isUserAuthenticated(), userIdentityStore.getUserId() == expectedUserId else { return nil }
         return try persist()
@@ -229,23 +239,26 @@ actor SessionManager {
         cancelInFlightRefresh()
     }
 
-    /// Full logout: clears user identity AND agent tokens, silently. The one
-    /// teardown that also deletes the account's secure channel keys and every
-    /// notification name cache file.
-    ///
-    /// `rememberedUserId` is the account whose deletion the user asked for
-    /// on this device, read before the request went out. The relay can close
-    /// the user socket with 4010 before this call, and then no user ID is on
-    /// file here any more; the keys of that account are deleted all the same.
-    func userLogout(rememberedUserId: String? = nil) {
-        let userId = userIdentityStore.getUserId()
+    /// Full logout: clears user identity AND agent tokens, silently, and
+    /// deletes every notification name cache file. The secure channel keys of
+    /// the account stay for its next sign-in.
+    func userLogout() {
         invalidateUserSession(.manual)
+        notificationNameCache?.deleteAll()
+    }
+
+    /// The logout after the server accepted the account deletion that the user
+    /// asked for on this device. The one teardown that also deletes the secure
+    /// channel keys of the account.
+    ///
+    /// `userId` is read before the request goes out: the relay can close the
+    /// user socket with 4010 before this call, and then no user ID is on file
+    /// here any more.
+    func logoutDeletedAccount(userId: String?) {
+        userLogout()
         // After the identity is gone, so no connection can read "no pinned
         // key" for a signed-in account and pick a plaintext route.
-        for account in Set([userId, rememberedUserId].compactMap { $0 }) {
-            secureChannelKeys?.deleteAccount(userId: account)
-        }
-        notificationNameCache?.deleteAll()
+        if let userId { secureChannelKeys?.deleteAccount(userId: userId) }
     }
 
     /// Legacy alias for `userLogout` (Android parity).
@@ -265,6 +278,8 @@ actor SessionManager {
         setState(.unauthenticated)
         cancelInFlightRefresh()
         switch reason {
+        case .accountRemoved where ownDeletionInFlight:
+            break
         case .tokenRejected, .accountRemoved:
             sessionEventsBroadcaster.emit(reason)
         case .manual:

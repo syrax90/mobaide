@@ -212,8 +212,8 @@ struct AuthRepository: Sendable {
 
     func isLoggedIn() async -> Bool { await sessionManager.isLoggedIn() }
 
-    func userLogout(rememberedUserId: String? = nil) async {
-        await sessionManager.userLogout(rememberedUserId: rememberedUserId)
+    func logoutDeletedAccount(userId: String?) async {
+        await sessionManager.logoutDeletedAccount(userId: userId)
     }
 
     func getUserId() -> String? { userIdentityStore.getUserId() }
@@ -227,8 +227,7 @@ struct AuthRepository: Sendable {
     // MARK: - Account deletion
 
     /// Delete with a current password as re-auth proof. On success the
-    /// WS-4010 close drives the `accountRemoved` session teardown; no extra
-    /// plumbing here.
+    /// WS-4010 close drives the `accountRemoved` session teardown.
     func deleteAccountWithPassword(password: String, mode: DeletionMode) async throws -> DeleteAccountResult {
         guard let token = userIdentityStore.getUserAccessToken() else {
             return .reauthFailed(message: "Not signed in")
@@ -287,14 +286,17 @@ struct AuthRepository: Sendable {
         mode: DeletionMode,
         body: DeleteAccountRequest
     ) async throws -> DeleteAccountResult {
+        await sessionManager.setOwnDeletionInFlight(true)
         do {
             try await centralAPI.requestAccountDeletion(userToken: userToken, request: body)
             return .submitted(mode)
-        } catch let error as APIError {
-            switch error.code {
+        } catch {
+            await sessionManager.setOwnDeletionInFlight(false)
+            guard let apiError = error as? APIError else { throw error }
+            switch apiError.code {
             case 400: return .forbidden
-            case 403: return .reauthFailed(message: parseDeleteReauthMessage(error))
-            default: throw error
+            case 403: return .reauthFailed(message: parseDeleteReauthMessage(apiError))
+            default: throw apiError
             }
         }
     }

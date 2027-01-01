@@ -768,7 +768,8 @@ class SessionManagerTest {
 
     @Test
     fun markAgentConnected_doesNotClearSessionEventsReplayCache() = runTest {
-        // Design invariant: only markUserLoggedIn resets the replay cache.
+        // Design invariant: only markUserLoggedIn and consumeSessionEvent
+        // reset the replay cache.
         // markAgentConnected represents an agent-scoped connection event
         // and MUST NOT touch dashboard-JWT session-event state. If a
         // future refactor copy-pastes resetReplayCache() into

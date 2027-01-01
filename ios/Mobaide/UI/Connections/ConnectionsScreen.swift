@@ -150,11 +150,9 @@ private struct ConnectionsContent: View {
     private var signOutMessage: String {
         let owner = model.email.map { "Saved connections belong to \($0)." } ?? "Saved connections belong to this account."
         let base = "\(owner) To connect with another account, log out first. Logging out removes the saved connections from this device."
-        // Unreadable keys or queue count as none, as on the Settings screen.
+        // An unreadable queue counts as empty, as on the Settings screen.
         let waiting = keyring.userId.flatMap { try? orderQueue.allEntries(userId: $0).count } ?? 0
-        guard (try? keyring.pinnedAgentKeys())?.isEmpty == false || waiting > 0 else { return base }
-        let detail = "\(base) \(SecureChannelCopy.logoutDetail)"
-        return WaitingOrdersCopy.signOutAddition(waiting).map { "\(detail)\n\n\($0)" } ?? detail
+        return WaitingOrdersCopy.signOutAddition(waiting).map { "\(base)\n\n\($0)" } ?? base
     }
 
     private func subtitle(for profile: ConnectionStore.ConnectionProfile) -> String {

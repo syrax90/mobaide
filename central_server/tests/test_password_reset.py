@@ -221,6 +221,21 @@ class TestRequestPasswordReset:
 
         assert len(fake_sender.reset_messages) == 1
 
+    async def test_other_email_case_mails_the_stored_address_once(
+        self,
+        reset_service: AuthService,
+        reset_db: Database,
+        fake_sender: _FakeEmailSender,
+    ):
+        await _make_verified_user(reset_db, reset_service, "John.Doe@example.com")
+
+        await reset_service.request_password_reset("john.doe@example.com", None)
+        # Another spelling is the same mailbox, so the cooldown covers it too.
+        await reset_service.request_password_reset("JOHN.DOE@example.com", None)
+        await asyncio.sleep(0)
+
+        assert [m[0] for m in fake_sender.reset_messages] == ["John.Doe@example.com"]
+
 
 class TestResetPasswordHappyPath:
     async def test_resets_password_revokes_sessions_sends_notification(
@@ -412,11 +427,54 @@ class TestResetPasswordFailures:
         await reset_service.request_password_reset("hank@example.com", None)
         await asyncio.sleep(0)
         _to, code, _ttl, _ip = fake_sender.reset_messages[-1]
+        wrong_code = f"{(int(code) + 1) % 1_000_000:06d}"
 
+        # Without the right code the caller must not learn that the password
+        # is the current one.
+        with pytest.raises(InvalidResetCodeError):
+            await reset_service.reset_password(
+                "hank@example.com", wrong_code, "oldpass99", None,
+            )
         with pytest.raises(NewPasswordSameAsOldError):
             await reset_service.reset_password(
                 "hank@example.com", code, "oldpass99", None,
             )
+
+        # The code survived that error, and is spent by the reset itself.
+        await reset_service.reset_password(
+            "hank@example.com", code, "newpass99", None,
+        )
+        await reset_service.login_user("hank@example.com", "newpass99")
+        with pytest.raises(InvalidResetCodeError):
+            await reset_service.reset_password(
+                "hank@example.com", code, "otherpass99", None,
+            )
+
+    async def test_same_password_tries_count_toward_the_attempt_cap(
+        self,
+        reset_service: AuthService,
+        reset_db: Database,
+        fake_sender: _FakeEmailSender,
+        reset_config: CentralServerConfig,
+    ):
+        await _make_verified_user(
+            reset_db, reset_service, "judy@example.com", "oldpass99",
+        )
+        await reset_service.request_password_reset("judy@example.com", None)
+        await asyncio.sleep(0)
+        _to, code, _ttl, _ip = fake_sender.reset_messages[-1]
+
+        for _ in range(reset_config.password_reset_max_attempts):
+            with pytest.raises(NewPasswordSameAsOldError):
+                await reset_service.reset_password(
+                    "judy@example.com", code, "oldpass99", None,
+                )
+
+        for password in ("oldpass99", "newpass99"):
+            with pytest.raises(ResetAttemptsExhaustedError):
+                await reset_service.reset_password(
+                    "judy@example.com", code, password, None,
+                )
 
 
 @pytest.fixture

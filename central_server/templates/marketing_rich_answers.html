@@ -1,0 +1,856 @@
+{#
+  Rich answers feature page (/rich-answers). Rendered once at startup by
+  marketing/loader.py, like the landing page, and held to the same two hard
+  constraints (central_server/tests/test_marketing.py enforces both):
+
+  1. NO inline `style="..."`, NO inline <script>, NO `on...=` handler. The page
+     takes the strict site CSP (`default-src 'self'`), so it carries no consent
+     banner, and every picture is a same-origin file under static/site.
+  2. Every claim is checked against the code: docs/features.md, Rich answers;
+     PROTOCOL.md, "Rich answers (cards)"; the catalog in
+     mobaide_agent/mobaide/acp/cards/. Never write "end-to-end" and never
+     describe a direct/LAN mode.
+
+  Every picture is a real answer of Claude Code or Codex CLI to the prompt
+  beside it: a new prompt needs a new capture (docs/website.md, The rich
+  answers page). The example prompts name no tool and no format on purpose.
+
+  The title and the description are reused inside the JSON-LD block, and the
+  texts of an example inside attributes, so none of them holds a double quote
+  or a backslash.
+#}
+{#- One example: the prompt as text that can be copied, the capture of the
+    prompt and its card, and the blocks the card is made of. site.js reads the
+    prompt from the <code> element, the only place that holds it. -#}
+{% macro example(slug, width, height, agent, label, prompt, alt, blocks) %}
+      <li class="ex" id="ex-{{ slug }}">
+        <div class="copyblock ask">
+          <div class="copyblock-head">
+            <span class="copyblock-label c-dim">Prompt · {{ agent }}</span>
+            <button type="button" class="copy-btn" data-copy="prompt" aria-label="Copy the prompt: {{ label }}">
+              <svg class="copy-ico" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.75 5.75h8.5v8.5h-8.5z"/><path d="M10.25 5.75V1.75H1.75v8.5h4"/></svg>
+              <svg class="copy-ico-done" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m2.5 8.25 3.5 3.5 7.5-7.5"/></svg>
+            </button>
+            <span class="sr-only" role="status"></span>
+          </div>
+          <p class="ask-text"><code>{{ prompt }}</code></p>
+        </div>
+        <figure class="ex-shot">
+          <div class="scan-shot-frame">
+            <img src="/static/site/img/shot-web-rich-{{ slug }}.webp?v={{ asset_version }}"
+                 width="{{ width }}" height="{{ height }}" loading="lazy"
+                 alt="{{ alt }}">
+          </div>
+          <figcaption class="ex-blocks"><span class="sr-only">Blocks in this card: </span>{% for block in blocks %}<code>{{ block }}</code>{% endfor %}</figcaption>
+        </figure>
+      </li>
+{%- endmacro %}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{% set page_url = site_origin ~ "/rich-answers" %}
+{% set title = "Rich answers: Claude Code and Codex reply with native UI cards | Mobaide" %}
+{% set description = "Ask Claude Code or Codex CLI in plain words. The answer comes with figures, tables, choices and forms as native cards on Android, iPhone and the web. Free." %}
+{% set og_alt = "Answers you can tap: a test run with figures and a table, a list of choices with a button and progress bars, drawn as cards in a Mobaide chat" %}
+<title>{{ title }}</title>
+<meta name="description" content="{{ description }}">
+<link rel="canonical" href="{{ page_url }}">
+<meta name="theme-color" content="#121212">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Mobaide">
+<meta property="og:url" content="{{ page_url }}">
+<meta property="og:title" content="{{ title }}">
+<meta property="og:description" content="{{ description }}">
+<meta property="og:image" content="{{ site_origin }}/static/site/img/og-rich-answers.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{{ og_alt }}">
+<meta property="og:locale" content="en_US">
+
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{{ title }}">
+<meta name="twitter:description" content="{{ description }}">
+<meta name="twitter:image" content="{{ site_origin }}/static/site/img/og-rich-answers.png">
+
+<link rel="icon" href="/static/site/img/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="apple-touch-icon" href="/static/site/img/apple-touch-icon.png?v={{ asset_version }}">
+{# Byte-identical to the landing page's preload and the @font-face url() —
+   see the note there on why the font carries no `?v=`. #}
+<link rel="preload" href="/static/site/fonts/DepartureMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/site/site.css?v={{ asset_version }}">
+{# Not deferred, for the same reason as on the landing page: its first
+   statement sets the `js` class the reveal start states key on. #}
+<script src="/static/site/site.js?v={{ asset_version }}"></script>
+
+{# A data block, not executable script — CSP's script-src does not apply. #}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebPage",
+      "@id": "{{ page_url }}#page",
+      "url": "{{ page_url }}",
+      "name": "{{ title }}",
+      "description": "{{ description }}",
+      "inLanguage": "en",
+      "isPartOf": {"@type": "WebSite", "name": "Mobaide", "url": "{{ site_origin }}/"},
+      "breadcrumb": {"@id": "{{ page_url }}#breadcrumb"},
+      "about": {"@id": "{{ page_url }}#app"},
+      "primaryImageOfPage": "{{ site_origin }}/static/site/img/shot-web-rich-hero.webp"
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "{{ page_url }}#breadcrumb",
+      "itemListElement": [
+        {"@type": "ListItem", "position": 1, "name": "Mobaide", "item": "{{ site_origin }}/"},
+        {"@type": "ListItem", "position": 2, "name": "Rich answers", "item": "{{ page_url }}"}
+      ]
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "{{ page_url }}#app",
+      "name": "Mobaide",
+      "url": "{{ site_origin }}/",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "Android, iOS, Web",
+      "description": "Mobaide runs AI coding agents on your own Windows, macOS or Linux computer and puts them on your phone and in your browser. With rich answers, Claude Code and Codex CLI add native cards to their answers: figures, tables, choices and forms.",
+      "downloadUrl": [
+        "https://play.google.com/store/apps/details?id=com.mobaide.app",
+        "https://apps.apple.com/app/id6797191741"
+      ],
+      "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-head">
+  <a class="brand" href="/" aria-label="Mobaide home">
+    <img class="brand-mark" src="/static/site/img/wordmark.png?v={{ asset_version }}"
+         width="227" height="40" alt="Mobaide">
+  </a>
+  <nav class="site-nav" aria-label="Site">
+    <a href="#examples">Examples</a>
+    <a href="#blocks">Blocks</a>
+    <a class="nav-wide" href="#how">How it works</a>
+    <a href="#faq">FAQ</a>
+    <a class="btn btn-ghost" href="{{ app_origin }}/login">Sign in</a>
+    <a class="nav-gh" href="https://github.com/syrax90/mobaide" rel="noopener" aria-label="Mobaide source code on GitHub" title="Source code on GitHub">
+      <svg width="20" height="20" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+    </a>
+  </nav>
+</header>
+
+<main id="main">
+
+  <section class="hero hero-agent">
+    <nav class="crumbs" aria-label="Breadcrumb">
+      <ol>
+        <li><a href="/">Mobaide</a></li>
+        <li aria-current="page">Rich answers</li>
+      </ol>
+    </nav>
+    <p class="hero-kicker"><span class="chip chip-brand chip-sm">Beta</span> Claude Code · Codex CLI</p>
+    <h1>Answers you can tap.</h1>
+    <p class="lede">
+      Ask your coding agent in plain words. When figures, a choice or a form
+      say it better than a paragraph, Claude Code and Codex CLI add a
+      <strong>card</strong> to the answer. Mobaide draws it with the native
+      controls of your phone or browser. You tap a button, and the agent
+      goes on.
+    </p>
+    {# Unmodified official badges — see docs/website.md, Store badge rules. #}
+    <div class="cta">
+      <a class="badge-link" href="https://play.google.com/store/apps/details?id=com.mobaide.app" rel="noopener">
+        <img src="/static/site/img/google-play-badge.png?v={{ asset_version }}"
+             width="323" height="125" alt="Get it on Google Play">
+      </a>
+      <a class="badge-link badge-apple" href="https://apps.apple.com/app/id6797191741" rel="noopener">
+        <img src="/static/site/img/app-store-badge.svg?v={{ asset_version }}"
+             width="120" height="40" alt="Download on the App Store">
+      </a>
+      <a class="btn" href="{{ app_origin }}/">Open the web app</a>
+    </div>
+    <figure class="hero-shot rich-hero-shot">
+      <div class="browser">
+        <div class="browser-bar" aria-hidden="true"><span class="browser-dot"></span><span class="browser-dot"></span><span class="browser-dot"></span><span class="browser-url">app.mobaide.com</span></div>
+        <img src="/static/site/img/shot-web-rich-hero.webp?v={{ asset_version }}" width="1600" height="1166"
+             decoding="async" fetchpriority="high"
+             alt="A Claude Code chat in the Mobaide web app. The prompt is Run the tests and tell me how it went. The answer starts with a card named Test run: the figures 7 Passed and 0 Failed, and a table with the passed and failed tests of three test files. One line of text follows.">
+      </div>
+      <figcaption>The prompt names no card and no format. Claude Code chose the figures and the table.</figcaption>
+    </figure>
+  </section>
+
+  <section class="strip" aria-label="At a glance">
+    <ul class="strip-list">
+      <li><span class="px-bullet"></span><strong>19 blocks</strong>, from figures to forms</li>
+      <li><span class="px-bullet"></span>Native on <strong>Android, iPhone and web</strong></li>
+      <li><span class="px-bullet"></span><strong>Claude Code</strong> and <strong>Codex CLI</strong></li>
+      <li><span class="px-bullet"></span>Cards in <strong>A2UI</strong> format</li>
+      <li><span class="px-bullet"></span><strong>Off</strong> until you turn it on</li>
+    </ul>
+  </section>
+
+  <section id="examples" class="section" data-reveal>
+    <h2 class="h-pixel">Ask in plain words</h2>
+    <p class="section-lede">
+      You do not learn a syntax. Say what you want to see or to decide, and
+      the agent picks the blocks. Each picture below is a real answer in the
+      Mobaide web app, to the prompt above it. The project is a small Python
+      library. Copy a prompt and change it for your own repository.
+    </p>
+
+    <h3 class="ex-title">Results that you read at a glance</h3>
+    <p class="ex-lede">
+      A test run, a review, a comparison: the figures come first, and the
+      details stay in the text of the answer.
+    </p>
+    <ul class="ex-grid">
+      {{ example("checklist", 1124, 1692, "Claude Code", "release checklist",
+          "Is this repository ready for 1.0? Give me a checklist: what is done, what needs care, what is missing.",
+          "The prompt and its answer in the Mobaide web app. The card 1.0 readiness has the heading 1.0: not ready, three figures in three colours (5 Done, 5 Needs care, 5 Missing) and a table with one row for each item.",
+          ["Heading", "Stat", "Table"]) }}
+      {{ example("stats", 1124, 736, "Codex CLI", "repository in figures",
+          "Summarize this repository in figures: modules, functions, tests and lines of code.",
+          "The card Repository in figures from Codex CLI: four figures in a row (4 Modules, 4 Functions, 6 Tests passed, 107 Lines of code) and two lines of text below them.",
+          ["Row", "Stat", "Text"]) }}
+      {{ example("severity", 1124, 661, "Codex CLI", "code review",
+          "Review cost_tracker/reports.py. Show each finding with a severity tag.",
+          "The card Reports review from Codex CLI: the tag Medium over a finding in bold, Refunds inflate monthly totals, with one sentence of detail.",
+          ["Tag", "Text"]) }}
+      {{ example("progress", 1124, 1156, "Claude Code", "readiness bars",
+          "Rate each module from 0 to 100 for 1.0 readiness. Show a bar and a short status for each one.",
+          "The card Module readiness: five coloured bars, from models.py at 90 percent to export.py at 30 percent, each with one line of status below it.",
+          ["Heading", "Progress", "Text"]) }}
+      {{ example("tabs", 1124, 969, "Claude Code", "format comparison",
+          "Compare CSV, JSON and Parquet as export formats for this library. One tab for each format.",
+          "The card Export formats with the tabs CSV, JSON and Parquet. The CSV tab is open and shows a table with the rows Types, Dependency, Readable by hand, Best for and Main risk.",
+          ["Tabs", "Table"]) }}
+      {{ example("tags", 1124, 633, "Claude Code", "test file states",
+          "Show the state of each test file: an icon, the file name and a tag that says if its tests are strong enough.",
+          "The card Test file strength: three rows, each with an icon, a file name and a tag. test_export.py and test_reports.py have the tag Too weak, test_budgets.py has the tag Partial.",
+          ["Row", "Icon", "Text", "Tag"]) }}
+    </ul>
+
+    <h3 class="ex-title">Choices that take one tap</h3>
+    <p class="ex-lede">
+      When the agent needs a decision, it gives you the options. You do not
+      type the name of an option.
+    </p>
+    <ul class="ex-grid">
+      {{ example("choice", 1124, 924, "Claude Code", "module names",
+          "I want a better name for the budgets module. Give me a few options to pick from.",
+          "The card New name for budgets: a list with one choice out of budget_alerts (recommended), overspend, alerts and limits, and the main button Rename the module.",
+          ["ChoicePicker", "Button"]) }}
+      {{ example("chips", 1124, 701, "Claude Code", "export columns",
+          "Which columns should the CSV export have? Let me pick several from a compact list.",
+          "The card CSV columns: eight chips for the columns of the export. date, category, amount and note are selected. Below them is the button Use these columns.",
+          ["ChoicePicker · chips", "Button"]) }}
+      {{ example("search", 1124, 1075, "Claude Code", "currency list",
+          "Which currency should the reports use by default? Give me a list of about 20 currencies that I can search.",
+          "The card Default currency: the word dollar in the search field cuts the list to six currencies, from USD, US dollar, which is selected, to SGD, Singapore dollar. Below is the button Use this currency.",
+          ["ChoicePicker · search", "Button"]) }}
+      {{ example("approach", 1124, 875, "Codex CLI", "fix approach",
+          "I want to fix the CSV export so that it keeps the newest expense. Before you change code, let me choose: fix only, fix and add a test, or only show the plan.",
+          "The card CSV export fix from Codex CLI: the question Choose an approach with the choices Fix only, Fix and add a test and Only show the plan, and the main button Submit choice.",
+          ["ChoicePicker", "Button"]) }}
+    </ul>
+
+    <h3 class="ex-title">Forms in place of ten questions</h3>
+    <p class="ex-lede">
+      The agent asks for all the values in one card, and fills in the ones
+      that it knows.
+    </p>
+    <ul class="ex-grid">
+      {{ example("form", 1124, 1429, "Claude Code", "release form",
+          "Help me plan the 1.0 release. Ask me for the release date and time, the version name, which checks must pass (tests, lint, type check, changelog), and if you should tag it in Git.",
+          "The card Plan the 1.0 release: a date and time field, a text field with 1.0.0, four check boxes for the checks that must pass, a check box Tag the release in Git and the main button Make the release plan.",
+          ["DateTimeInput", "TextField", "ChoicePicker", "CheckBox", "Button"]) }}
+      {{ example("longtext", 1124, 834, "Claude Code", "changelog draft",
+          "Write a changelog entry for the two bugs you found. Let me edit the text before you save it.",
+          "The card Changelog draft: a field with many lines that holds a Markdown changelog with two known issues, and the button Save to CHANGELOG.md.",
+          ["TextField · long text", "Button"]) }}
+      {{ example("sliders", 1124, 858, "Claude Code", "alert settings",
+          "I want to tune the budget alerts. Let me set the warning level in percent with a slider, and the largest number of alerts per month.",
+          "The card Tune budget alerts: one slider for the warning level in percent of the budget, one for the largest number of alerts per month, a caption with the values of today and the button Apply these settings.",
+          ["Slider", "Text", "Button"]) }}
+      {{ example("fields", 1124, 1004, "Claude Code", "budget form",
+          "I want to add a monthly budget for a new category. Ask me for the category name, the amount as a number and the time of day for the alert. Give me one button to save and one to cancel.",
+          "The card New monthly budget: a text field for the category name, a number field for the amount, a time field set to 09:00, the main button Save budget and the button Cancel.",
+          ["TextField", "DateTimeInput", "Button"]) }}
+    </ul>
+  </section>
+
+  <section id="tap" class="section" data-reveal>
+    <div class="scan-step scan-step-top">
+      <div class="scan-step-text">
+        <h2 class="h-pixel">A tap sends one message</h2>
+        <p>
+          A card has no hidden line to the agent. When you tap a button, the
+          app sends one normal chat message: the label of the button, then
+          one line for each field of the card.
+        </p>
+        <div class="term px-frame">
+          <div class="term-bar"><span class="term-dot"></span>The message of the tap</div>
+          <pre class="term-body"><code><span class="t-line">Submit choice</span>
+<span class="t-line">Choose an approach: Fix and add a test</span></code></pre>
+        </div>
+        <p>
+          The agent reads it as your next prompt. You see the message in the
+          chat, so the history shows what you decided. If the agent still
+          works, the message waits in the queue.
+        </p>
+        <p>
+          After the tap, the buttons of that card turn off on your device.
+          You cannot send the same form twice by accident.
+        </p>
+      </div>
+      <div class="allow-shots">
+        <figure class="scan-shot">
+          <div class="scan-shot-frame">
+            <img src="/static/site/img/shot-web-rich-tap-1.webp?v={{ asset_version }}"
+                 width="1124" height="875" loading="lazy"
+                 alt="A Codex CLI chat. The prompt asks to choose between three ways to fix the CSV export. The card CSV export fix shows the choices Fix only, Fix and add a test and Only show the plan. Fix and add a test is selected, and the button Submit choice is turned off after the tap.">
+          </div>
+          <figcaption class="tap-text"><span class="step-n">01</span><span>Select <strong>Fix and add a test</strong> and tap <strong>Submit choice</strong>.</span></figcaption>
+        </figure>
+        <figure class="scan-shot">
+          <div class="scan-shot-frame">
+            <img src="/static/site/img/shot-web-rich-tap-2.webp?v={{ asset_version }}"
+                 width="1124" height="954" loading="lazy"
+                 alt="The same chat a moment later. The message Submit choice, Choose an approach: Fix and add a test is in the chat as a user message. After 8 steps, Codex CLI answers with the card CSV export verification: 7 Passed, 0 Failed.">
+          </div>
+          <figcaption class="tap-text"><span class="step-n">02</span><span>Codex CLI gets the message, fixes the code, adds the test and reports with a new card.</span></figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="blocks" class="section" data-reveal>
+    <h2 class="h-pixel">The 19 blocks of a card</h2>
+    <p class="section-lede">
+      A card is a small tree of blocks from one fixed catalog. The agent
+      chooses and fills the blocks. It cannot add a block type of its own.
+    </p>
+    <div class="grid grid-3 grid-compact">
+
+      <article class="card notch">
+        <h3>Layout</h3>
+        <dl class="blocks">
+          <div class="blocks-row">
+            <dt><code>Column</code> <code>Row</code></dt>
+            <dd>Blocks below each other, or side by side.</dd>
+          </div>
+          <div class="blocks-row">
+            <dt><code>List</code></dt>
+            <dd>A list of items. Each item is a block.</dd>
+          </div>
+          <div class="blocks-row">
+            <dt><code>Card</code></dt>
+            <dd>A frame around one group of blocks.</dd>
+          </div>
+          <div class="blocks-row">
+            <dt><code>Divider</code></dt>
+            <dd>A line between two parts.</dd>
+          </div>
+          <div class="blocks-row">
+            <dt><code>Tabs</code></dt>
+            <dd>2 to 6 tabs. One shows at a time. <a href="#ex-tabs">Example</a></dd>
+          </div>
+        </dl>
+      </article>
+
+      <article class="card notch">
+        <h3>Text and data</h3>
+        <dl class="blocks">
+          <div class="blocks-row">
+            <dt><code>Heading</code></dt>
+            <dd>A title line, in three sizes. <a href="#ex-checklist">Example</a></dd>
+          </div>
+          <div class="blocks-row">
+            <dt><code>Text</code></dt>
+            <dd>Markdown text: bold, italic, inline code and lists. Also as a small caption. <a href="#ex-sliders">Example</a></dd>
+          </div>
+          <div class="blocks-row">
+            <dt><code>Stat</code></dt>
+            <dd>One figure with a label, in a neutral, good, warning or bad tone. <a href="#ex-stats">Example</a></dd>
+          </div>
+          <div class="blocks-row">
+            <dt><code>Tag</code></dt>
+            <dd>A short label in one of the four tones. <a href="#ex-severity">Example</a></dd>
+          </div>
+          <div class="blocks-row">
+            <dt><code>Progress</code></dt>
+            <dd>A bar from 0 to 100 percent, with a label and a tone. <a href="#ex-progress">Example</a></dd>
+          </div>
+          <div class="blocks-row">
+            <dt><code>Table</code></dt>
+            <dd>2 to 5 columns and up to 15 rows of plain text. <a href="#ex-checklist">Example</a></dd>
+          </div>
+          <div class="blocks-row">
+            <dt><code>Icon</code></dt>
+            <dd>One of 20 icons, such as check, warning or folder. <a href="#ex-tags">Example</a></dd>
+          </div>
+        </dl>
+      </article>
+
+      <article class="card notch">
+        <h3>Inputs and buttons</h3>
+        <dl class="blocks">
+          <div class="blocks-row">
+            <dt><code>ChoicePicker</code></dt>
+            <dd>One choice or many, as a <a href="#ex-choice">list</a> or as <a href="#ex-chips">chips</a>. A list of up to 30 options can have a <a href="#ex-search">search field</a>.</dd>
+          </div>
+          <div class="blocks-row">
+            <dt><code>CheckBox</code></dt>
+            <dd>One yes or no. <a href="#ex-form">Example</a></dd>
+          </div>
+          <div class="blocks-row">
+            <dt><code>TextField</code></dt>
+            <dd><a href="#ex-fields">Short text, a number</a>, or <a href="#ex-longtext">text with many lines</a>.</dd>
+          </div>
+          <div class="blocks-row">
+            <dt><code>Slider</code></dt>
+            <dd>A whole number between two limits. <a href="#ex-sliders">Example</a></dd>
+          </div>
+          <div class="blocks-row">
+            <dt><code>DateTimeInput</code></dt>
+            <dd>A date, a time, or both. <a href="#ex-form">Example</a></dd>
+          </div>
+          <div class="blocks-row">
+            <dt><code>Button</code></dt>
+            <dd>Up to 4 in a card. One can stand out as the main button. <a href="#ex-fields">Example</a></dd>
+          </div>
+        </dl>
+      </article>
+
+    </div>
+  </section>
+
+  <section id="how" class="section" data-reveal>
+    <h2 class="h-pixel">How a card gets to your screen</h2>
+    <p class="section-lede">
+      The agent sends a description of the card, not code. Your computer
+      checks it, and the app draws it.
+    </p>
+    <ol class="flow">
+      <li class="flow-node">
+        <span class="flow-ico">
+          <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M2 3h20v13H2zM4 5v9h16V5z"/><rect x="5" y="16" width="4" height="2"/><rect x="5" y="18" width="2" height="2"/><rect x="7" y="7" width="10" height="2"/><rect x="7" y="10" width="6" height="2"/></svg>
+        </span>
+        <span class="step-n">01</span>
+        <h3>You ask</h3>
+        <p>
+          You write a normal prompt in a chat where rich answers are on. You
+          do not ask for a card, but you can: <em>show it as a table</em>,
+          <em>let me pick</em>.
+        </p>
+      </li>
+      <li class="flow-node">
+        <span class="flow-ico">
+          <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M2 3h20v18H2zM4 5v14h16V5z"/><rect x="6" y="8" width="2" height="2"/><rect x="8" y="10" width="2" height="2"/><rect x="6" y="12" width="2" height="2"/><rect x="11" y="14" width="6" height="2"/></svg>
+        </span>
+        <span class="step-n">02</span>
+        <h3>The agent writes a card</h3>
+        <p>
+          Mobaide lends the chat one tool. Claude Code or Codex CLI calls it
+          with the card as JSON, and with the same content as plain text.
+        </p>
+      </li>
+      <li class="flow-node">
+        <span class="flow-ico">
+          <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M2 3h20v18H2zM4 5v14h16V5z"/><rect x="6" y="11" width="2" height="2"/><rect x="8" y="13" width="2" height="2"/><rect x="10" y="15" width="2" height="2"/><rect x="12" y="13" width="2" height="2"/><rect x="14" y="11" width="2" height="2"/><rect x="16" y="9" width="2" height="2"/></svg>
+        </span>
+        <span class="step-n">03</span>
+        <h3>Your computer checks it</h3>
+        <p>
+          The Mobaide agent on your computer checks every card against the
+          catalog and the limits. A card that fails goes out as text.
+        </p>
+      </li>
+      <li class="flow-node">
+        <span class="flow-ico">
+          <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M6 1h12v22H6zM8 3v15h8V3z"/><rect x="11" y="19" width="2" height="2"/></svg>
+        </span>
+        <span class="step-n">04</span>
+        <h3>The app draws it</h3>
+        <p>
+          The app checks each block again and draws it with its own controls,
+          in the look of the app.
+        </p>
+      </li>
+    </ol>
+
+    <div class="reload a2ui">
+      <div class="reload-text">
+        <h3 class="h-pixel spec-title">Built on Google's A2UI</h3>
+        <p>
+          <a href="https://a2ui.org/" rel="noopener">A2UI</a> is an open
+          protocol from Google for interfaces that an agent generates. The
+          agent describes the interface as data. The app that shows it keeps
+          control of how it looks and of what it can do.
+        </p>
+        <p>
+          A Mobaide card has the shape of A2UI 1.0: a flat list of components
+          with ids, one <code>root</code>, and a data model for the values of
+          the inputs.
+        </p>
+        <p>
+          The catalog is Mobaide's own. Most blocks follow the basic catalog
+          of A2UI. Five are made for the answers of a coding agent:
+          <code>Heading</code>, <code>Stat</code>, <code>Tag</code>,
+          <code>Progress</code> and <code>Table</code>. The renderers are
+          Mobaide's own too, one for each platform. For now, a card comes
+          from the card tool only, not from an A2UI message stream.
+        </p>
+      </div>
+      <div class="term px-frame">
+        <div class="term-bar"><span class="term-dot"></span>One card, as the agent writes it</div>
+        {% raw %}<pre class="term-body"><code><span class="t-line">{</span>
+<span class="t-line">  "title": "Test run",</span>
+<span class="t-line c-dim">  "text": "Test run. 128 Passed. Next step: Fix the</span>
+<span class="t-line c-dim">    2 failures (chosen), Open a pull request.</span>
+<span class="t-line c-dim">    Button: Continue.",</span>
+<span class="t-line">  "card": {</span>
+<span class="t-line">    "components": [</span>
+<span class="t-line">      {"id": "root", "component": "Column",</span>
+<span class="t-line">       "children": ["title", "tests", "pick", "go"]},</span>
+<span class="t-line">      {"id": "title", "component": "Heading",</span>
+<span class="t-line">       "text": "Test run"},</span>
+<span class="t-line">      {"id": "tests", "component": "Stat",</span>
+<span class="t-line">       "text": "128", "label": "Passed", "tone": "ok"},</span>
+<span class="t-line">      {"id": "pick", "component": "ChoicePicker",</span>
+<span class="t-line">       "label": "Next step",</span>
+<span class="t-line">       "options": [</span>
+<span class="t-line">         {"label": "Fix the 2 failures",</span>
+<span class="t-line">          "value": "fix"},</span>
+<span class="t-line">         {"label": "Open a pull request",</span>
+<span class="t-line">          "value": "pr"}],</span>
+<span class="t-line">       "value": {"@path": "/next"}},</span>
+<span class="t-line">      {"id": "go", "component": "Button",</span>
+<span class="t-line">       "label": "Continue"}</span>
+<span class="t-line">    ],</span>
+<span class="t-line">    "dataModel": {"next": ["fix"]}</span>
+<span class="t-line">  }</span>
+<span class="t-line">}</span></code></pre>{% endraw %}
+      </div>
+    </div>
+  </section>
+
+  <section id="limits" class="section" data-reveal>
+    <h2 class="h-pixel">What a card cannot do</h2>
+    <p class="section-lede">
+      A card is output of a model, so Mobaide treats it with care. A card
+      shows things and collects your input. It does nothing else.
+    </p>
+    <dl class="spec">
+      <div class="spec-row">
+        <dt>No code</dt>
+        <dd>A card holds no script, no HTML and no code block. The app draws only the 19 blocks that it knows.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>No links, no images</dt>
+        <dd>No text of a card can hold a URL, and a card loads nothing from the network. Links stay in the text of the answer.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>No action without you</dt>
+        <dd>A button only sends a message, and only when you tap it. The message goes to the agent as a prompt, with the permission rules of your chat.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>Checked two times</dt>
+        <dd>The Mobaide agent on your computer checks the whole card. Then the app checks each block and leaves out a block that breaks the rules.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>Small</dt>
+        <dd>At most 60 blocks, 4 buttons, 8,000 characters of text and 32 KB of JSON for one card.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>Local input</dt>
+        <dd>What you type or select stays in the app until you tap a button. It is not stored and not sent to your other devices.</dd>
+      </div>
+    </dl>
+  </section>
+
+  <section id="text" class="section" data-reveal>
+    <div class="scan-step">
+      <div class="scan-step-text">
+        <h2 class="h-pixel">Each card is also text</h2>
+        <p>
+          The agent writes every card a second time, as plain text: each
+          figure, each row, each choice with all its options. Tap
+          <strong>Show as text</strong> on a card to read it or to copy it.
+        </p>
+        <p>
+          An app that is older than this feature shows that text in place of
+          the card. The same holds for a card that fails a check, and for the
+          card of a subagent. You lose the controls, not the content.
+        </p>
+      </div>
+      <figure class="scan-shot">
+        <div class="scan-shot-frame">
+          <img src="/static/site/img/shot-web-rich-text.webp?v={{ asset_version }}"
+               width="1124" height="626" loading="lazy"
+               alt="The card New name for budgets shown as text: New name for cost_tracker/budgets.py. Options: budget_alerts (chosen, recommended), overspend, alerts, limits. Button: Rename the module. The links Show card and Copy are on the card.">
+        </div>
+      </figure>
+    </div>
+  </section>
+
+  <section id="phone" class="section" data-reveal>
+    <h2 class="h-pixel">Native on your phone</h2>
+    <p class="section-lede">
+      The same card works in each app, because each app draws the blocks
+      with its own controls. On iPhone, a date field opens the date picker
+      of iOS. The Android app and the web app use their own pickers.
+    </p>
+    <ul class="scan-phones tap-steps">
+      <li class="shot">
+        <div class="device">
+          <img src="/static/site/img/shot-ios-rich-figures.webp?v={{ asset_version }}"
+               width="540" height="1075" loading="lazy"
+               alt="A Claude Code chat in Mobaide for iPhone. The prompt is Run the tests and tell me how it went. The card Test run shows 7 Passed, 0 Failed and a table of three test files.">
+        </div>
+        <p class="tap-text"><span>Figures and a table, in a Claude Code chat on iPhone.</span></p>
+      </li>
+      <li class="shot">
+        <div class="device">
+          <img src="/static/site/img/shot-ios-rich-date.webp?v={{ asset_version }}"
+               width="540" height="1075" loading="lazy"
+               alt="The date picker of iOS over the card: the calendar of December 2026 with day 31 selected, the time 11:33 AM, and the buttons Cancel and Done.">
+        </div>
+        <p class="tap-text"><span>In a form, a tap on the date field opens the date picker of iOS.</span></p>
+      </li>
+      <li class="shot">
+        <div class="device">
+          <img src="/static/site/img/shot-ios-rich-form.webp?v={{ asset_version }}"
+               width="540" height="1075" loading="lazy"
+               alt="The card 1.0 release plan on iPhone: the date field shows Dec 31, 2026 at 11:33 AM, the version name is 1.0.0, and two of four check boxes are selected.">
+        </div>
+        <p class="tap-text"><span>The date is set. The text field and the check boxes are native too.</span></p>
+      </li>
+    </ul>
+  </section>
+
+  <section id="start" class="section" data-reveal>
+    <div class="scan-step">
+      <div class="scan-step-text">
+        <h2 class="h-pixel">Turn it on for a chat</h2>
+        <p>
+          Rich answers are off by default. You turn them on for one chat,
+          when you create it.
+        </p>
+        <ol class="allow-steps">
+          <li>Start a new session and choose <strong>Claude Code</strong> or
+            <strong>Codex</strong>.</li>
+          <li>Keep <strong>Chat</strong> selected. A terminal session has no
+            cards.</li>
+          <li>Select <strong>Rich answers (beta)</strong> and create the
+            session.</li>
+        </ol>
+        <p>
+          The setting stays with the chat. A fork, a restart and a new
+          conversation keep it. A chat that is open has no switch for it: to
+          change the setting, create a new chat.
+        </p>
+      </div>
+      <figure class="scan-shot">
+        <div class="scan-shot-frame">
+          <img src="/static/site/img/shot-web-rich-option.webp?v={{ asset_version }}"
+               width="1124" height="622" loading="lazy"
+               alt="The options of a new Claude Code session in the Mobaide web app. Chat is selected under Open sessions in. Below it, the option Rich answers (beta) is selected: The agent can add cards with figures, choices and buttons to its answers.">
+        </div>
+      </figure>
+    </div>
+  </section>
+
+  <section id="requirements" class="section" data-reveal>
+    <h2 class="h-pixel">What it needs</h2>
+    <dl class="spec">
+      <div class="spec-row">
+        <dt>Agents</dt>
+        <dd>Claude Code and Codex CLI, for now. The other agents answer in text and Markdown, as before.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>Session</dt>
+        <dd>A chat session. A terminal session shows the agent's own terminal app, which has no cards.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>Your computer</dt>
+        <dd>The Mobaide agent on Windows, macOS or Linux, paired with your phone or browser. The computer must be on.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>Your phone</dt>
+        <dd>Mobaide for Android or iPhone. On another computer, the web app at app.mobaide.com.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>Versions</dt>
+        <dd>Android 3.7.27, iPhone 1.1.26 and Mobaide agent 0.3.53, or newer.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>Price</dt>
+        <dd>Free, as all of Mobaide.</dd>
+      </div>
+    </dl>
+  </section>
+
+  <section id="faq" class="section" data-reveal>
+    <h2 class="h-pixel">Questions</h2>
+    <div class="faq">
+
+      <details>
+        <summary>What is a rich answer?</summary>
+        <p>
+          An answer of a coding agent that has a card in it: figures, a table,
+          progress bars, a choice or a small form, drawn with native controls
+          in the chat. The text of the answer stays below the card.
+        </p>
+      </details>
+
+      <details>
+        <summary>Which agents can send cards?</summary>
+        <p>
+          Claude Code and Codex CLI, in chat sessions. Mobaide starts with
+          these two. The chats of the other agents work as before, without
+          cards.
+        </p>
+      </details>
+
+      <details>
+        <summary>Do I have to ask for a card?</summary>
+        <p>
+          No. The agent adds a card when the answer has results with numbers,
+          a few options or a checklist, or when it needs some short values
+          from you. You can also ask in your own words, for example
+          <em>show the coverage of each module as a bar</em>.
+        </p>
+      </details>
+
+      <details>
+        <summary>Why did my answer come without a card?</summary>
+        <p>
+          The agent decides for each answer. A simple question, an explanation
+          or a plain report of a code change gets text only. If you want a
+          card, say what you want to see: a table, bars, options to pick from.
+          Also check that the chat was created with
+          <strong>Rich answers (beta)</strong>.
+        </p>
+      </details>
+
+      <details>
+        <summary>What is A2UI, and does Mobaide use Google's code?</summary>
+        <p>
+          A2UI is an open protocol from Google for interfaces that agents
+          generate. Mobaide uses its data format for a card, version 1.0, with
+          a catalog of its own. The code that checks and draws a card is
+          Mobaide's own, on the computer and in each app.
+        </p>
+      </details>
+
+      <details>
+        <summary>What happens when I tap a button?</summary>
+        <p>
+          The app sends one chat message with the label of the button and one
+          line for each field, such as <code>Version name: 1.0.0</code>. A
+          check box goes out as Yes or No. A date and time go out as
+          <code class="code-long">2026-12-22T14:30</code>, in your local time
+          and with no time zone.
+        </p>
+      </details>
+
+      <details>
+        <summary>Can a card run code or open a website?</summary>
+        <p>
+          No. A card has no script, no link and no image, and a button can
+          only send a chat message. What the agent then does with that message
+          follows the permission mode of your chat, as for a prompt that you
+          type.
+        </p>
+      </details>
+
+      <details>
+        <summary>Does the agent ask for permission to show a card?</summary>
+        <p>
+          No. A card changes nothing on your computer, so the Mobaide agent
+          answers that one permission request for you. Every other request,
+          such as a file edit or a command, comes to you as before.
+        </p>
+      </details>
+
+      <details>
+        <summary>I see text in place of a card. Why?</summary>
+        <p>
+          Your app is older than this feature, the card failed a check, or it
+          came from a subagent. In each case you get the text version of the
+          card, with the same content. Update Mobaide in Google Play or the
+          App Store to see cards.
+        </p>
+      </details>
+
+      <details>
+        <summary>Do my other devices see what I type into a card?</summary>
+        <p>
+          No. They show the same card, but your input stays on the device in
+          your hand until you tap a button. Then the message of the tap is in
+          the chat, on every device.
+        </p>
+      </details>
+
+      <details>
+        <summary>Is it free?</summary>
+        <p>
+          Yes. Rich answers are part of Mobaide, which has no subscription and
+          no paywalled features.
+        </p>
+      </details>
+
+    </div>
+  </section>
+
+  <section class="section section-tight" data-reveal>
+    <h2 class="chips-title">More from Mobaide</h2>
+    <ul class="chips" aria-label="More from Mobaide">
+      <li><a class="chip chip-link" href="/agents/claude-code">Claude Code</a></li>
+      <li><a class="chip chip-link" href="/agents/codex">Codex CLI</a></li>
+      <li><a class="chip chip-link" href="/localhost-preview">Localhost preview</a></li>
+      <li><a class="chip chip-link" href="/voice-input">Voice input</a></li>
+      <li><a class="chip chip-link" href="/auto-scan">Auto Scan</a></li>
+      <li><a class="chip chip-link" href="/">All features</a></li>
+    </ul>
+  </section>
+
+  <section class="section" data-reveal>
+    <div class="cta-panel notch">
+      <h2 class="h-pixel">Ask for your first card</h2>
+      <p class="section-lede">
+        Install the agent on your computer, pair your phone with one QR scan,
+        and create a chat with <strong>Rich answers (beta)</strong>.
+      </p>
+      <div class="cta">
+        <a class="badge-link" href="https://play.google.com/store/apps/details?id=com.mobaide.app" rel="noopener">
+          <img src="/static/site/img/google-play-badge.png?v={{ asset_version }}"
+               width="323" height="125" alt="Get it on Google Play" loading="lazy">
+        </a>
+        <a class="badge-link badge-apple" href="https://apps.apple.com/app/id6797191741" rel="noopener">
+          <img src="/static/site/img/app-store-badge.svg?v={{ asset_version }}"
+               width="120" height="40" alt="Download on the App Store" loading="lazy">
+        </a>
+      </div>
+      <div class="cta">
+        <a class="btn" href="{{ app_origin }}/">Open the web app</a>
+        <a class="btn btn-ghost" href="/#how">Install the agent</a>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+{% include "_site_foot.html" %}
+</body>
+</html>

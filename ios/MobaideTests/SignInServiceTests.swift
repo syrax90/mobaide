@@ -116,6 +116,18 @@ final class SignInServiceTests: XCTestCase {
         )
     }
 
+    func testNetworkFailureShowsTheSystemTextAfterThePrefix() async {
+        StubURLProtocol.enqueueFailure(.offline)
+
+        let outcome = await makeService(google: .success(idToken: "t", nonce: "n"))
+            .signInWithGoogle()
+
+        XCTAssertEqual(
+            outcome,
+            .failed(message: "Google Sign-In failed: The Internet connection appears to be offline.")
+        )
+    }
+
     // MARK: - Apple request/completion plumbing
 
     func testPrepareAppleRequestSetsGeneratedNonceAndEmailScope() {
@@ -137,6 +149,12 @@ final class SignInServiceTests: XCTestCase {
         let result = apple.handleCompletion(.failure(ASAuthorizationError(.canceled)))
 
         XCTAssertEqual(result, .cancelled)
+    }
+
+    func testAppleFailureOfTheSystemShowsTheSystemText() {
+        let result = AppleSignInClient().handleCompletion(.failure(URLError.offline))
+
+        XCTAssertEqual(result, .failed(message: "The Internet connection appears to be offline."))
     }
 
     func testAppleCredentialMappingRequiresHeldNonce() {

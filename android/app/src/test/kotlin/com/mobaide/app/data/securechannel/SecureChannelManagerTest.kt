@@ -184,7 +184,7 @@ class SecureChannelManagerTest {
         manager.load()
         val enrolledWith = manager.deviceKey()
 
-        // A sign-out and a new sign-in came between the open result and the pin.
+        // An account deletion and a new sign-in came between the open result and the pin.
         manager.deleteAccountKeys(USER)
         manager.load()
 
@@ -214,7 +214,7 @@ class SecureChannelManagerTest {
     }
 
     @Test
-    fun signOut_deletesTheKeysOfThatAccountOnly() {
+    fun anAccountDeletion_deletesTheKeysOfThatAccountOnly() {
         store().getOrCreateDeviceKey("user-2")
         val manager = manager()
         manager.load()
@@ -263,7 +263,7 @@ class SecureChannelManagerTest {
 
         manager.load()
 
-        // The sign-out is not finished, so the account gets no key and no route.
+        // The deletion is not finished, so the account gets no key and no route.
         assertEquals(BlockReason.KeysUnreadable, blockReason(manager.lookup(AGENT)))
         assertEquals(BlockReason.KeysUnreadable, blockReason(manager.lookup("agent-2")))
         assertNull(store().deviceKey(USER))
@@ -734,7 +734,7 @@ class SecureChannelManagerTest {
     }
 
     @Test
-    fun signOut_deletesTheRefusalReasonsOfThatAccountOnly() {
+    fun anAccountDeletion_deletesTheRefusalReasonsOfThatAccountOnly() {
         val manager = startedManager()
         manager.refuseTicket(agentKey(), TICKET, ApprovalRefusal.ORDER_OUT_OF_DATE)
         userId = "user-2"
@@ -759,7 +759,7 @@ class SecureChannelManagerTest {
     }
 
     @Test
-    fun signOut_deletesTheComputersThatTheEnrolmentPromptNamed_forThatAccountOnly() {
+    fun anAccountDeletion_deletesTheComputersThatTheEnrolmentPromptNamed_forThatAccountOnly() {
         val manager = startedManager()
         accountStore().addAskedAgents(USER, listOf(AGENT))
         accountStore().addAskedAgents("user-2", listOf("agent-2"))

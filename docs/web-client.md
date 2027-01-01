@@ -221,7 +221,8 @@ invisible and never rotated. Three consecutive failures to open an agent
 channel therefore drop the cached token so the next attempt re-mints. A null
 URL is treated differently per axis: on the user axis it means signed out and
 the channel stops; on the agent axis it usually means the mint just failed, so
-the channel keeps backing off.
+the channel keeps backing off. It stops after five such failures in a row, and
+the next open of the user-events channel starts it again.
 
 **Known browser limitation:** the server sends 4001/4010 *before*
 `websocket.accept()`, ASGI turns that into an HTTP 403 handshake rejection,
@@ -308,7 +309,9 @@ once `useSessionsSynced` confirms the connected agent has pushed a fresh
 Two web-specific changes go beyond the port:
 
 - The once-per-attempt flag lives at module scope keyed by agent id, because a
-  web route unmounts on navigate and remounts on Back.
+  web route unmounts on navigate and remounts on Back. Opening a session route
+  spends the attempt too, so after a reload on a session the "Sessions" link
+  shows the list.
 - The id is recorded **on open as well as on create** (`mobaide-sessions`, keyed
   per agent), because mobile's create-only recording would leave the feature
   dormant for anyone who starts sessions from their phone.
@@ -754,7 +757,7 @@ Every agent connection and agent API call for a computer with a pinned key goes 
 | Module | Role |
 |---|---|
 | `src/securechannel/install.ts` | Called from `main.tsx` before the session loads; binds the key store and the agent API transport. |
-| `keyStore.ts`, `runtime.ts` | One device key per account (non-extractable, in IndexedDB), the pinned agent keys, and the route rules for each agent. |
+| `keyStore.ts`, `runtime.ts` | One device key per account (non-extractable, in IndexedDB), the pinned agent keys, and the route rules for each agent. A sign-out keeps them; only `DeleteAccountPanel.tsx` deletes them. |
 | `noiseIk.ts`, `secureChannel.ts`, `secureSocket.ts` | The Noise handshake, the records, and a secure socket shaped like a WebSocket. |
 | `secureConnect.ts` | The one place that picks the plaintext route, the secure route, or no connection. |
 | `requestChannel.ts`, `requestTransport.ts` | Agent API calls on the request channel, with the same status codes as the proxy route. |
@@ -762,7 +765,7 @@ Every agent connection and agent API call for a computer with a pinned key goes 
 | `encryptionState.ts`, `encryptionCopy.ts`, `routes/agents/AgentEncryption.tsx` | The state of each computer ("Encrypted" with its fingerprint, "Not encrypted", removed, key changed). |
 | `routes/pair/pairPaths.ts` | "Secure this computer" opens `/pair?secure`. That mode shows only the `mobaide-agent devices add` steps (on Windows, as administrator). Plain `/pair` shows only the `show-qr` pairing steps. Both modes accept any code. |
 | `securechannel/orders.ts`, `orderQueue.ts`, `orderQueueWatcher.ts`, `deviceManagement.ts` | Device list, remove and "Allow browsers" orders on the request channel, and the persistent queue for orders that got no answer from the agent. |
-| `routes/account/useSignOut.tsx` | The "Sign out" action of the Account and Settings screens. A sign-out deletes the keys of this browser, so it asks first while the account has a pinned computer here. The question names the count of waiting orders. |
+| `routes/account/useSignOut.tsx` | The "Sign out" action of the Account and Settings screens. It asks first while orders of the account wait here: they go out only after the next sign-in to it in this browser. |
 | `securechannel/strictMode.ts` | The strict-mode hint of `GET /api/agents` and `agent.status_changed`: a browser with no pin for such a computer shows "accepts only encrypted devices" and opens no plaintext connection. While a hint holds, it refetches the agent list every 60 s. |
 | `securechannel/enrolmentPrompt.ts`, `routes/agents/EnrolmentPrompt.tsx`, `routes/account/WaitingOrders.tsx` | The one-time "Encrypt this device" prompt (a browser offers the code from `mobaide-agent devices add`, on Windows as administrator), and the "Waiting orders" list of the account Devices screen. |
 | `securechannel/deviceLink.ts`, `linkDevice.ts`, `routes/pair/RequestApproval.tsx` | The new-device side of approval: a `MOBAE` code as QR and text (`src/lib/qrCode.ts`), a poll of the relay link, then open, verify and pin. For a computer that reads approval tickets, the browser stores the ticket next to the pin and brings it in the open request of its requests connection ("Approved by <name>. Connecting…", "Approval received."). `/pair?secure` offers "Approve this browser from your phone" first. The web client cannot approve another device. |
@@ -1264,6 +1267,8 @@ selection surface — the browser already owns the selection and the context men
   `clipboard.readText()` is prompt-gated in Firefox and Safari.
 - A persisted "pass Ctrl+V to terminal" toggle sends `0x16` instead, for Claude
   Code's image paste.
+- The chords also work on a non-Latin layout (Cyrillic, Greek, Hebrew, Arabic):
+  when `event.key` is not a Latin letter, the policy reads `keyCode`, as xterm does.
 
 The `paste` event is intercepted in the **capture** phase, ahead of xterm's own
 handler, which does the newline rewrite and bracket wrap but no ESC/C1 strip.
@@ -1914,7 +1919,9 @@ SVG-only `sizes: "any"` set.
 **Errors, two tiers** — the router's `errorElement` (`RouteError`)
 renders loader/render errors and doubles as the 404 page;
 `AppErrorBoundary` (class component) wraps the providers as a last
-resort.
+resort. When a lazy chunk does not load, which is what a tab opened before a
+release meets, `RouteError` reloads the page once instead, at most once a minute
+(`sessionStorage` key `mobaide-chunk-reload`).
 
 **Toasts** — Zustand store + two presentational components, no
 dependency; `ToastViewport` mounts as a sibling of `RouterProvider` so

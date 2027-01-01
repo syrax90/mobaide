@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useId, type ReactNode } from 'react';
 
 interface CheckboxFieldProps {
   label: string;
@@ -7,6 +7,8 @@ interface CheckboxFieldProps {
   disabled?: boolean;
   /** Caption under the label — used for the wizard's off-state warnings. */
   hint?: string;
+  /** Decorative picture between the box and the label. */
+  icon?: ReactNode;
 }
 
 export function CheckboxField({
@@ -15,6 +17,7 @@ export function CheckboxField({
   onChange,
   disabled,
   hint,
+  icon,
 }: CheckboxFieldProps) {
   const id = useId();
   const hintId = `${id}-hint`;
@@ -31,6 +34,7 @@ export function CheckboxField({
           onChange(event.target.checked);
         }}
       />
+      {icon}
       <div className="check-row-text">
         <label htmlFor={id}>{label}</label>
         {hint !== undefined && (

@@ -693,8 +693,7 @@ downloads) go through `mobaide._http`. It sends
 `User-Agent: mobaide-agent/<version>` (so Cloudflare does not classify it as
 generic `Python-urllib` bot traffic, error 1010) and pins TLS trust to the
 bundled `certifi` store, so HTTPS fetches verify regardless of the host's
-OpenSSL CA store (an operator-set `SSL_CERT_FILE` still takes precedence on the
-launcher's `wss://` path).
+OpenSSL CA store.
 
 ### Install layout
 
@@ -718,8 +717,10 @@ launcher's `wss://` path).
 │   ├── cpython-3.13.18+20261124/    # used by 0.1.0/venv (pyvenv.cfg "home")
 │   └── cpython-3.13.19+20261220/    # used by 0.2.0/venv, installed by the updater
 ├── svc/                             # Windows only: the Scheduled Task's supervisor
-│   ├── mobaide_launcher.py          # windows_launcher.py
+│   ├── mobaide_launcher.py          # windows_launcher.py; a release can replace it
 │   └── runtime/                     # venv the task runs it with, on the agent's own Python
+├── run/
+│   └── release_state.json           # trial of the current release (see Release trial below)
 └── bin/                             # launcher wrapper; Windows mobaide-agent.cmd
 ```
 
@@ -757,34 +758,75 @@ It then execs
 
 1. Reads `<prefix>/current_version`.
 2. Appends the boot attempt to `<prefix>/.boot_journal` (timestamp + version).
-3. If the current version has been booted **3 times within 60s**, picks the
-   highest-versioned sibling release from `<prefix>/releases/` (skipping any
-   that lacks a usable `venv`), atomically rewrites `current_version` to that
-   target, and logs `ERROR — version <X> crashed N+ times…; rolling back to
-   <Y>`. It also writes `<X>` to `<prefix>/rolled_back_from` (one version
+3. If the current version is still on trial and has **3 failed starts** (see
+   **Release trial** below), picks the highest-versioned sibling release from
+   `<prefix>/releases/`, atomically rewrites `current_version` to that target,
+   and logs `ERROR — version <X> failed 3 starts; rolling back to <Y>`. It skips
+   a sibling that lacks a usable `venv`, the version in
+   `<prefix>/rolled_back_from`, and any release above both that version and the
+   current one, so a chain of rollbacks only goes down. It also writes `<X>` to `<prefix>/rolled_back_from` (one version
    string), so the updater does not install `<X>` again (see **Rolled-back
-   release** below). With no eligible sibling, it logs the rollback miss and
-   continues into the failing release; the supervisor's hard cap finally stops
-   the loop.
+   release** below). With no eligible sibling, it logs that and continues into
+   the failing release. systemd's start limit stops a loop of fast crashes;
+   launchd and Windows keep restarting.
 4. Garbage-collects superseded release directories, keeping the current version
    plus the rollback target (`MOBAIDE_AGENT_KEEP_RELEASES`; see
    **Rollback target** below). Then it removes each `<prefix>/python/cpython-*`
    tree that no `releases/*/venv/pyvenv.cfg` (on Windows, nor
    `svc/runtime/pyvenv.cfg`) names (see
    [Managed Python updates](#managed-python-updates)). On Windows it first
-   points `svc/runtime` at the Python of the release it starts. Cleanup is
+   points `svc/runtime` at the Python of the release it starts and updates the
+   supervisor file (see [Windows supervisor updates](#windows-supervisor-updates)). Cleanup is
    best-effort — a failed deletion is logged and retried on the next boot, and
    never blocks startup.
 5. `os.execv`s into `<prefix>/releases/<version>/venv/bin/python -m mobaide run`.
+   On Windows it starts the agent as a child process, waits for it, and
+   restarts it after a crash (see **Supervisor restart** below).
+
+**Release trial.** A new release is on trial until it has run well on this
+computer, as in the boot counting of systemd. `<prefix>/run/release_state.json`
+holds the trial of the current version:
+
+| Field | Meaning |
+|---|---|
+| `version` | The release this state belongs to. A boot of another version starts a new state. |
+| `proven` | The server has run for 10 minutes without a break. The agent sets it and resets `failed_starts`. |
+| `failed_starts` | Starts of the release on trial that ended in a crash. A requested restart or a clean stop in between does not change the number. |
+| `pending` | Linux and macOS: a start whose end nobody has explained yet. |
+
+* **Proven releases are never rolled back.** When one fails later, the cause is
+  most likely the computer (a busy port, a broken `.env`), and the older release
+  would fail in the same way. The supervisor keeps trying.
+* **Who counts a failed start.**
+  * Windows: `mobaide.launcher` reads the agent's exit code. A code other than
+    `0` and `75` counts. The launcher writes it after the restart delay, so a
+    logoff, a shutdown, `Stop-ScheduledTask` and the kill sweep of the installer
+    or the CLI do not count.
+  * Linux and macOS: the launcher sets `pending` and the agent replaces it. The
+    agent clears `pending` when a stop signal arrives and in `request_restart`.
+    The next boot that still finds it counts a failed start.
+* **No clock.** The rule has no time window and reads no wall-clock time.
+  `.boot_journal` does not take part in it. The Windows restart delay and the
+  launchers of older releases still read the journal.
+* **Limits.**
+  * A fault of the computer during the trial (a busy port for 3 starts) still
+    rolls the release back.
+  * On Linux and macOS, a power loss, `kill -9`, or a stop in the first seconds
+    of a start counts as a failed start.
+  * A release that exits `75` again and again, or that hangs, is not rolled back.
+* A missing or damaged file starts a new trial. A source run never writes the
+  file. The launcher makes `run/`, the agent never does, so a late write cannot
+  bring it back after a self-uninstall.
 
 A swap of `current_version` followed by a process restart is all that rolling
 forward (or back) needs. The launcher's rollback gives a deployed install one
-automatic recovery step before operator intervention is needed. Matching
-supervisor settings give the rolled-back release time to prove stable:
+automatic recovery step before operator intervention is needed. The supervisor
+settings leave room for the 4 boots of a rollback:
 
 - systemd: `StartLimitBurst=10`/`StartLimitIntervalSec=600`
 - launchd: `ThrottleInterval=10`
-- Windows Task Scheduler: `-RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1)`
+- Windows: `mobaide.launcher` waits 5 s after each of the first 3 crashes, then
+  10, 20, 40, … up to 300 s, with no limit on the number of restarts
 
 ### State machine
 
@@ -862,8 +904,8 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
     version number. Publishing an older manifest again changes nothing:
     agents refuse it, and `GET /api/version` does not offer it in
     `latest_agent_version`.
-* **Rolled-back release** — after a crash-loop rollback from `<X>`, the
-  launcher writes `<X>` to `<prefix>/rolled_back_from`.
+* **Rolled-back release** — after a rollback from `<X>` (see **Release trial**
+  above), the launcher writes `<X>` to `<prefix>/rolled_back_from`.
   * Relay delivery, the hourly check, the pre-connect check, 4002 protocol
     recovery and the idle retry do not stage that exact version. They return
     `no_change` and log `updater.skip_rolled_back version=<X>` (once per
@@ -875,8 +917,8 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
     higher version deletes the record.
   * **Override:** operator "Install now" (the apps' banner or
     `POST /api/agent/update/force_now`) and `mobaide-agent update` install
-    `<X>` anyway. If it crash-loops again, the launcher rolls back and writes
-    the record again. Deleting `<prefix>/rolled_back_from` also lets the next
+    `<X>` anyway. It starts a new trial. If it fails 3 starts again, the
+    launcher rolls back and writes the record again. Deleting `<prefix>/rolled_back_from` also lets the next
     automatic check install it.
   * The apps still show `<X>` as available, so "Install now" stays reachable.
 * **Pinned dependencies** — the signed manifest names the SHA-256 of
@@ -929,17 +971,23 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
 * **Supervisor restart** — the running agent calls
   `mobaide.agent.restart.request_restart`. It stops the uvicorn server
   gracefully, and the process then exits with code `75`. A 60 s watchdog
-  hard-exits with `75` if the shutdown hangs. `RestartForceExitStatus=75`
+  hard-exits with `75` if the shutdown hangs. The request also clears
+  `pending`, so this end is not a failed start. `RestartForceExitStatus=75`
   (systemd), launchd `KeepAlive`, and the Windows `mobaide_launcher.py`
   supervisor's exit-code-75 respawn loop restart it into the freshly-pinned
   release.
-  * The exit code must be exactly `75` on Windows. The supervisor respawns
-    only on `75`, and Task Scheduler does not restart a task whose process
-    exited by itself, whatever the code.
+  * On Windows, `mobaide.launcher` reads the agent's exit code: `0` is a
+    deliberate stop and nothing restarts, `75` restarts at once, and any other
+    code is a crash. After a crash the launcher waits (5 s for the first 3
+    crashes in a row, then doubling up to 300 s; an agent run of 10 minutes
+    sets it back to 5 s) and then exits `75` itself. The supervisor starts the
+    launcher again only on `75`, and Task Scheduler does not restart a task
+    whose process exited by itself, whatever the code. Details are in
+    [deployment.md](deployment.md#restart-behaviour).
   * Do not call `sys.exit(75)` in the running agent. During lifespan startup
     (the HTTPS bootstrap below), uvicorn turns it into exit code `3`. In a
     FastAPI background task (the "Install now" route), uvicorn logs it and
-    keeps serving. Both left a Windows agent stopped until the next logon.
+    keeps serving. On Linux and macOS it also counts as a failed start.
   * The `mobaide-agent update` CLI verb has no server. After an install it
     prints the installed version and returns exit code `75`, and `main()`
     ends the process with that code.
@@ -947,8 +995,37 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
   version plus up to `MOBAIDE_AGENT_KEEP_RELEASES - 1` highest-versioned
   **complete** siblings (default: one previous release). Dirs that are
   incomplete, lack a usable venv, or whose name is not a parseable version are
-  never selected. Set `MOBAIDE_AGENT_KEEP_RELEASES=<n>` (floor `2`) to retain
+  never selected. The version in `<prefix>/rolled_back_from` is kept only when
+  no other complete sibling needs the place, because the launcher never rolls
+  back to it. Set `MOBAIDE_AGENT_KEEP_RELEASES=<n>` (floor `2`) to retain
   more rollback targets.
+
+### Windows supervisor updates
+
+The install script writes the supervisor `<prefix>\svc\mobaide_launcher.py`.
+Each agent wheel also ships a copy of `deploy/windows_launcher.py` (at
+`mobaide/launcher/windows_launcher.py`, covered by the wheel hash in the signed
+manifest), so a supervisor fix reaches existing installs:
+
+* **When.** At each start, `mobaide.launcher` compares the line
+  `SUPERVISOR_VERSION = <integer>` of the shipped and the installed file. A file
+  without the line counts as 0. It replaces the installed file only when the
+  shipped version is higher, so a rollback to an older release keeps the newer
+  supervisor.
+* **How.** It writes the copy to a temporary file in `svc\`, checks that it
+  compiles, and moves it into place. A failure leaves the installed file, writes
+  one line to `logs\agent.err.log`, and does not stop the start. It does
+  nothing when the file does not exist or `svc` is a link.
+* **Effect.** The running supervisor keeps its code. The new file runs from the
+  next supervisor start (logon, or `Stop-ScheduledTask` and
+  `Start-ScheduledTask`).
+* **Changing the supervisor.** Raise `SUPERVISOR_VERSION` only for a change in
+  what it does, and check it by hand on a Windows PC first: a supervisor that
+  fails at start has no rollback. It must work with the launcher of every release
+  that can be on disk (start `python -m mobaide.launcher` with
+  `MOBAIDE_AGENT_PREFIX` set, start it again only on exit `75`) and run on every
+  Python from 3.12 on. release-please does not watch `deploy/`, so the change
+  reaches existing installs with the next agent release.
 
 ### Managed Python updates
 
@@ -1287,10 +1364,10 @@ the elevation re-launch re-fetches the installer from
      Scheduled Task named `MobaideAgent` that runs it with `pythonw.exe`
      (on the agent's own Python, the one of `<prefix>\svc\runtime`), pinned
      to `$env:USERNAME` with
-     `-LogonType Interactive` and `-AtLogOn`. The supervisor handles
-     updater exit code 75 with an immediate in-process respawn;
-     Task Scheduler's outer `-RestartCount` / `-RestartInterval`
-     catches supervisor-level failure.
+     `-LogonType Interactive` and `-AtLogOn`. The supervisor starts the
+     launcher again on exit code 75, which covers updates and agent crashes;
+     Task Scheduler's `-RestartCount` / `-RestartInterval` is only a backstop
+     for a task that fails to start.
 
 Re-running an install script is idempotent: a higher-versioned manifest stages
 into a sibling `releases/<version>/` and re-pins the pointer, so the same
@@ -1362,7 +1439,10 @@ The Android client has four distinct update paths that work together:
   every `Activity.onResume`, except within 60 s of a Play in-app review card
   launch (see [in-app-review.md](in-app-review.md)). When Play Core reports an
   update and the build allows the flexible flow, the user gets a non-blocking
-  download/install prompt. Failures are silent.
+  download prompt, once per version and app process, and again after a failed
+  download. Play does not install the download by itself: when it is complete,
+  and on each return of the app to the foreground after that, a snackbar offers
+  "Restart", which installs it. Failures are silent.
 * **Immediate Play in-app update** — `InAppUpdateManager.requestImmediateUpdate()`
   is reserved for recovery from `IncompatibleServerScreen` and runs
   automatically on screen entry. Sideloaded builds silently no-op and the user
@@ -1432,8 +1512,9 @@ persisting.
 
 `.github/workflows/e2e-update.yml` runs it on every PR and on push to `main`
 (5-minute timeout). Real supervisor behaviour (systemd / launchd / Scheduled
-Task) is not exercised here; see `mobaide_agent/tests/test_launcher_rollback.py`
-and the install scripts' own integration tests.
+Task) is not exercised here; see `mobaide_agent/tests/test_launcher_rollback.py`,
+`tests/e2e/test_e2e_windows_supervisor.py` (the real Windows supervisor and
+launcher, without Task Scheduler) and the install scripts' own integration tests.
 
 ## See also
 

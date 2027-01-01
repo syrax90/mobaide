@@ -129,7 +129,7 @@ fun agentKeyFingerprint(agentKey: ByteArray): String =
  * plaintext.
  *
  * Only [load] (sign-in and start) and [retry] make a device key. Every other
- * call reads: an enrolment that runs across a sign-out cannot bring a key back.
+ * call reads: an enrolment that runs across an account deletion cannot bring a key back.
  *
  * [openKeyStore] throws when the key file cannot be opened. That state stays
  * until [retry]: this class makes no new key over a store that it cannot read.
@@ -274,7 +274,7 @@ class SecureChannelManager(
      * Pins the key of an agent after its open result `ok`. [replace] is true
      * only after the user confirmed that a different pinned key must go.
      * [enrolledWith] is the device key of that connection: when the account
-     * has a different key now, or none (a sign-out came in between), the pin
+     * has a different key now, or none (it was deleted in between), the pin
      * is refused.
      */
     fun pin(agentId: String, agentKey: ByteArray, replace: Boolean, enrolledWith: X25519KeyPair) =
@@ -392,8 +392,8 @@ class SecureChannelManager(
 
     /**
      * Deletes the device key and the pinned agent keys of one account. Call
-     * it only for a sign-out or an account deletion that the user asked for on
-     * this device: no close code and no server message leads here.
+     * it only for an account deletion that the user asked for on this device:
+     * no sign-out, no close code and no server message leads here.
      *
      * The marker goes first, so a delete that fails finishes at the next
      * [load], before any key is made or used. False when neither the delete
@@ -445,6 +445,14 @@ class SecureChannelManager(
     /** The ID from [rememberAccountForDeletion], one time. Call it also when the request was refused. */
     fun takeAccountForDeletion(): String? = synchronized(lock) {
         accountForDeletion.also { accountForDeletion = null }
+    }
+
+    /**
+     * Drops what was read for an account that is no longer signed in, so that
+     * the next account never sees its state. The stored keys stay.
+     */
+    fun signedOut() = synchronized(lock) {
+        if (loaded != null && !isValidUserId(currentUserId())) forget()
     }
 
     /** Reads the key store again after it could not be read. True when the keys are readable now. */
@@ -747,7 +755,7 @@ class SecureChannelManager(
         return loaded
     }
 
-    // A sign-out whose delete did not finish: its keys go before any key is made or read.
+    // An account deletion whose delete did not finish: its keys go before any key is made or read.
     private fun finishPendingDeletes(store: SecureChannelKeyStore) {
         for (userId in pendingDeletes.pending()) {
             if (isValidUserId(userId)) {

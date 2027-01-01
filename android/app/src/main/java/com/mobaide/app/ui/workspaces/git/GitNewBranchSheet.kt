@@ -18,7 +18,6 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,10 +34,10 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.mobaide.app.data.network.dto.GitItem
-import com.mobaide.app.ui.common.pixel.PixelBottomSheet
 import com.mobaide.app.ui.common.pixel.PixelButton
 import com.mobaide.app.ui.common.pixel.PixelButtonStyle
 import com.mobaide.app.ui.common.pixel.PixelCheckbox
+import com.mobaide.app.ui.common.pixel.PixelFormSheet
 import com.mobaide.app.ui.common.pixel.PixelTextFieldDefaults
 import com.mobaide.app.ui.theme.ChromeFontFamily
 import com.mobaide.app.ui.theme.MobaideTheme
@@ -72,7 +71,6 @@ internal fun startPointOptions(items: List<GitItem>): List<StartPointOption> {
  * branch, and an opt-in checkout in the workspace folder. Field text is local,
  * as in the commit sheet; the ViewModel only sees the submit.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GitNewBranchSheet(
     state: NewBranchSheetState,
@@ -82,12 +80,9 @@ internal fun GitNewBranchSheet(
     onCreate: (name: String, startPoint: String?, checkout: Boolean) -> Unit,
 ) {
     val focusRequester = remember { FocusRequester() }
-    PixelBottomSheet(
-        onDismissRequest = { if (!state.creating) onDismiss() },
-        sheetState = rememberModalBottomSheetState(
-            skipPartiallyExpanded = true,
-            confirmValueChange = { !state.creating },
-        ),
+    PixelFormSheet(
+        busy = state.creating,
+        onDismiss = onDismiss,
         modifier = Modifier.testTag(GIT_NEW_BRANCH_SHEET_TAG),
     ) {
         GitNewBranchForm(
@@ -98,8 +93,9 @@ internal fun GitNewBranchSheet(
             onDismiss = onDismiss,
             onCreate = onCreate,
         )
+        // Inside the subcomposition, so the field's focusRequester is attached first.
+        LaunchedEffect(Unit) { focusRequester.requestFocus() }
     }
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
 }
 
 /** `internal` so a test can compose the form without a sheet window. */

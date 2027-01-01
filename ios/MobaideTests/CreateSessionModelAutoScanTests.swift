@@ -122,10 +122,11 @@ final class CreateSessionModelAutoScanTests: XCTestCase {
         return model
     }
 
-    private func versionJSON(claudeAvailable: Bool) -> String {
-        #"""
+    private func versionJSON(claudeAvailable: Bool, autoscan: String? = nil) -> String {
+        let autoscanField = autoscan.map { #","autoscan":\#($0)"# } ?? ""
+        return #"""
         {"name":"agent","server_version":"1.0.0","protocol_versions":[7],"min_client_version":1,
-         "capabilities":{"cli":{"claude":{"available":\#(claudeAvailable)}}}}
+         "capabilities":{"cli":{"claude":{"available":\#(claudeAvailable)}}\#(autoscanField)}}
         """#
     }
 
@@ -260,6 +261,32 @@ final class CreateSessionModelAutoScanTests: XCTestCase {
             model.autoScanInitialPrompt, "agent-wide prompt",
             "the refresh that resolves the default has to re-seed the step the user already reached"
         )
+    }
+
+    /// The agent-wide default is Linear's. With a prefilled workspace it can land
+    /// on the first step, before the version probe tells that the agent has a
+    /// default per source: seeded there, a GitHub scan would run with it.
+    func testAScanListBeforeTheVersionProbeDoesNotSeedTheLinearDefault() async {
+        StubURLProtocol.reset()
+        let prefs = isolatedPrefs()
+        prefs.setLastUsedWorkspaceName("linear")
+        let model = await loadedModel(autoScanRepo: makeAutoScanRepo(), prefs: prefs)
+        XCTAssertEqual(model.selection, .stored("linear"))
+        StubURLProtocol.enqueue(status: 200, body: listJSON(scans: ["plain"], prompt: "agent-wide prompt", maxScans: 5))
+        let observe = Task { await model.observeScans() }
+        defer { observe.cancel() }
+        await waitUntil { !model.activeScans.isEmpty }
+
+        StubURLProtocol.enqueue(status: 200, body: versionJSON(
+            claudeAvailable: true,
+            autoscan: #"{"sources":["linear","github"],"clis":["claude"],"github_setup":true}"#
+        ))
+        await model.refreshCliAvailability()
+        model.continueFromWorkspace()
+        model.selectMode(.autoScan)
+
+        XCTAssertEqual(model.step, .config)
+        XCTAssertEqual(model.autoScanInitialPrompt, "")
     }
 
     func testALateAgentDefaultLeavesAnInFlightPromptEditAlone() async {

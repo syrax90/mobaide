@@ -846,6 +846,8 @@ class Bridge:
                 self._on_forker_exit(event[1], event[2])
             elif kind == "fork_timeout" and self._fork_call is not None and event[1] == self._fork_call:
                 self._end_fork(error=(ERR_INTERNAL, "Pi did not make the fork in time"))
+            elif kind == "progress" and self._tools.get(event[1]) is event[2]:
+                self._send_progress(event[2])
             elif kind == "auth":
                 self._on_auth(event[1], event[2])
         self._close()
@@ -1666,7 +1668,14 @@ class Bridge:
         cwd = self._pi.cwd if self._pi else os.getcwd()
         tool = self._tools.get(pi_id)
         if tool is None:
-            tool = self._tools[pi_id] = {"id": self._next("pi-"), "name": name, "args": None, "at": 0.0}
+            tool = self._tools[pi_id] = {
+                "id": self._next("pi-"),
+                "name": name,
+                "args": None,
+                # Live output: when the last one went out, and the one that waits.
+                "at": 0.0,
+                "partial": None,
+            }
             update: dict[str, Any] = {
                 "sessionUpdate": "tool_call",
                 "toolCallId": tool["id"],
@@ -1700,17 +1709,31 @@ class Bridge:
         self._update({"sessionUpdate": "tool_call_update", "toolCallId": tool["id"], "status": "in_progress"})
 
     def _tool_progress(self, record: dict[str, Any]) -> None:
-        tool = self._tools.get(str(record.get("toolCallId")))
+        pi_id = str(record.get("toolCallId"))
+        tool = self._tools.get(pi_id)
         partial = record.get("partialResult")
         if tool is None or not isinstance(partial, dict):
             return
-        now = time.monotonic()
-        if now - tool["at"] < LIVE_OUTPUT_INTERVAL:
+        waiting = tool["partial"] is not None
+        tool["partial"] = partial
+        if waiting:
             return
+        delay = tool["at"] + LIVE_OUTPUT_INTERVAL - time.monotonic()
+        if delay <= 0:
+            self._send_progress(tool)
+            return
+        # Pi sends nothing more while the command is silent, so the last
+        # output of a burst goes out when the interval ends.
+        timer = threading.Timer(delay, self._events.put, args=(("progress", pi_id, tool),))
+        timer.daemon = True
+        timer.start()
+
+    def _send_progress(self, tool: dict[str, Any]) -> None:
+        partial, tool["partial"] = tool["partial"], None
         text = _text_of(partial.get("content"))
         if not text:
             return
-        tool["at"] = now
+        tool["at"] = time.monotonic()
         update: dict[str, Any] = {"sessionUpdate": "tool_call_update", "toolCallId": tool["id"]}
         if tool["name"] in SHELL_TOOLS:
             update["_meta"] = {"terminal_output": {"data": _tail(text, LIVE_OUTPUT_MAX)}}

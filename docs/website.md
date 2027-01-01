@@ -7,9 +7,10 @@ this page, `https://mobaide.com/` answered `{"detail":"Not Found"}`.
 It is served by `central_server`, not by a separate static host, so it ships and
 deploys with the relay and needs no extra infrastructure. The other marketing
 pages are served the same way: the voice input page at `/voice-input`, the Auto
-Scan page at `/auto-scan`, the localhost preview page at `/localhost-preview` and
-one page per built-in agent at `/agents/<slug>` — see *The voice input page*, *The
-agent pages*, *The Auto Scan page* and *The localhost preview page* below.
+Scan page at `/auto-scan`, the localhost preview page at `/localhost-preview`, the
+rich answers page at `/rich-answers` and one page per built-in agent at
+`/agents/<slug>` — see *The voice input page*, *The agent pages*, *The Auto Scan
+page*, *The localhost preview page* and *The rich answers page* below.
 
 **On this page**
 
@@ -25,6 +26,7 @@ agent pages*, *The Auto Scan page* and *The localhost preview page* below.
 - [The agent pages](#the-agent-pages)
 - [The Auto Scan page](#the-auto-scan-page)
 - [The localhost preview page](#the-localhost-preview-page)
+- [The rich answers page](#the-rich-answers-page)
 - [Screenshots and the platform switch](#screenshots-and-the-platform-switch)
 - [Copyable command blocks](#copyable-command-blocks)
 - [Store badge rules](#store-badge-rules)
@@ -67,13 +69,14 @@ white.
 
 | Path | What |
 |---|---|
-| `central_server/central_server/marketing/router.py` | Routes: `GET /`, `/voice-input`, `/auto-scan`, `/localhost-preview`, `/agents/{slug}`, `/robots.txt`, `/sitemap.xml`, `/favicon.ico`. Owns the response headers. |
+| `central_server/central_server/marketing/router.py` | Routes: `GET /`, `/voice-input`, `/auto-scan`, `/localhost-preview`, `/rich-answers`, `/agents/{slug}`, `/robots.txt`, `/sitemap.xml`, `/favicon.ico`. Owns the response headers. |
 | `central_server/central_server/marketing/loader.py` | Renders every page + crawler files once at startup. |
 | `central_server/central_server/marketing/agent_pages.py` | The agent page registry: slug, name, maker, and each demo clip's size and length. Also the clips of the Auto Scan page and the localhost preview page. |
 | `central_server/templates/marketing_landing.html` | **All landing-page copy.** Edit here. |
 | `central_server/templates/marketing_voice_input.html` | **All `/voice-input` copy.** |
 | `central_server/templates/marketing_auto_scan.html` | **All `/auto-scan` copy.** |
 | `central_server/templates/marketing_localhost_preview.html` | **All `/localhost-preview` copy.** |
+| `central_server/templates/marketing_rich_answers.html` | **All `/rich-answers` copy.** Its examples are calls of one Jinja macro at the top of the file. |
 | `central_server/templates/_demo_switch.html` | The demo clip switch (a Jinja macro) shared by the agent pages, `/auto-scan` and `/localhost-preview`. |
 | `central_server/templates/marketing_agent.html` | Shared layout of the agent pages (hero, demo switch, sections, FAQ, JSON-LD). |
 | `central_server/templates/agents/<slug>.html` | **Each agent page's own copy.** Extends `marketing_agent.html`. |
@@ -140,7 +143,7 @@ Spell the products **Claude Code**, **Codex CLI**, **Antigravity CLI**, **OpenCo
 
 `marketing/router.py` sets only `Cache-Control: public, max-age=300` on `/` and the
 two crawler/favicon TTLs. Everything else is set site-wide by
-`central_server/central_server/security_headers.py`. `/voice-input`, `/auto-scan`, `/localhost-preview`, the `/agents/<slug>` pages, `/robots.txt`, `/sitemap.xml`, `/favicon.ico` and
+`central_server/central_server/security_headers.py`. `/voice-input`, `/auto-scan`, `/localhost-preview`, `/rich-answers`, the `/agents/<slug>` pages, `/robots.txt`, `/sitemap.xml`, `/favicon.ico` and
 `/privacy.html` get the strict site policy:
 
 ```
@@ -761,6 +764,62 @@ header stays on one row on a tablet.
   `localhost-preview-src/` beside them holds the site sources, the scripted agent and
   the capture scripts for the pictures; its README has the steps.
 
+## The rich answers page
+
+`/rich-answers` shows rich answers (see *Rich answers* in
+[`docs/features.md`](features.md)) to developers: what to ask, what comes back, and
+how a card is built. The landing page links to it with a full-width feature card
+(`.card-wide`, with the three iPhone pictures), and the footer of every page has a
+link.
+
+- **Do not deploy it before the feature is live.** The app versions in the row
+  *Versions* of *What it needs* are the first releases with rich answers. They were
+  not released when the page was written (2026-12-31): check the numbers against the
+  stores and the agent release, and correct the row if they differ.
+- **Same frame as the voice input page.** Strict CSP, no consent banner, the shared
+  footer, no clips. `TestRichAnswersPage` in `test_marketing.py` holds it to the
+  policy and checks that every picture ships.
+- **Sections.** Hero with a web capture, strip, *Ask in plain words* (`#examples`,
+  three groups of examples), *A tap sends one message* (`#tap`), *The 19 blocks of a
+  card* (`#blocks`), *How a card gets to your screen* (`#how`, with the A2UI part and
+  a JSON sample), *What a card cannot do* (`#limits`), *Each card is also text*,
+  *Native on your phone*, *Turn it on for a chat* (`#start`), *What it needs*, FAQ,
+  links, closing CTA.
+- **The examples.** Each one is a call of the `example` macro: the prompt as text
+  with a copy button, the capture of the prompt and its card, and the names of the
+  blocks in the card. The id `ex-<slug>` is the target of the *Example* links in the
+  block list. The examples lie in two columns that fill one after the other
+  (`.ex-grid`), so the order of the calls decides how even the columns are.
+- **Every picture is real.** Each capture is the answer of Claude Code (Sonnet 5.6)
+  or Codex CLI to the prompt beside it, in a chat with **Rich answers (beta)** on, in
+  a small demo repository. Do not edit a prompt without a new capture. The values in
+  the inputs (a date, a search word) were set by hand before the capture.
+- **The prompts name no tool and no format.** That is the point of the page: the
+  agent picks the blocks. Do not add "use a card" or the tool's name to a prompt.
+  The page text names A2UI (with a link to a2ui.org) and says that Mobaide lends the
+  chat a tool. It does not name the tool.
+- **Claude Code and Codex CLI only.** The page says "for now" and promises no other
+  agent. When another agent gets cards, change the hero, the strip, *What it needs*
+  and the FAQ.
+- **The block list.** 19 blocks in three groups, with the limits that a developer
+  asks about. It follows the table *The card* in [`PROTOCOL.md`](../PROTOCOL.md): change
+  the list, the strip and the heading when the catalog changes.
+- **The JSON sample** is `EXAMPLE_CARD` of `mobaide_agent/mobaide/acp/cards/guide.py`,
+  inside the tool input (`title`, `text`, `card`).
+- **No Android pictures.** The phone pictures are from the iPhone app. The text says
+  that the Android app draws the same cards.
+- **Dates in the pictures.** The web captures show a date as the browser of the
+  capture machine writes it. The iPhone simulator was set to `en_US`.
+- **Copy buttons.** A prompt is a `.copyblock` like the install commands, with
+  `data-copy="prompt"` on the button: `site.js` uses that word in what it tells a
+  screen reader.
+- **The README has no link to this page yet.** Add one (the link row and a feature
+  line) when the page is live.
+- **Regenerating.** The folder
+  `~/Documents/ML/Projects/mobaide-related/videos/rich-answers-src/` holds the capture
+  scripts, the raw captures, the demo repository as a Git bundle and a README with
+  the steps. The social card `og-rich-answers.png` comes from `kit/og.py` there.
+
 ## Screenshots and the platform switch
 
 The landing hero is a capture too: `shot-web-chat.webp`, the web app's chat view,
@@ -807,7 +866,8 @@ the command. Android's `InstallCommandCard` is the closest mirror in the clients
 - **The command exists in exactly one place: the `<code>` element.** `site.js`
   reads `code.textContent` at click time; the button carries a bare `data-copy`
   hook with no value. A `data-copy="curl …"` would be a second copy that can drift
-  from what the visitor reads.
+  from what the visitor reads. The one value the hook can have is a noun for the
+  status text: `data-copy="prompt"` on `/rich-answers` makes it say "Prompt copied".
 - **The buttons are `display: none` until `site.js` sets `can-copy`** on the root
   element, after the Clipboard API checks out and every button is wired. Do not gate
   on the `js` class: `navigator.clipboard` is undefined on an insecure origin, so

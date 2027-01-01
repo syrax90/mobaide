@@ -429,7 +429,7 @@ Headers are applied with `setdefault`, so a route that sets its own value still 
 | Surface | Policy |
 | --- | --- |
 | `/` (the landing page) | `default-src 'self'; script-src 'self' https://www.googletagmanager.com https://www.googleadservices.com https://www.google.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net; img-src 'self' https://www.googletagmanager.com https://googleads.g.doubleclick.net https://www.google.com https://www.googleadservices.com https://pagead2.googlesyndication.com; connect-src 'self' https://pagead2.googlesyndication.com https://www.googleadservices.com https://googleads.g.doubleclick.net https://ad.doubleclick.net https://www.google.com; frame-src https://www.googletagmanager.com; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'` (note 1) |
-| `/robots.txt`, `/sitemap.xml`, `/favicon.ico`, `/privacy.html`, `/voice-input`, `/auto-scan`, `/localhost-preview`, `/agents/<slug>` | `default-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'` |
+| `/robots.txt`, `/sitemap.xml`, `/favicon.ico`, `/privacy.html`, `/voice-input`, `/auto-scan`, `/localhost-preview`, `/rich-answers`, `/agents/<slug>` | `default-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'` |
 | `/portal/*`, `/dashboard/*` | `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` (note 2) |
 | everything else — `/api/*`, `/proxy/*`, `/relay/*`, `/static/*`, 404s | `default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` |
 | `/docs`, `/redoc` | **no CSP** — see below |
@@ -820,7 +820,7 @@ The mobile and web apps never talk to the agent directly; they always go through
 - Claude CLI installed on the same machine (the agent spawns `claude` via PTY — see https://claude.ai/code).
   - **v2.1.108 or newer is recommended.** The agent presets `ENABLE_PROMPT_CACHING_1H=1` on every spawn to enable the 1-hour prompt-cache TTL introduced in that release ([release notes](https://github.com/anthropics/claude-code/releases/tag/v2.1.108)); older CLIs ignore the variable.
   - **Chat sessions need v2.1.327 or newer.** With an older one a Claude chat does not start, and the error says to run `claude update`. Terminal sessions still work.
-  - The CLI must be on the agent's `PATH`. Windows installs auto-detect `claude.cmd` from the installing user's `%APPDATA%\npm` and pin it as `MOBAIDE_CLAUDE_BIN` in `<prefix>\mobaide_agent\.env`. Terminal sessions run that shim. Chat sessions need the `claude.exe` that npm installs with it. The Linux/macOS unit files ship with `%h/.npm-global/bin` and `%h/.local/bin` already appended.
+  - The CLI must be on the agent's `PATH`. Windows installs auto-detect `claude.cmd` from the installing user's `%APPDATA%\npm` and pin it as `MOBAIDE_CLAUDE_BIN` in `<prefix>\mobaide_agent\.env`. Terminal and chat sessions run the `claude.exe` that npm installs with it. Without that file, terminal sessions run the shim and chat sessions do not start. The Linux/macOS unit files ship with `%h/.npm-global/bin` and `%h/.local/bin` already appended.
   - For a non-standard location set `MOBAIDE_CLAUDE_BIN=/absolute/path/to/claude` in `<prefix>/agent.env`.
 - Codex CLI (optional — the second managed agent; install with `npm install -g @openai/codex`). Windows installs auto-detect `codex` the same way and pin `MOBAIDE_CODEX_BIN`; otherwise the agent probes the same npm-global locations on `PATH`. For a non-standard location set `MOBAIDE_CODEX_BIN=/absolute/path/to/codex` in `<prefix>/agent.env`.
 - Antigravity CLI (optional — the third managed agent; binary `agy`, a standalone install — **not** an npm package). Windows installs auto-detect `agy` from the installing user's `%USERPROFILE%\.local\bin` or the `Antigravity` program folders and pin `MOBAIDE_AGY_BIN`; otherwise the agent probes `~/.local/bin` and the standard install locations on `PATH`. For a non-standard location set `MOBAIDE_AGY_BIN=/absolute/path/to/agy` in `<prefix>/agent.env`.
@@ -916,6 +916,8 @@ The `svc\runtime` venv keeps the task's `Execute` path stable while the auto-upd
 
 `mobaide_launcher.py` is fetched from `https://get.mobaide.com/windows_launcher.py` during install and is co-versioned with `install.ps1`. For self-hosted distributions, override the URL via `MOBAIDE_AGENT_WINDOWS_LAUNCHER_URL`.
 
+Each agent release also brings its own copy. `mobaide.launcher` replaces the installed file when the shipped `SUPERVISOR_VERSION` is higher (see [Windows supervisor updates](versioning-and-updates.md#windows-supervisor-updates)). A self-hosted supervisor without that line counts as version 0 and is replaced; give it a higher version to keep it.
+
 ##### What happens on every task start
 
 On every task start, the supervisor (`mobaide_launcher.py`) is launched by `pythonw.exe` — the GUI-subsystem variant of CPython, which allocates no console window.
@@ -924,7 +926,7 @@ On every task start, the supervisor (`mobaide_launcher.py`) is launched by `pyth
 2. It joins a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so everything it starts dies with it. `Stop-ScheduledTask` / `schtasks /End` terminate only the supervisor.
 3. It reads `<prefix>\current_version`, resolves the active release's `python.exe`, and spawns `python.exe -m mobaide.launcher` as a subprocess.
 
-The launcher does crash-loop detection + rollback exactly as on Linux/macOS: it rewrites `<prefix>\current_version` to a stable **complete** sibling release (one carrying the `.installed` sentinel, or the legacy `mobaide-agent.exe` console script) if the active one crashes 3 times within 60 s. An incomplete release is never selected or booted. It also writes the failing version to `<prefix>\rolled_back_from`, so the automatic updater does not install that version again (see [Rolled-back release](versioning-and-updates.md)).
+The launcher rolls back a bad release by the same rule as on Linux/macOS: after 3 failed starts of a release that has never run for 10 minutes on this computer, it rewrites `<prefix>\current_version` to a **complete** sibling release (one carrying the `.installed` sentinel, or the legacy `mobaide-agent.exe` console script). See **Release trial** in [versioning-and-updates.md](versioning-and-updates.md#install-layout). An incomplete release is never selected or booted. It also writes the failing version to `<prefix>\rolled_back_from`, so the automatic updater does not install that version again (see [Rolled-back release](versioning-and-updates.md)).
 
 The agent's stderr is captured to `<prefix>\logs\agent.err.log` and its stdout (structlog records, uvicorn access logs, every `pairing_monitor.*` and `relay_client.*` event) to `<prefix>\logs\agent.out.log`. Each is rotated at 5 MB, one backup kept.
 
@@ -932,11 +934,27 @@ The agent's stderr is captured to `<prefix>\logs\agent.err.log` and its stdout (
 
 ##### Restart behaviour
 
-When the launcher subprocess exits with code 75 (`_EXIT_RESTART_REQUESTED` — emitted on successful pair or staged update), the supervisor re-resolves `current_version` and respawns immediately.
+The in-release launcher (`mobaide.launcher`) decides from the agent's exit code:
 
-- With any other code, the supervisor exits too. The agent then stays stopped until the next logon or a manual `Start-ScheduledTask`.
-- Task Scheduler's `-RestartCount` / `-RestartInterval` (1-minute floor) applies only when the task fails to start. It does not restart a supervisor that exited by itself, whatever the exit code.
-- So every restart request from the agent must end the process with exactly 75. The agent does this through `mobaide.agent.restart`.
+| Agent exit code | Meaning | What happens |
+|---|---|---|
+| `0` | Deliberate stop (self-uninstall) | The launcher and the supervisor exit `0`. Nothing restarts. |
+| `75` | Restart requested (pair, staged update) | The launcher exits `75` at once. |
+| Any other code | Crash | The launcher writes one line with the exit code and the delay to `logs\agent.err.log`, waits, then exits `75`. |
+
+The supervisor starts the launcher again only on exit `75` (`_EXIT_RESTART_REQUESTED`), and reads `current_version` again first. On any other code it exits, and the agent stays stopped until the next logon or a manual `Start-ScheduledTask`.
+
+**Restart delay.**
+
+- 5 s for the first 3 crashes in a row, then 10, 20, 40, … up to 300 s. The launcher never gives up.
+- An agent run of 10 minutes or longer sets the delay back to 5 s.
+- The launcher counts the boots of the same version in `<prefix>\.boot_journal` since the last gap of 10 minutes or more between two boots. A boot after logon or after a requested restart counts too, so a release that was restarted several times just before a crash can start with a longer delay. A new release starts with the 5 s delay.
+- Each restart is a full launcher boot. A new release that crashes 3 times is rolled back at the next boot, also when each run lasts minutes. The launcher counts a crash after the delay, so a stop during the delay does not count.
+- A crash that the release did not cause, such as a busy port 8000, also counts while the release is new. A release that has run for 10 minutes once is not rolled back; it restarts with the growing delay until the cause is gone.
+
+**Stopping the agent.** Use `Stop-ScheduledTask`. It ends the supervisor, and its Job Object ends the launcher and the agent, also during a restart delay. If you kill only the agent process, it starts again after the delay.
+
+Task Scheduler's `-RestartCount` / `-RestartInterval` (1-minute floor) is only a backstop for a task that fails to start. It does not restart a supervisor that exited by itself, whatever the exit code.
 
 Task Scheduler settings:
 
@@ -967,7 +985,7 @@ Get-Content "$Prefix\logs\agent.err.log" -Tail 50
 Get-Content "$Prefix\logs\agent.out.log" -Tail 100
 ```
 
-A supervisor installed before the kill-on-close job leaves the launcher and agent running after `Stop-ScheduledTask`. Re-run the installer to replace it; it stops every process running from the prefix first. The `mobaide-agent` verbs that restart the agent (`re-pair`, `pair`, `pair-qr --wait`) also stop such leftovers, but skip the restart when run from inside one of the agent's own terminal sessions.
+A supervisor installed before the kill-on-close job leaves the launcher and agent running after `Stop-ScheduledTask`. A `Start-ScheduledTask` then starts a second agent, which crashes on the busy port and restarts in a loop while the first agent keeps serving. A release that has not run for 10 minutes yet is then also rolled back. An agent release that ships a newer supervisor replaces the file at its first start, and the new file runs from the next task start, so this can happen once more after that update. Re-run the installer to replace the supervisor at once; it stops every process running from the prefix first. The `mobaide-agent` verbs that restart the agent (`re-pair`, `pair`, `pair-qr --wait`) also stop such leftovers, but skip the restart when run from inside one of the agent's own terminal sessions.
 
 The task runs as the installing user (one task per user); no Group Managed Service Account / virtual account configuration is needed or supported.
 
@@ -1002,11 +1020,11 @@ The sentinel is the same "complete release" contract the auto-updater uses — s
 
 * **Linux** — installs `mobaide-agent.service` (systemd).
   * `ExecStart` is the generated `<prefix>/bin/mobaide-agent-launcher.sh` wrapper (the same wrapper macOS launchd uses).
-  * The wrapper self-heals a missing, corrupt, or incomplete current-release venv by rolling `current_version` forward to the newest complete sibling release before exec. The in-venv launcher then does the 3-strike crash-loop rollback.
+  * The wrapper self-heals a missing, corrupt, or incomplete current-release venv by rolling `current_version` forward to the newest complete sibling release before exec. The in-venv launcher then rolls back a new release after 3 failed starts (**Release trial** in [versioning-and-updates.md](versioning-and-updates.md#install-layout)).
   * The unit sets `StartLimitBurst=10 / StartLimitIntervalSec=600` so those recovery paths can retry before systemd stops the unit, and `RestartForceExitStatus=75` so the updater's restart trigger is honoured.
   * The agent runs as the user who invoked `sudo` (resolved from `$SUDO_USER`) so it can read/write the developer's `/home/<user>/<repo>` source trees. Override with `MOBAIDE_RUN_AS_USER=<user>` for CI / non-interactive provisioning.
 * **macOS** — installs `~/Library/LaunchAgents/com.mobaide.agent.plist` (launchd).
-  * `ThrottleInterval=10` gives the boot journal the same rollback window on macOS.
+  * `ThrottleInterval=10` spaces the restarts after a crash. A new release that crashes at start is rolled back after about 30 s.
   * The agent runs as the logged-in GUI user (not root). The installer resolves the target user (`MOBAIDE_RUN_AS_USER` → `$SUDO_USER` → console owner) and `chown`s the install prefix to that user.
   * It loads the LaunchAgent into that user's GUI domain via `launchctl bootstrap gui/<uid>` (run with `launchctl asuser` from root), falling back to a legacy `launchctl load` on headless/no-GUI hosts.
   * Override the user with `MOBAIDE_RUN_AS_USER=<user>`.
@@ -1255,10 +1273,9 @@ VERSION="0.1.0"      # replace with the actual agent version being installed
 RUN_USER="$(id -un)" # the user whose code the agent will manage
 
 sudo mkdir -p /opt/mobaide/releases/${VERSION}
-sudo cp -r mobaide_agent/. /opt/mobaide/releases/${VERSION}/
-
 sudo python3 -m venv /opt/mobaide/releases/${VERSION}/venv
-sudo /opt/mobaide/releases/${VERSION}/venv/bin/pip install /opt/mobaide/releases/${VERSION}
+# From the repo root: the build also needs deploy/windows_launcher.py.
+sudo /opt/mobaide/releases/${VERSION}/venv/bin/pip install ./mobaide_agent
 
 echo "${VERSION}" | sudo tee /opt/mobaide/current_version
 
@@ -1424,8 +1441,8 @@ Check the agent's logs for `relay.connection_failed` entries. Common causes:
 - Central-server unreachable — verify with `curl https://mobaide.com/api/health`
 - For a local dev stack: the workstation's OS trust store must include Caddy's root CA (see `start-all.ps1`, which auto-installs it)
 - **macOS `CERTIFICATE_VERIFY_FAILED` / `unable to get local issuer certificate`:** a python.org framework Python ships an empty OpenSSL CA store until its bundled *Install Certificates.command* runs.
-  - The relay verifies `wss://` against the bundled `certifi` store regardless of the host interpreter, and the launchd launcher (`<prefix>/bin/mobaide-agent-launcher.sh`) exports `SSL_CERT_FILE` from the venv's `certifi` bundle so the auto-update/pairing HTTPS paths verify too.
-  - Behind a TLS-intercepting proxy, pin your corporate root CA by adding `SSL_CERT_FILE` to the launchd plist's `EnvironmentVariables` (the launcher leaves a pre-set value untouched). Then reload it from your own login session: `launchctl bootout gui/$(id -u)/com.mobaide.agent 2>/dev/null; launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.mobaide.agent.plist`.
+  - The relay tunnel and the pairing connection verify `wss://` against the bundled `certifi` store regardless of the host interpreter, and the launchd launcher (`<prefix>/bin/mobaide-agent-launcher.sh`) exports `SSL_CERT_FILE` from the venv's `certifi` bundle so the auto-update/pairing HTTPS paths verify too.
+  - Behind a TLS-intercepting proxy, exclude the hosts of the relay and of the agent updates from the interception. The relay tunnel, the pairing and the updates trust only the bundled `certifi` store. They do not read `SSL_CERT_FILE`, so a corporate root CA set there has no effect on them.
 - A flapping link logs `relay.reconnecting` with a growing `delay` and `uptime`.
   - The reconnect backoff only resets to base after a connection survives `RELAY_RECONNECT_STABILITY_THRESHOLD` seconds (default `60.0`). Raise the threshold on a host with a known-unstable uplink to suppress reconnect-log churn.
 - `relay.read_timeout` means the tunnel brought no data for `RELAY_READ_TIMEOUT` seconds (default `90.0`), so the agent dropped it and dialled again. The relay pings every `WS_PING_INTERVAL` seconds (default `20`); keep that at 30 or less, or every idle agent reconnects each 90 seconds.

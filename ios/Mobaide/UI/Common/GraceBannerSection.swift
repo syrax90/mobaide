@@ -20,7 +20,7 @@ struct GraceBannerSection: View {
                 Label("Account scheduled for deletion", systemImage: "exclamationmark.triangle.fill")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(colors.danger)
-                Text("Final purge on \(scheduledFor). Cancel any time before then to keep your account.")
+                Text("Final purge on \(Self.dateTime(scheduledFor)). Cancel any time before then to keep your account.")
                     .font(.footnote)
                     .foregroundStyle(colors.text)
                 if let errorMessage = model.errorMessage {
@@ -54,6 +54,10 @@ struct GraceBannerSection: View {
                 Text("This cancels the scheduled deletion and keeps your account.")
             }
         }
+    }
+
+    private static func dateTime(_ iso: String) -> String {
+        CountdownView.parse(iso)?.formatted(date: .numeric, time: .shortened) ?? iso
     }
 }
 

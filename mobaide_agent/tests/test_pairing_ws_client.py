@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import base64
 import json
+import ssl
 import types
 from datetime import datetime, timedelta, timezone
 
+import certifi
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -647,4 +649,35 @@ class TestWaitForClaimWebSocketsConnectKwargs:
         # a regression that mangles the URL on the way in (e.g. an
         # accidental f-string interpolation) is caught.
         assert kwargs["url"] == "wss://relay.test/ws/pairing/n1"
+        # The store of the interpreter can be empty (python.org Python on
+        # macOS): pairing then redeemed the code and failed at this step.
+        ctx = kwargs.get("ssl")
+        assert isinstance(ctx, ssl.SSLContext)
+        assert ctx.verify_mode == ssl.CERT_REQUIRED
+        assert ctx.check_hostname is True
+        bundled = ssl.create_default_context(cafile=certifi.where())
+        assert set(ctx.get_ca_certs(binary_form=True)) == set(
+            bundled.get_ca_certs(binary_form=True)
+        )
+
+    async def test_a_plaintext_url_gets_no_ssl_context(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # ``websockets`` raises ValueError for a context on a ws:// URL, so
+        # pairing with a local development relay would fail.
+        priv_b64, pub_b64 = _ed25519_keypair_b64()
+        captured = _install_fake_websockets(
+            monkeypatch,
+            ready_frame=json.dumps({"type": "ready"}),
+            claim_frame=json.dumps(_signed_push(private_key_b64=priv_b64)),
+        )
+
+        await PairingWsClient().wait_for_claim(
+            ws_url="ws://relay.test/ws/pairing/n1",
+            timeout_s=30.0,
+            trust_pub_keys_b64=[pub_b64],
+            expected_relay_url="https://relay.test",
+        )
+
+        assert captured["connect_kwargs"]["ssl"] is None
 

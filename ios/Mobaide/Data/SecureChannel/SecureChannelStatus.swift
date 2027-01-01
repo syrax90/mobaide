@@ -135,9 +135,6 @@ enum SecureChannelCopy {
     }
 
     static let logoutTitle = "Log out?"
-    static let logoutDetail = "This device loses its encrypted access to your computers. To get it back, "
-        + "approve this device from another phone, or run mobaide-agent devices add on the computer "
-        + "(on Windows, as administrator)."
 
     static let minProtocolVersion = 8
 

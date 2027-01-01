@@ -41,8 +41,8 @@ data class QueuedOrder(
  * named already. It holds no secret and no ticket, but device keys and device
  * IDs, so it is an encrypted file too.
  *
- * An explicit sign-out and an account deletion delete an account's state
- * together with its keys (see [SecureChannelManager.deleteAccountKeys]).
+ * An account deletion deletes an account's state together with its keys (see
+ * [SecureChannelManager.deleteAccountKeys]); a sign-out keeps both.
  */
 class SecureChannelAccountStore(open: () -> SharedPreferences) {
 
@@ -131,7 +131,7 @@ class SecureChannelAccountStore(open: () -> SharedPreferences) {
         _changes.update { it + 1 }
     }
 
-    /** Synchronous: a sign-out must not leave an account's orders behind. */
+    /** Synchronous: an account deletion must not leave the account's orders behind. */
     fun deleteAccount(userId: String): Boolean = synchronized(lock) {
         prefs.edit()
             .remove(ordersName(userId))

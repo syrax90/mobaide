@@ -65,7 +65,7 @@ final class GoogleSignInClient: GoogleSignInProviding {
                 return .failed(message: error.localizedDescription)
             }
         } catch {
-            return .failed(message: String(describing: error))
+            return .failed(message: ErrorText.message(for: error))
         }
     }
 

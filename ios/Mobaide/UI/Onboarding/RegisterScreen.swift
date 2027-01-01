@@ -234,7 +234,7 @@ final class RegisterModel {
                 emitError("Registration failed: \(apiError.description)")
             }
         } catch {
-            emitError("Registration failed: \(String(describing: error))")
+            emitError("Registration failed: \(ErrorText.message(for: error))")
         }
     }
 

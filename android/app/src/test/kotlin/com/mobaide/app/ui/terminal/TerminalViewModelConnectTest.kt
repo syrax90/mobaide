@@ -35,8 +35,8 @@ import org.junit.Test
  * ## The race
  *
  * Before the fix, `connect()` called `connection.connect()` **before** launching
- * the events collector. The connection's `events` flow is
- * `MutableSharedFlow(replay = 1, extraBufferCapacity = 100)` — if the WS
+ * the events collector. The connection's `events` flow is a
+ * `MutableSharedFlow` with `replay = 1` — if the WS
  * opened and the server fired `Connected` + `Binary(state)` +
  * `Binary(ReplayMarker)` + `Binary(Output)` **before** the collector
  * subscribed, only the last envelope (replay=1) was replayed to the
@@ -65,7 +65,7 @@ class TerminalViewModelConnectTest {
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule(testDispatcher)
 
-    /** Same shape as production [WebSocketConnection._events] — replay=1, buffer=100. */
+    /** Same replay as production [WebSocketConnection._events]. */
     private fun newEventsFlow(): MutableSharedFlow<WsEvent> =
         MutableSharedFlow(replay = 1, extraBufferCapacity = 100)
 
@@ -251,10 +251,9 @@ class TerminalViewModelConnectTest {
     @Test
     fun onScreenVisible_whenReconnecting_callsForceReconnect() =
         runTest(testDispatcher) {
-            // The bug being fixed: WS dropped while screen was off, backoff
-            // sitting at 30 s ceiling.  When the screen comes back the
-            // ViewModel must nudge the connection so the user doesn't sit
-            // on "Reconnecting…" for up to half a minute.
+            // The ON_START of the open must not nudge: `init` has just
+            // started that attempt. A later edge must, because a dropped
+            // socket can sit in a backoff of up to 30 s.
             val eventsFlow = newEventsFlow()
             val conn = newConnection(eventsFlow)
             every { conn.connect() } returns Unit
@@ -269,7 +268,10 @@ class TerminalViewModelConnectTest {
 
             vm.onScreenVisible()
             runCurrent()
+            verify(exactly = 0) { conn.forceReconnect() }
 
+            vm.onScreenVisible()
+            runCurrent()
             verify(exactly = 1) { conn.forceReconnect() }
         }
 

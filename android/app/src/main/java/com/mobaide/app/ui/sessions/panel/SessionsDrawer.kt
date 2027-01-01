@@ -43,7 +43,9 @@ fun SessionsDrawer(
         gesturesEnabled = drawerState.isOpen,
         scrimColor = MaterialTheme.pixel.scrim,
         drawerContent = {
+            // The overload with the state closes the open drawer on back.
             ModalDrawerSheet(
+                drawerState = drawerState,
                 drawerShape = RectangleShape,
                 drawerContainerColor = MaterialTheme.colorScheme.background,
                 drawerContentColor = MaterialTheme.colorScheme.onBackground,

@@ -1,9 +1,11 @@
 package com.mobaide.app.ui.terminal
 
 import android.graphics.Typeface
+import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.inputmethod.InputMethodManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -12,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.mobaide.app.data.local.TerminalDisplayConfig
@@ -63,6 +66,11 @@ fun TerminalSurfaceView(
 ) {
     val client = remember { TerminalViewClientImpl() }
     val terminalViewRef = remember { mutableStateOf<TerminalView?>(null) }
+    var selectingText by remember { mutableStateOf(false) }
+
+    // Android 16 no longer sends KEYCODE_BACK to views, so TerminalView.onKeyPreIme cannot close
+    // the selection there and back would leave the terminal.
+    BackHandler(enabled = selectingText) { terminalViewRef.value?.stopTextSelectionMode() }
 
     // The cursor-anchor reporter feeds imeCursorCounterPan (keyboard cursor-follow).
     // rememberUpdatedState because the reporter is captured by factory-installed hooks
@@ -90,6 +98,7 @@ fun TerminalSurfaceView(
         onScrollSettled(topRow)
         terminalViewRef.value?.let(reportCursorAnchor)
     }
+    client.onSelectionModeChanged = { selectingText = it }
     client.pasteSessionActive = pasteFromClipboardEnabled
     // Factory-installed hooks (onInvalidate, paste, drag) outlive the first composition and a
     // session switch hands in another session's latch.
@@ -185,7 +194,17 @@ fun TerminalSurfaceView(
                     }
                 }
                 applyDisplayConfig(isStatic, staticCols)
-                viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
+                // Not onRelease: it runs after the detach, when viewTreeObserver is no longer
+                // the window's. A listener left there keeps the session and its transcript alive.
+                addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(v: View) {
+                        v.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
+                    }
+
+                    override fun onViewDetachedFromWindow(v: View) {
+                        v.viewTreeObserver.removeOnGlobalLayoutListener(layoutListener)
+                    }
+                })
                 terminalViewRef.value = this
             }
             TerminalHorizontalScrollView(ctx).apply {
@@ -219,7 +238,6 @@ fun TerminalSurfaceView(
         },
         onRelease = { hsv ->
             val view = hsv.getChildAt(0) as TerminalView
-            view.viewTreeObserver.removeOnGlobalLayoutListener(layoutListener)
             if (terminalViewRef.value === view) terminalViewRef.value = null
         },
     )
@@ -327,6 +345,7 @@ private class TerminalViewClientImpl : TerminalViewClient {
     var onRowCopyToInput: (String, Boolean) -> Unit = { _, _ -> }
     var onSelectionCopyToInput: (String) -> Unit = {}
     var onScrollSettled: (Int) -> Unit = {}
+    var onSelectionModeChanged: (Boolean) -> Unit = {}
 
     /** Keyboard-originated input (IME commit, IME key events, hardware keys) — arms the cursor reveal. */
     var onUserKeyInput: () -> Unit = {}
@@ -351,7 +370,7 @@ private class TerminalViewClientImpl : TerminalViewClient {
     override fun shouldEnforceCharBasedInput(): Boolean = true
     override fun shouldUseCtrlSpaceWorkaround(): Boolean = false
     override fun isTerminalViewSelected(): Boolean = true
-    override fun copyModeChanged(copyMode: Boolean) {}
+    override fun copyModeChanged(copyMode: Boolean) { onSelectionModeChanged(copyMode) }
     override fun onKeyDown(keyCode: Int, e: android.view.KeyEvent?, session: TerminalSession?): Boolean {
         if (e?.isSystem != true) onUserKeyInput()
         return false

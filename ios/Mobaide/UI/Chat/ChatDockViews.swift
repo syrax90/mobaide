@@ -546,11 +546,10 @@ struct ChatUsageIndicator: View {
 
     private var fraction: Double? { usage?.fraction }
 
-    private var tone: PixelTone {
-        guard let fraction else { return .accent }
+    static func tone(_ fraction: Double) -> PixelTone {
         if fraction >= 0.95 { return .danger }
         if fraction >= 0.8 { return .warning }
-        return .accent
+        return .ok
     }
 
     static func hasContent(usage: ChatUsage?, planMeters: [ChatPlanMeter]) -> Bool {
@@ -567,7 +566,7 @@ struct ChatUsageIndicator: View {
             VStack(spacing: 3) {
                 if let fraction {
                     HStack(spacing: 4) {
-                        ChatUsageBar(fraction: fraction, tone: tone)
+                        ChatUsageBar(fraction: fraction, tone: Self.tone(fraction))
                             .frame(width: 26)
                         chromeNumber("\(Self.percent(fraction))%")
                             .foregroundStyle(colors.text)
@@ -743,7 +742,7 @@ enum ChatPlanLimits {
 
     static func tone(_ level: ChatPlanLevel) -> PixelTone {
         switch level {
-        case .ok: .accent
+        case .ok: .ok
         case .warning: .warning
         case .danger: .danger
         }

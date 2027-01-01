@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { cancelAccountDeletion } from '../../api/authRepository';
 import { useSessionStore } from '../../auth/sessionStore';
+import { relayDateTime } from '../../lib/dateTime';
 import { useToastStore } from '../../stores/toastStore';
 
 /**
@@ -43,13 +44,12 @@ export function GraceBanner() {
   return (
     <section className="grace-banner" aria-live="polite">
       <h2 className="grace-banner-title">⚠ Account scheduled for deletion</h2>
-      {/* Never write that signing in cancels: `clear_scheduled_deletion` has
-          exactly one caller, `cancel_account_deletion`, so signing in only
-          surfaces the banner — the user must still press the button (or use the
-          emailed link). A user who trusts that claim loses the account. */}
+      {/* Never say that signing in cancels the deletion: it only shows this
+          banner. Only the button or the emailed link cancels it, and a user who
+          trusts the wrong sentence loses the account. */}
       <p className="grace-banner-body">
-        Final purge on {scheduledDeletionAt}. Cancel any time before then to keep
-        your account.
+        Final purge on {relayDateTime(scheduledDeletionAt)}. Cancel any time before
+        then to keep your account.
       </p>
       {confirming ? (
         <div className="grace-banner-confirm">
