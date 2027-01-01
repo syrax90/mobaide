@@ -308,7 +308,9 @@ once `useSessionsSynced` confirms the connected agent has pushed a fresh
 Two web-specific changes go beyond the port:
 
 - The once-per-attempt flag lives at module scope keyed by agent id, because a
-  web route unmounts on navigate and remounts on Back.
+  web route unmounts on navigate and remounts on Back. Opening a session route
+  spends the attempt too, so after a reload on a session the "Sessions" link
+  shows the list.
 - The id is recorded **on open as well as on create** (`mobaide-sessions`, keyed
   per agent), because mobile's create-only recording would leave the feature
   dormant for anyone who starts sessions from their phone.
