@@ -125,18 +125,6 @@ export function modeTitle(
   }
 }
 
-/** The wizard action that stores the "Rich answers (beta)" choice of a kind that has one. */
-function richAnswersAction(kind: ChatAgentKind, value: boolean): WizardAction | null {
-  switch (kind) {
-    case 'claude':
-      return { type: 'setClaudeFlag', bucket: 'claude', flag: 'richAnswers', value };
-    case 'codex':
-      return { type: 'setCodexRichAnswers', value };
-    default:
-      return null;
-  }
-}
-
 /** The wizard action that stores a "Terminal" or "Chat" pick for an agent. */
 function terminalUiAction(kind: ChatAgentKind, value: boolean): WizardAction {
   switch (kind) {
@@ -205,12 +193,8 @@ export function ConfigStep({
   const chat = chatSupport(capabilities, chatKind ?? 'claude');
   const usesChat = chatKind !== null && usesChatView(terminalUiOf(state, chatKind), chat);
   const canResume = usesChat && chat.kind === 'available' && chat.resume;
-  const richAnswers =
-    chatKind !== null &&
-    usesChat &&
-    richAnswersOffered(state, chatKind, capabilities, richAnswersAllowed)
-      ? richAnswersOf(state, chatKind)
-      : null;
+  const offersRichAnswers =
+    chatKind !== null && usesChat && richAnswersOffered(chatKind, capabilities, richAnswersAllowed);
   // A worktree needs a stored git workspace; a one-off path has no repo to branch.
   const showsGitOptions =
     selection.kind === 'stored' && workspace?.is_git === true && mode !== 'auto_scan';
@@ -289,16 +273,15 @@ export function ConfigStep({
         />
       )}
 
-      {richAnswers !== null && chatKind !== null && (
+      {offersRichAnswers && (
         <div className="option-group">
           <CheckboxField
             label="Rich answers (beta)"
             icon={<RichAnswersIcon />}
-            checked={richAnswers}
+            checked={richAnswersOf(state, chatKind)}
             hint="The agent can add cards with figures, choices and buttons to its answers."
             onChange={(value) => {
-              const action = richAnswersAction(chatKind, value);
-              if (action !== null) dispatch(action);
+              dispatch({ type: 'setRichAnswers', kind: chatKind, value });
             }}
           />
         </div>

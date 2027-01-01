@@ -27,6 +27,4 @@ data class ClaudeLaunchPrefs(
     val terminalUi: Boolean = false,
     // Claude Code only: the experimental Code Mode.
     val codeMode: Boolean = false,
-    // Claude Code chat only: rich-answer cards (beta). Older blobs decode to off.
-    val richAnswers: Boolean = false,
 )

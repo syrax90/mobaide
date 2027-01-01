@@ -1,6 +1,10 @@
 package com.mobaide.app.data.local
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import java.io.File
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -82,5 +86,61 @@ class PreferencesStoreLaunchPrefsTest {
             autoScan,
             store.getLastUsedAutoScanOptions(),
         )
+    }
+
+    /** The store's own DataStore: today's API cannot write the blobs of an older build. */
+    @Suppress("UNCHECKED_CAST")
+    private fun rawDataStore(): DataStore<Preferences> =
+        Class.forName("com.mobaide.app.data.local.PreferencesStoreKt")
+            .getDeclaredMethod("getDataStore", Context::class.java)
+            .apply { isAccessible = true }
+            .invoke(null, context) as DataStore<Preferences>
+
+    private suspend fun seedRaw(vararg blobs: Pair<String, String>) {
+        rawDataStore().edit { prefs ->
+            prefs.clear()
+            for ((key, blob) in blobs) prefs[stringPreferencesKey(key)] = blob
+        }
+    }
+
+    @Test
+    fun richAnswers_keepOneChoicePerAgentKind() = runTest {
+        seedRaw()
+        assertEquals(emptyMap<String, Boolean>(), store.getLastUsedRichAnswers())
+
+        store.setLastUsedRichAnswers("cursor", true)
+        store.setLastUsedRichAnswers("pi", true)
+        store.setLastUsedRichAnswers("pi", false)
+
+        assertEquals(mapOf("cursor" to true, "pi" to false), store.getLastUsedRichAnswers())
+    }
+
+    @Test
+    fun richAnswers_savedInTheClaudeCodeAndCodexBlobsOfAnOlderBuild_areKept() = runTest {
+        seedRaw(
+            "last_used_claude_options" to """{"model":"opus","richAnswers":true}""",
+            "last_used_codex_options" to """{"sandbox":"read-only","richAnswers":true}""",
+        )
+        assertEquals(mapOf("claude" to true, "codex" to true), store.getLastUsedRichAnswers())
+        assertEquals("opus", store.getLastUsedClaudeOptions()?.model)
+
+        // A Codex launch of this build turns its own choice off. Rewriting the
+        // blobs without the old field must not lose the Claude Code choice.
+        store.setLastUsedRichAnswers("codex", false)
+        store.setLastUsedCodexOptions(CodexLaunchPrefs(sandbox = "read-only"))
+        store.setLastUsedClaudeOptions(ClaudeLaunchPrefs(model = "opus"))
+
+        assertEquals(mapOf("claude" to true, "codex" to false), store.getLastUsedRichAnswers())
+    }
+
+    @Test
+    fun richAnswers_ofADamagedBlob_readAsNoChoice() = runTest {
+        seedRaw(
+            "last_used_claude_options" to """{"richAnswers":"on"}""",
+            "last_used_codex_options" to "not-json",
+            "last_used_rich_answers" to "[true]",
+        )
+
+        assertEquals(emptyMap<String, Boolean>(), store.getLastUsedRichAnswers())
     }
 }

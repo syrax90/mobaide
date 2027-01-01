@@ -747,17 +747,21 @@ buffer is legitimate to expand into.
 The contract is in PROTOCOL.md, "Delta 2026-12-21: Rich answers (cards)". The
 user-facing rules are in [features.md](features.md) ("Rich answers").
 
-**The toggle.** The New session config step shows "Rich answers (beta)" in
-"Open sessions in" for a Claude Code or Codex chat only. Two flags must both be
-`true`: the agent's `capabilities.chat.<kind>.rich_answers`
-(`VersionInfoResponse.chatRichAnswers`) and the central server's
-`capabilities.rich_answers` (`richAnswersAllowed`, the kill switch).
-`CreateSessionModel` reads the central `/api/version` again each time the
-wizard probes the agent; a failed read hides the toggle. The toggle is off by
-default and is kept per kind in `ClaudeLaunchPrefs` (the Claude Code bucket
-only, never Auto Scan) and `CodexLaunchPrefs`. Create and continue requests
-carry `rich_answers: true` only when both flags are `true` and the toggle is
-on; otherwise the key is absent.
+**The toggle.** The New session config step shows "Rich answers (beta)" in its
+own section below "Open sessions in" when the session opens in the chat view
+and two flags are both `true`: the agent's
+`capabilities.chat.<kind>.rich_answers` (`VersionInfoResponse.chatRichAnswers`)
+and the central server's `capabilities.rich_answers` (`richAnswersAllowed`, the
+kill switch). `CreateSessionModel.offersRichAnswers` has no list of agents for
+this, so an agent that gains the feature needs no app release. The model reads
+the central `/api/version` again each time the wizard probes the agent; a failed
+read hides the toggle. Create and continue requests carry `rich_answers: true`
+only when the toggle shows and is on; otherwise the key is absent.
+
+The toggle is off by default and is remembered per agent kind: one map in
+`PreferencesStore`, `last_used_rich_answers`. Older builds kept the choice in the
+Claude Code and Codex option blobs. The store reads it from there for a kind that
+the map does not have yet. Android has the same key and the same rule.
 
 **Decoding.** `Data/Chat/ChatCard.swift` checks the item's `card` again with
 the agent's limits, as `web/src/chat/cards/cardModel.ts` does. A card that

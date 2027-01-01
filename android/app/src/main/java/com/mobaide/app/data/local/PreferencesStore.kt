@@ -1,6 +1,7 @@
 package com.mobaide.app.data.local
 
 import android.content.Context
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
@@ -17,10 +18,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.IOException
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 
 private val Context.dataStore by preferencesDataStore(name = "mobaide_prefs")
 
@@ -36,6 +40,7 @@ class PreferencesStore(private val context: Context) {
     private val keyLastCursorOptions = stringPreferencesKey("last_used_cursor_options")
     private val keyLastJunieOptions = stringPreferencesKey("last_used_junie_options")
     private val keyLastPiOptions = stringPreferencesKey("last_used_pi_options")
+    private val keyLastRichAnswers = stringPreferencesKey("last_used_rich_answers")
     private val keyLastAutoScanOptions = stringPreferencesKey("last_used_auto_scan_options")
     private val keyTerminalDisplayMode = stringPreferencesKey("terminal_display_mode")
     private val keyThemeMode = stringPreferencesKey("theme_mode")
@@ -74,6 +79,7 @@ class PreferencesStore(private val context: Context) {
         stringPreferencesKey("recent_shortcut_chords::$sessionKindKey")
 
     private val stringListSerializer = ListSerializer(String.serializer())
+    private val richAnswersSerializer = MapSerializer(String.serializer(), Boolean.serializer())
 
     val lastUsedWorkspaceName: Flow<String?> =
         context.dataStore.data.map { it[keyLastWorkspace] }
@@ -307,6 +313,35 @@ class PreferencesStore(private val context: Context) {
         val payload = cacheJson.encodeToString(PiLaunchPrefs.serializer(), prefs)
         context.dataStore.edit { it[keyLastPiOptions] = payload }
     }
+
+    /** The "Rich answers (beta)" choice of each agent kind's chats; a kind without an entry is off. */
+    suspend fun getLastUsedRichAnswers(): Map<String, Boolean> =
+        context.dataStore.data.map(::richAnswersIn).first()
+
+    suspend fun setLastUsedRichAnswers(kind: String, on: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[keyLastRichAnswers] =
+                cacheJson.encodeToString(richAnswersSerializer, richAnswersIn(prefs) + (kind to on))
+        }
+    }
+
+    /**
+     * Until the stored map names Claude Code or Codex, the choice an older
+     * build saved in that agent's own blob counts.
+     */
+    private fun richAnswersIn(prefs: Preferences): Map<String, Boolean> {
+        val legacy = listOf("claude" to keyLastClaudeOptions, "codex" to keyLastCodexOptions)
+            .mapNotNull { (kind, key) -> prefs[key]?.let(::legacyRichAnswers)?.let { kind to it } }
+            .toMap()
+        val saved = prefs[keyLastRichAnswers]?.let { raw ->
+            runCatching { cacheJson.decodeFromString(richAnswersSerializer, raw) }.getOrNull()
+        }
+        return legacy + saved.orEmpty()
+    }
+
+    private fun legacyRichAnswers(blob: String): Boolean? =
+        ((runCatching { Json.parseToJsonElement(blob) }.getOrNull() as? JsonObject)
+            ?.get("richAnswers") as? JsonPrimitive)?.booleanOrNull
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.dataStore.edit { prefs ->

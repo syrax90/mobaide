@@ -50,8 +50,6 @@ export interface ClaudeLaunchPrefs {
   terminalUi: boolean;
   /** Claude Code's experimental Code Mode; only the Claude Code bucket uses it. */
   codeMode: boolean;
-  /** "Rich answers (beta)" of Claude Code chats; only the Claude Code bucket uses it. */
-  richAnswers: boolean;
 }
 
 /** Android `CodexLaunchPrefs`, iOS `CodexLaunchPrefs`. */
@@ -72,8 +70,6 @@ export interface CodexLaunchPrefs {
   reasoningEffort: CodexReasoningEffort | null;
   /** Codex's "Terminal UI" toggle; a blob from before it existed reads as off. */
   terminalUi: boolean;
-  /** "Rich answers (beta)" of Codex chats; a blob from before it existed reads as off. */
-  richAnswers: boolean;
 }
 
 /** Android `AntigravityLaunchPrefs`, iOS `AntigravityLaunchPrefs`. */
@@ -123,6 +119,13 @@ export interface PiLaunchPrefs {
 }
 
 /**
+ * The "Rich answers (beta)" choice of each agent kind's chats, by wire kind; a
+ * kind without an entry is off. One map for every kind, so an agent that gains
+ * the feature needs no field of its own.
+ */
+export type RichAnswersPrefs = Readonly<Record<string, boolean>>;
+
+/**
  * The data half of the store. A `null` bucket means "never launched", which is
  * what keeps Auto Scan's `skipPermissions` default of `true` alive for a fresh
  * profile while still letting a stored `false` win.
@@ -137,13 +140,17 @@ export interface LaunchPrefs {
   cursor: CursorLaunchPrefs | null;
   junie: JunieLaunchPrefs | null;
   pi: PiLaunchPrefs | null;
+  richAnswers: RichAnswersPrefs;
   lastWorkspaceName: string | null;
 }
 
 export type ClaudePrefsBucketId = 'claude' | 'autoScan';
 
-/** One bucket's worth of options, tagged with the slot it belongs in. */
-export type LaunchPrefsSnapshot =
+/**
+ * One bucket's worth of options, tagged with the slot it belongs in.
+ * `richAnswers` is the kind's "Rich answers (beta)" choice; Auto Scan has none.
+ */
+export type LaunchPrefsSnapshot = { richAnswers?: boolean } & (
   | { kind: ClaudePrefsBucketId; prefs: ClaudeLaunchPrefs }
   | { kind: 'codex'; prefs: CodexLaunchPrefs }
   | { kind: 'antigravity'; prefs: AntigravityLaunchPrefs }
@@ -151,7 +158,8 @@ export type LaunchPrefsSnapshot =
   | { kind: 'copilot'; prefs: CopilotLaunchPrefs }
   | { kind: 'cursor'; prefs: CursorLaunchPrefs }
   | { kind: 'junie'; prefs: JunieLaunchPrefs }
-  | { kind: 'pi'; prefs: PiLaunchPrefs };
+  | { kind: 'pi'; prefs: PiLaunchPrefs }
+);
 
 interface LaunchPrefsState extends LaunchPrefs {
   setLaunchPrefs: (snapshot: LaunchPrefsSnapshot) => void;
@@ -186,7 +194,6 @@ export const CLAUDE_PREFS_DEFAULTS: ClaudeLaunchPrefs = {
   focusMode: true,
   terminalUi: false,
   codeMode: false,
-  richAnswers: false,
 };
 
 export const CODEX_PREFS_DEFAULTS: CodexLaunchPrefs = {
@@ -197,7 +204,6 @@ export const CODEX_PREFS_DEFAULTS: CodexLaunchPrefs = {
   autoReview: false,
   reasoningEffort: 'high',
   terminalUi: false,
-  richAnswers: false,
 };
 
 export const ANTIGRAVITY_PREFS_DEFAULTS: AntigravityLaunchPrefs = {
@@ -326,7 +332,6 @@ function sanitizeClaudePrefs(raw: unknown): ClaudeLaunchPrefs | null {
   const focusMode = field(raw, 'focusMode', CLAUDE_PREFS_DEFAULTS.focusMode, isBoolean);
   const terminalUi = field(raw, 'terminalUi', CLAUDE_PREFS_DEFAULTS.terminalUi, isBoolean);
   const codeMode = field(raw, 'codeMode', CLAUDE_PREFS_DEFAULTS.codeMode, isBoolean);
-  const richAnswers = field(raw, 'richAnswers', CLAUDE_PREFS_DEFAULTS.richAnswers, isBoolean);
   if (
     model === undefined ||
     effort === undefined ||
@@ -339,8 +344,7 @@ function sanitizeClaudePrefs(raw: unknown): ClaudeLaunchPrefs | null {
     debug === undefined ||
     focusMode === undefined ||
     terminalUi === undefined ||
-    codeMode === undefined ||
-    richAnswers === undefined
+    codeMode === undefined
   ) {
     return null;
   }
@@ -357,7 +361,6 @@ function sanitizeClaudePrefs(raw: unknown): ClaudeLaunchPrefs | null {
     focusMode,
     terminalUi,
     codeMode,
-    richAnswers,
   };
 }
 
@@ -379,7 +382,6 @@ function sanitizeCodexPrefs(raw: unknown): CodexLaunchPrefs | null {
     isCodexReasoningEffort,
   );
   const terminalUi = field(raw, 'terminalUi', CODEX_PREFS_DEFAULTS.terminalUi, isBoolean);
-  const richAnswers = field(raw, 'richAnswers', CODEX_PREFS_DEFAULTS.richAnswers, isBoolean);
   if (
     model === undefined ||
     sandbox === undefined ||
@@ -387,12 +389,11 @@ function sanitizeCodexPrefs(raw: unknown): CodexLaunchPrefs | null {
     fullAuto === undefined ||
     autoReview === undefined ||
     reasoningEffort === undefined ||
-    terminalUi === undefined ||
-    richAnswers === undefined
+    terminalUi === undefined
   ) {
     return null;
   }
-  return { model, sandbox, approval, fullAuto, autoReview, reasoningEffort, terminalUi, richAnswers };
+  return { model, sandbox, approval, fullAuto, autoReview, reasoningEffort, terminalUi };
 }
 
 function sanitizeAntigravityPrefs(raw: unknown): AntigravityLaunchPrefs | null {
@@ -476,6 +477,22 @@ function sanitizePiPrefs(raw: unknown): PiLaunchPrefs | null {
   return { terminalUi, codeMode };
 }
 
+/** The kinds that kept the choice as `richAnswers` in their own blob before the map existed. */
+const LEGACY_RICH_ANSWERS_KINDS = ['claude', 'codex'] as const;
+
+/** The stored map, with a choice from before it existed for a kind it does not name yet. */
+function sanitizeRichAnswers(saved: Record<string, unknown>): RichAnswersPrefs {
+  const legacy = LEGACY_RICH_ANSWERS_KINDS.map((kind): [string, unknown] => {
+    const blob = saved[kind];
+    return [kind, isRecord(blob) ? blob.richAnswers : undefined];
+  });
+  const stored = isRecord(saved.richAnswers) ? Object.entries(saved.richAnswers) : [];
+  const entries = [...legacy, ...stored].filter((entry): entry is [string, boolean] =>
+    isBoolean(entry[1]),
+  );
+  return Object.fromEntries(entries);
+}
+
 /**
  * The persisted key of `lastWorkspaceName`. It keeps its pre-rename value so a
  * browser that saved a workspace before the rename still finds it.
@@ -484,7 +501,7 @@ const LAST_WORKSPACE_STORAGE_KEY = 'lastProjectName';
 
 export const useLaunchPrefsStore = create<LaunchPrefsState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       claude: null,
       autoScan: null,
       codex: null,
@@ -494,35 +511,41 @@ export const useLaunchPrefsStore = create<LaunchPrefsState>()(
       cursor: null,
       junie: null,
       pi: null,
+      richAnswers: {},
       lastWorkspaceName: null,
       setLaunchPrefs: (snapshot) => {
+        // In the same `set` as the bucket: a refused write throws after the first one.
+        const rich =
+          snapshot.richAnswers === undefined
+            ? {}
+            : { richAnswers: { ...get().richAnswers, [snapshot.kind]: snapshot.richAnswers } };
         switch (snapshot.kind) {
           case 'claude':
-            set({ claude: snapshot.prefs });
+            set({ claude: snapshot.prefs, ...rich });
             return;
           case 'autoScan':
             set({ autoScan: snapshot.prefs });
             return;
           case 'codex':
-            set({ codex: snapshot.prefs });
+            set({ codex: snapshot.prefs, ...rich });
             return;
           case 'antigravity':
-            set({ antigravity: snapshot.prefs });
+            set({ antigravity: snapshot.prefs, ...rich });
             return;
           case 'opencode':
-            set({ opencode: snapshot.prefs });
+            set({ opencode: snapshot.prefs, ...rich });
             return;
           case 'copilot':
-            set({ copilot: snapshot.prefs });
+            set({ copilot: snapshot.prefs, ...rich });
             return;
           case 'cursor':
-            set({ cursor: snapshot.prefs });
+            set({ cursor: snapshot.prefs, ...rich });
             return;
           case 'junie':
-            set({ junie: snapshot.prefs });
+            set({ junie: snapshot.prefs, ...rich });
             return;
           case 'pi':
-            set({ pi: snapshot.prefs });
+            set({ pi: snapshot.prefs, ...rich });
         }
       },
       setLastWorkspaceName: (lastWorkspaceName) => {
@@ -553,6 +576,7 @@ export const useLaunchPrefsStore = create<LaunchPrefsState>()(
           cursor: sanitizeCursorPrefs(saved.cursor),
           junie: sanitizeJuniePrefs(saved.junie),
           pi: sanitizePiPrefs(saved.pi),
+          richAnswers: sanitizeRichAnswers(saved),
           lastWorkspaceName:
             typeof lastWorkspaceName === 'string' && lastWorkspaceName !== ''
               ? lastWorkspaceName
@@ -565,7 +589,30 @@ export const useLaunchPrefsStore = create<LaunchPrefsState>()(
 
 /** Non-reactive read, for the wizard's reducer initializer and prefill effect. */
 export function readLaunchPrefs(): LaunchPrefs {
-  const { claude, autoScan, codex, antigravity, opencode, copilot, cursor, junie, pi, lastWorkspaceName } =
-    useLaunchPrefsStore.getState();
-  return { claude, autoScan, codex, antigravity, opencode, copilot, cursor, junie, pi, lastWorkspaceName };
+  const {
+    claude,
+    autoScan,
+    codex,
+    antigravity,
+    opencode,
+    copilot,
+    cursor,
+    junie,
+    pi,
+    richAnswers,
+    lastWorkspaceName,
+  } = useLaunchPrefsStore.getState();
+  return {
+    claude,
+    autoScan,
+    codex,
+    antigravity,
+    opencode,
+    copilot,
+    cursor,
+    junie,
+    pi,
+    richAnswers,
+    lastWorkspaceName,
+  };
 }
