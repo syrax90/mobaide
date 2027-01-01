@@ -15,6 +15,7 @@ from mobaide.core.opencode_launcher import (
     OpenCodeBinaryNotFoundError,
     OpenCodeLauncher,
     OpenCodeOptions,
+    with_direct_mcp_server,
 )
 from mobaide.core.workspaces_config import WorkspaceConfig
 from tests.conftest import skip_if_not_linux
@@ -345,6 +346,86 @@ async def test_code_mode_version_check_finds_the_node_next_to_an_npm_opencode(
 
 
 # cwd
+
+
+# A lent MCP server
+
+
+_LENT = {"type": "local", "command": ["/opt/my agent/python", "-I"], "codemode": False}
+_OWN_SERVER = {"type": "local", "command": ["figma"]}
+
+
+@pytest.mark.parametrize(
+    ("own", "expected"),
+    [
+        (None, {"mcp": {"servers": {"cards": _LENT}}}),
+        ("  ", {"mcp": {"servers": {"cards": _LENT}}}),
+        (
+            json.dumps(
+                {
+                    "model": "anthropic/x",
+                    "permissions": [_CODE_MODE_OFF],
+                    "mcp": {"timeout": 5, "servers": {"figma": _OWN_SERVER}},
+                }
+            ),
+            {
+                "model": "anthropic/x",
+                "permissions": [_CODE_MODE_OFF],
+                "mcp": {"timeout": 5, "servers": {"figma": _OWN_SERVER, "cards": _LENT}},
+            },
+        ),
+    ],
+    ids=["unset", "blank", "next-to-own-settings"],
+)
+def test_a_lent_mcp_server_joins_the_inline_config(own, expected):
+    """Without Code Mode for its tools alone. The variables it was given stay
+    as they were: each start of a chat asks again."""
+    env = {"PATH": "/usr/bin"}
+    if own is not None:
+        env["OPENCODE_CONFIG_CONTENT"] = own
+    before = dict(env)
+
+    lent = with_direct_mcp_server(env, "cards", ["/opt/my agent/python", "-I"])
+
+    assert lent is not None
+    assert json.loads(lent.pop("OPENCODE_CONFIG_CONTENT")) == expected
+    assert lent == {"PATH": "/usr/bin"}
+    assert env == before
+
+
+# OpenCode replaces ``{file:<path>}`` in the raw text, before it reads the JSON.
+_KEY_FILE = "{file:/Users/Jürgen/ключ.txt}"
+
+
+def test_a_lent_mcp_server_keeps_the_file_paths_of_the_own_config_as_written():
+    own = json.dumps({"provider": {"x": {"options": {"apiKey": _KEY_FILE}}}}, ensure_ascii=False)
+
+    lent = with_direct_mcp_server({"OPENCODE_CONFIG_CONTENT": own}, "cards", ["python"])
+
+    assert lent is not None
+    assert _KEY_FILE in lent["OPENCODE_CONFIG_CONTENT"]
+
+
+@pytest.mark.asyncio
+async def test_code_mode_off_keeps_the_file_paths_of_the_own_config_as_written(tmp_path: Path, monkeypatch):
+    own = json.dumps({"provider": {"x": {"options": {"apiKey": _KEY_FILE}}}}, ensure_ascii=False)
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", own)
+    _opencode_reports(monkeypatch, (2, 3, 2))
+
+    spec = await OpenCodeLauncher().build(
+        _make_workspace(str(tmp_path)), OpenCodeOptions(code_mode=False),
+    )
+
+    assert _KEY_FILE in spec.env["OPENCODE_CONFIG_CONTENT"]
+    assert json.loads(spec.env["OPENCODE_CONFIG_CONTENT"])["permissions"] == [_CODE_MODE_OFF]
+
+
+@pytest.mark.parametrize(
+    "own", ["{not json", "[1, 2]", '{"mcp": []}', '{"mcp": {"servers": ["figma"]}}'],
+    ids=["unreadable", "not-an-object", "mcp-not-an-object", "servers-not-an-object"],
+)
+def test_an_own_config_that_cannot_hold_the_server_lends_none(own):
+    assert with_direct_mcp_server({"OPENCODE_CONFIG_CONTENT": own}, "cards", ["python"]) is None
 
 
 class _RecordingWorktreeMgr:

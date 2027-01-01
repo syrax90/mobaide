@@ -20,7 +20,7 @@ from . import catalog as cat
 from .forms import CardCall, CardForm
 
 CARD_TITLE = "Show card"
-NOT_SHOWN_TEXT = "The card was not shown:"
+NOT_SHOWN_TEXT = "The card was not shown"
 
 
 def card_call(
@@ -70,8 +70,11 @@ def show_result(item: dict[str, Any], call: CardCall, *, as_card: bool) -> None:
     item["title"] = check.title or CARD_TITLE
     if check.text is not None:
         text = check.text
+    elif call.arguments:
+        text = "\n".join([f"{NOT_SHOWN_TEXT}:", *(f"- {reason}" for reason in check.errors)])
     else:
-        text = "\n".join([NOT_SHOWN_TEXT, *(f"- {reason}" for reason in check.errors)])
+        # Mostly a call that the user stopped before the model wrote its input.
+        text = f"{NOT_SHOWN_TEXT}."
     item["content"] = [{"type": "text", "text": text}]
     if as_card and check.card is not None:
         card = {

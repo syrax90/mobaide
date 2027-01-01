@@ -191,11 +191,11 @@ def test_chat_session_over_the_relay(e2e_stack, spawn_agent, tmp_path):
         "claude": {"resume": True, "live": False, "code_mode": True, "rich_answers": True},
         "codex": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
         "antigravity": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
-        "opencode": {"resume": True, "live": False, "code_mode": True, "rich_answers": False},
+        "opencode": {"resume": True, "live": False, "code_mode": True, "rich_answers": True},
         "copilot": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
         "cursor": {"resume": True, "live": False, "code_mode": False, "rich_answers": True},
         "junie": {"resume": True, "live": False, "code_mode": False, "rich_answers": False},
-        "pi": {"resume": True, "live": False, "code_mode": True, "rich_answers": False},
+        "pi": {"resume": True, "live": False, "code_mode": True, "rich_answers": True},
     }
 
     stored_path = f"api/chat/claude/sessions?cwd={quote(cwd)}"

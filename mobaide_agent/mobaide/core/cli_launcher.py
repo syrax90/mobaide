@@ -652,14 +652,23 @@ def version_text(version: tuple[int, int, int]) -> str:
     return ".".join(str(part) for part in version)
 
 
+def checked_version(
+    cli_bin: str, env: Mapping[str, str], minimum: tuple[int, int, int]
+) -> tuple[int, int, int] | None:
+    """:func:`cli_version`, read past its cache before the CLI counts as
+    older than ``minimum``: an update can leave the file's time as it was."""
+    version = cli_version(cli_bin, env)
+    if version is not None and version < minimum:
+        version = fresh_cli_version(cli_bin, env) or version
+    return version
+
+
 def outdated_version(
     cli_bin: str, env: Mapping[str, str], minimum: tuple[int, int, int]
 ) -> tuple[int, int, int] | None:
     """The version of a CLI older than ``minimum``; None for a newer one and
     for one that cannot be read. Blocking, as :func:`cli_version`."""
-    version = cli_version(cli_bin, env)
-    if version is not None and version < minimum:
-        version = fresh_cli_version(cli_bin, env) or version
+    version = checked_version(cli_bin, env, minimum)
     return version if version is not None and version < minimum else None
 
 

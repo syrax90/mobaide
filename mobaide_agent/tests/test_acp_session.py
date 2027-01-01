@@ -79,6 +79,7 @@ from mobaide.acp.session import ChatSession
 from mobaide.acp.wake import (
     COPILOT_CLIENT_META,
     COPILOT_USER_CLIENT_META,
+    OPENCODE_CHILD_META,
     OPENCODE_CLIENT_META,
 )
 from mobaide.core import cli_launcher
@@ -93,6 +94,8 @@ from mobaide.core.copilot_launcher import CopilotLauncher, CopilotOptions
 from mobaide.core.cursor_launcher import CursorLauncher, CursorOptions
 from mobaide.core.hook_settings import chat_hook_settings
 from mobaide.core.models import SessionConfig, SessionKind, SessionState
+from mobaide.core.opencode_launcher import OpenCodeLauncher, OpenCodeOptions
+from mobaide.core.pi_launcher import PiLauncher, PiOptions
 from mobaide.core.session_manager import SessionManager
 from tests.conftest import skip_if_not_linux
 
@@ -3907,12 +3910,14 @@ class TestSharedHost:
 
 
 # Logs each request as one JSON line ``{"method", "params"}`` to argv[1], after
-# one line ``{"argv": [...]}`` per process with the arguments after argv[2].
+# one line ``{"argv": [...], "env": ...}`` per process with the arguments after
+# argv[2] and its variable ``MOBAIDE_TEST_START``.
 # argv[2] ``dirs`` advertises ``sessionCapabilities.additionalDirectories``.
 PARAMS_AGENT = r"""
-import json, sys
+import json, os, sys
 log = open(sys.argv[1], "a", encoding="utf-8")
-log.write(json.dumps({"method": None, "argv": sys.argv[3:]}) + "\n")
+start = {"argv": sys.argv[3:], "env": os.environ.get("MOBAIDE_TEST_START")}
+log.write(json.dumps({"method": None, **start}) + "\n")
 log.flush()
 session_caps = {"additionalDirectories": {}} if sys.argv[2] == "dirs" else {}
 
@@ -4137,6 +4142,102 @@ class TestRichAnswers:
         lent = ([f"--allow-tool={server}(show_card)"], [server])
         assert _starts(log) == [lent, ([], []), lent]
 
+    async def test_each_start_asks_how_the_agent_takes_the_tool(self, open_chat, tmp_path):
+        """An update of the CLI, or of its settings, can change it: the server
+        in the variables of the process, no tool at all, or the server named
+        in the session setup. The state says what this process got."""
+        log = tmp_path / "agent.log"
+        own = {**os.environ, "MOBAIDE_TEST_START": "own"}
+        answers = [
+            card_lend.CardStart({**own, "MOBAIDE_TEST_START": "lent"}, named=False),
+            None,
+            card_lend.CardStart(own),
+        ]
+        asked: list[dict[str, Any]] = []
+
+        def card_start(server: dict[str, Any], env: dict[str, str]) -> card_lend.CardStart | None:
+            asked.append(server)
+            return answers[len(asked) - 1]
+
+        m = await open_chat(
+            argv=_params_agent(log, advertises_dirs=False),
+            rich_answers=True,
+            card_args=card_lend.copilot_allow_args,
+            card_start=card_start,
+        )
+        states = [m.state["rich_answers"]]
+        for _restart in range(2):
+            await m.command("prompt", text="crash")
+            await m.until(lambda: m.status == "error")
+            assert (await m.command("restart"))["ok"] is True
+            await m.until(lambda: m.status == "ready")
+            states.append(m.state["rich_answers"])
+
+        assert states == [True, False, True]
+        server = card_lend.server_name(m.session.session_id)
+        rule = [f"--allow-tool={server}(show_card)"]
+        assert _starts(log) == [(rule, []), ([], []), (rule, [server])]
+        entries = [orjson.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        assert [entry["env"] for entry in entries if "env" in entry] == ["lent", None, "own"]
+        assert asked == [card_lend.stdio_server(m.session.session_id)] * 3
+
+    @pytest.mark.parametrize("end", ["the check ends", "the user stops the chat"])
+    async def test_a_version_check_does_not_hold_up_the_new_chat(self, open_chat, tmp_path, end):
+        """The chat opens under a lock that every session of the PC waits for,
+        and ``--version`` of a CLI can take seconds."""
+        log = tmp_path / "agent.log"
+        asked, go_on = threading.Event(), threading.Event()
+
+        def card_start(_server: dict[str, Any], env: dict[str, str]) -> card_lend.CardStart:
+            asked.set()
+            go_on.wait(20)
+            return card_lend.CardStart(env)
+
+        m = await open_chat(
+            argv=_params_agent(log, advertises_dirs=False),
+            settle=False,
+            rich_answers=True,
+            card_start=card_start,
+        )
+        try:
+            assert await asyncio.to_thread(asked.wait, 20)
+            assert m.session.state == SessionState.RUNNING
+            assert orjson.loads(m.session.sync_frame(None, None))["state"]["status"] == "starting"
+            assert m.session.pid is None
+            await m.command("prompt", text="hello")
+            if end == "the user stops the chat":
+                await m.session.stop()
+        finally:
+            go_on.set()
+
+        if end == "the check ends":
+            await m.until(_turn_done(m, "done"))
+            assert m.state["rich_answers"] is True
+        else:
+            await asyncio.gather(m.session._bootstrap_task, return_exceptions=True)
+            assert m.session.pid is None
+            assert not log.exists()
+
+    @pytest.mark.parametrize(
+        "plan_fields",
+        [{"card_start": lambda _server, _env: pytest.fail("not asked")}, {"rich_answers": True}],
+        ids=["cards off", "no version check"],
+    )
+    async def test_any_other_agent_runs_once_the_chat_is_open(self, open_chat, plan_fields):
+        m = await open_chat(argv=MINI_AGENT_ARGV, settle=False, **plan_fields)
+
+        assert m.session.pid is not None
+
+    async def test_an_agent_that_cannot_run_shows_its_error_after_the_version_check(self, open_chat, tmp_path):
+        m = await open_chat(
+            argv=[str(tmp_path / "gone")],
+            rich_answers=True,
+            card_start=lambda _server, env: card_lend.CardStart(env),
+        )
+
+        assert m.status == "error"
+        assert m.texts("error") == [m.state["error"]]
+
     async def test_the_folder_of_the_card_server_goes_when_the_chat_has_ended(self, open_chat, tmp_path):
         """Antigravity keeps a folder per server. It is removed after the last
         agent process ended, also when that one had no tool (the kill switch)."""
@@ -4309,6 +4410,70 @@ def _copilot_card_call(
     }
 
 
+def _opencode_card_call(
+    tool: str, arguments: Any, *, server: str = _OTHER_CARD_SERVER, **fields: Any
+) -> dict[str, Any]:
+    """A ``show_card`` call as OpenCode 2 reports it."""
+    name = f"{server}_show_card"
+    return {**_opencode_1_card_call(tool, arguments, server=server), "name": name, **fields}
+
+
+def _opencode_1_card_call(
+    tool: str, arguments: Any, *, server: str = _OTHER_CARD_SERVER, **fields: Any
+) -> dict[str, Any]:
+    """The same call from OpenCode 1: only the title names the tool."""
+    return {
+        "sessionUpdate": "tool_call",
+        "toolCallId": tool,
+        "title": f"{server}_show_card",
+        "kind": "other",
+        "status": "pending",
+        "rawInput": arguments,
+        **fields,
+    }
+
+
+def _pi_card_call(
+    tool: str, arguments: Any, *, server: str = _OTHER_CARD_SERVER, **fields: Any
+) -> dict[str, Any]:
+    """A ``show_card`` call as the Pi bridge reports it."""
+    name = f"mcp__{server}__show_card"
+    return {
+        "sessionUpdate": "tool_call",
+        "toolCallId": tool,
+        "name": name,
+        "title": name,
+        "kind": "other",
+        "status": "pending",
+        "rawInput": arguments,
+        **fields,
+    }
+
+
+# How OpenCode 2 ends a call that the user stopped while the model wrote it.
+_OPENCODE_INTERRUPTED = {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "c1",
+    "status": "failed",
+    "kind": "other",
+    "title": f"{_OTHER_CARD_SERVER}_show_card",
+    "locations": [],
+    "rawInput": {},
+    "content": [{"type": "content", "content": {"type": "text", "text": "Tool execution interrupted"}}],
+    "rawOutput": {"metadata": {}, "error": "Tool execution interrupted"},
+}
+_NO_INPUT_ITEM = {
+    "type": "tool",
+    "title": "Show card",
+    "kind": "other",
+    "status": "failed",
+    "subtitle": None,
+    "input": None,
+    "locations": [],
+    "content": [{"type": "text", "text": "The card was not shown."}],
+}
+
+
 async def _card_plan(kind: str, tmp_path: Path) -> dict[str, Any]:
     """What the chat of ``kind`` on the fake agent knows of cards, from the
     plan of its own spec."""
@@ -4318,6 +4483,8 @@ async def _card_plan(kind: str, tmp_path: Path) -> dict[str, Any]:
         "cursor": (CursorLauncher(), CursorOptions()),
         "antigravity": (AntigravityLauncher(), AntigravityOptions()),
         "copilot": (CopilotLauncher(), CopilotOptions()),
+        "opencode": (OpenCodeLauncher(), OpenCodeOptions()),
+        "pi": (PiLauncher(), PiOptions()),
     }[kind]
     spec = build_chat_agents({kind: launcher}, test_mode=True)[kind]
     plan = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), options)
@@ -4326,6 +4493,9 @@ async def _card_plan(kind: str, tmp_path: Path) -> dict[str, Any]:
         "rich_answers": spec.rich_answers,
         "card_form": plan.card_form,
         "card_args": plan.card_args,
+        "card_start": plan.card_start,
+        "client_meta": plan.client_meta,
+        "wakes_after_turn": plan.wakes_after_turn,
         "sdk_allowed_tools": plan.sdk_allowed_tools,
     }
 
@@ -4376,15 +4546,17 @@ class TestCardCalls:
             ("antigravity", "card"),
             ("antigravity", "deferred card"),
             ("copilot", "card"),
+            ("opencode", "card permission"),
+            ("pi", "card"),
         ],
-        ids=["claude", "codex", "cursor", "antigravity", "antigravity deferred", "copilot"],
+        ids=["claude", "codex", "cursor", "antigravity", "antigravity deferred", "copilot", "opencode", "pi"],
     )
     async def test_the_card_scenario_gives_the_fixture_items(self, open_chat, tmp_path, kind, prompt):
         """The fake agent's ``card`` scenario, answered by the tool server's
-        own code, in the form of each agent. ``permission`` makes Claude and
-        Codex ask to run a call, Cursor and Antigravity ask for every call:
-        the session allows it without a request card. Copilot does not ask,
-        because of its start rule."""
+        own code, in the form of each agent. ``permission`` makes Claude,
+        Codex and OpenCode ask to run a call, Cursor and Antigravity ask for
+        every call: the session allows it without a request card. Copilot does
+        not ask, because of its start rule, and Pi never asks."""
         m = await open_chat(**await _card_plan(kind, tmp_path))
 
         await m.command("prompt", text=prompt)
@@ -4413,6 +4585,19 @@ class TestCardCalls:
                     assert "card" not in sent
                     assert sent["title"] in running_titles
                     assert (sent["kind"], sent["input"], sent["content"]) == ("other", None, [])
+
+    async def test_a_card_of_an_opencode_subagent_shows_as_its_text(self, open_chat, tmp_path):
+        m = await open_chat(**await _card_plan("opencode", tmp_path))
+
+        await m.command("prompt", text="card subagent")
+        await m.until(_turn_done(m, "Pick a planet in the card."))
+
+        [child] = [item for item in m.of_type("tool") if item["id"].startswith("ses_child")]
+        assert (child["title"], child["status"]) == ("Release check", "completed")
+        assert child["content"] == [{"type": "text", "text": CARD_ALL_BLOCKS["text"]}]
+        assert all("card" not in sent for sent in _sent_items(m, child["id"]))
+        # The conversation's own cards show as before.
+        assert [item["title"] for item in m.of_type("tool") if "card" in item] == ["Rollout plan", "Pick a planet"]
 
     @pytest.mark.parametrize("shape", ["claude", "codex"])
     async def test_the_input_is_checked_once_when_the_call_completes(self, open_chat, monkeypatch, shape):
@@ -4489,6 +4674,14 @@ class TestCardCalls:
                 CARD_FORM["text"],
             ),
             (
+                card_forms.OPENCODE,
+                _opencode_card_call(
+                    "ses_child:c1", CARD_FORM, status="completed", _meta={OPENCODE_CHILD_META: {"id": "ses_child"}}
+                ),
+                "Pick a planet",
+                CARD_FORM["text"],
+            ),
+            (
                 card_forms.CLAUDE,
                 _claude_card_call("c1", {"card": CARD_FORM["card"]}, status="completed"),
                 "Show card",
@@ -4501,6 +4694,7 @@ class TestCardCalls:
             "claude subagent",
             "antigravity subagent",
             "copilot subagent",
+            "opencode subagent",
             "no text version",
         ],
     )
@@ -4519,6 +4713,48 @@ class TestCardCalls:
         assert part["text"].startswith(text)
 
     @pytest.mark.parametrize(
+        ("form", "updates"),
+        [
+            (card_forms.OPENCODE, [_opencode_card_call("c1", {}), _OPENCODE_INTERRUPTED]),
+            (
+                card_forms.PI,
+                [
+                    {key: value for key, value in _pi_card_call("c1", None).items() if key != "rawInput"},
+                    {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "failed"},
+                ],
+            ),
+        ],
+        ids=["empty input", "no input"],
+    )
+    async def test_a_stored_call_without_any_input_gives_no_reasons(self, open_chat, form, updates):
+        """The user stopped it before the model wrote the card: the fields that
+        the check misses would read like a fault."""
+        m = await open_chat(argv=_replay_agent(updates), load_session_id="stored-1", card_form=form)
+        await m.until(lambda: "c1" in m.items)
+
+        assert _without_id(m.items["c1"]) == _NO_INPUT_ITEM
+
+    async def test_a_stop_before_the_input_gives_no_reasons(self, open_chat, tmp_path):
+        """Neither from the PC agent at the stop nor at the agent's own end."""
+        m = await open_chat(argv=_logging_agent(tmp_path / "agent.log"), card_form=card_forms.OPENCODE)
+
+        def agent_sends(update: dict[str, Any]) -> None:
+            m.session._on_notification("session/update", {"sessionId": "logged", "update": update})
+
+        await m.command("prompt", text="show the card")
+        await m.until(lambda: "Working" in m.texts("agent"))
+        agent_sends(_opencode_card_call("c1", {}))
+        await m.until(lambda: "c1" in m.items)
+        assert (await m.command("cancel"))["data"] == {"cancelled": True}
+        await m.until(lambda: m.status == "ready" and m.items["c1"]["status"] == "cancelled")
+        assert _without_id(m.items["c1"]) == {**_NO_INPUT_ITEM, "status": "cancelled"}
+
+        agent_sends(_OPENCODE_INTERRUPTED)
+        await m.until(lambda: m.items["c1"]["status"] == "failed")
+
+        assert _without_id(m.items["c1"]) == _NO_INPUT_ITEM
+
+    @pytest.mark.parametrize(
         ("kind", "raw"),
         [
             ("execute", {"command": "rm -rf build"}),
@@ -4528,17 +4764,32 @@ class TestCardCalls:
         ],
         ids=["shell command", "another kind", "another field", "no card"],
     )
-    async def test_a_copilot_call_with_only_the_title_of_the_tool_keeps_its_row(self, open_chat, kind, raw):
+    @pytest.mark.parametrize(
+        ("form", "call"),
+        [(card_forms.COPILOT, _copilot_card_call), (card_forms.OPENCODE, _opencode_1_card_call)],
+        ids=["copilot", "opencode 1"],
+    )
+    async def test_a_call_with_only_the_title_of_the_tool_keeps_its_row(self, open_chat, form, call, kind, raw):
         """A title is no proof: a card row would hide what the call does."""
-        m = await open_chat(argv=MINI_AGENT_ARGV, card_form=card_forms.COPILOT)
+        m = await open_chat(argv=MINI_AGENT_ARGV, card_form=form)
+        update = call("c1", raw, kind=kind, status="completed")
 
-        _agent_sends(m, _copilot_card_call("c1", raw, kind=kind, status="completed"))
+        _agent_sends(m, update)
         await m.until(lambda: m.items.get("c1", {}).get("status") == "completed")
 
         tool = m.items["c1"]
         assert "card" not in tool
-        assert (tool["title"], tool["kind"]) == (f"{_OTHER_CARD_SERVER}-show_card", kind)
+        assert (tool["title"], tool["kind"]) == (update["title"], kind)
         assert orjson.loads(tool["input"]) == raw
+
+    async def test_the_name_of_an_opencode_tool_counts_before_its_title(self, open_chat):
+        m = await open_chat(argv=MINI_AGENT_ARGV, card_form=card_forms.OPENCODE)
+
+        _agent_sends(m, _opencode_card_call("c1", CARD_FORM, name="figma_show_card", status="completed"))
+        await m.until(lambda: m.items.get("c1", {}).get("status") == "completed")
+
+        assert "card" not in m.items["c1"]
+        assert orjson.loads(m.items["c1"]["input"]) == CARD_FORM
 
     async def test_a_child_session_s_card_shows_its_text_only(self, open_chat):
         m = await open_chat(argv=MINI_AGENT_ARGV, card_form=card_forms.CODEX, subagents=True)
@@ -4605,8 +4856,21 @@ class TestCardCalls:
             (card_forms.ANTIGRAVITY, _antigravity_card_call),
             (card_forms.ANTIGRAVITY, _deferred_antigravity_card_call),
             (card_forms.COPILOT, _copilot_card_call),
+            (card_forms.OPENCODE, _opencode_card_call),
+            (card_forms.OPENCODE, _opencode_1_card_call),
+            (card_forms.PI, _pi_card_call),
         ],
-        ids=["claude", "codex", "cursor", "antigravity", "antigravity deferred", "copilot"],
+        ids=[
+            "claude",
+            "codex",
+            "cursor",
+            "antigravity",
+            "antigravity deferred",
+            "copilot",
+            "opencode",
+            "opencode 1",
+            "pi",
+        ],
     )
     async def test_a_replayed_card_is_built_and_checked_again(self, open_chat, form, call):
         components = [
@@ -4702,6 +4966,17 @@ def _own_copilot_ask(server: str) -> dict[str, Any]:
     return _ask({**call, "title": "Show a card"}, [call])
 
 
+def _own_opencode_ask(server: str, **fields: Any) -> dict[str, Any]:
+    """OpenCode 2's request names the tool; a child session's has a mark."""
+    call = _opencode_card_call("c1", CARD_FORM, server=server, **fields)
+    return _ask(call, [call])
+
+
+def _own_opencode_1_ask(server: str) -> dict[str, Any]:
+    call = _opencode_1_card_call("c1", CARD_FORM, server=server)
+    return _ask(call, [call])
+
+
 def _from_child(request: dict[str, Any]) -> dict[str, Any]:
     """The same request and the updates before it, from a child session."""
     announce = {"sessionUpdate": "subagent_update", "sessionId": "asks-agent-1", "title": "Explore",
@@ -4765,6 +5040,15 @@ _OTHER_ASKS: dict[card_forms.CardForm, dict[str, tuple[Callable[[str], dict[str,
         "antigravity no tool lent": (_own_antigravity_ask, {"rich_answers": False}),
     },
     card_forms.COPILOT: {"copilot own card tool": (_own_copilot_ask, {})},
+    card_forms.OPENCODE: {
+        "opencode other server": (lambda s: _own_opencode_ask(_FOREIGN_CARD_SERVER), {}),
+        "opencode other tool": (lambda s: _own_opencode_ask(s, name=f"{s}_other_tool"), {}),
+        "opencode child session": (
+            lambda s: _own_opencode_ask(s, _meta={OPENCODE_CHILD_META: {"id": "ses_child"}}), {}
+        ),
+        "opencode no tool lent": (_own_opencode_ask, {"rich_answers": False}),
+        "opencode 1 own card tool": (_own_opencode_1_ask, {}),
+    },
 }
 
 
@@ -4780,8 +5064,9 @@ class TestCardPermission:
             (card_forms.CURSOR, _own_cursor_ask),
             (card_forms.ANTIGRAVITY, _own_antigravity_ask),
             (card_forms.ANTIGRAVITY, functools.partial(_own_antigravity_ask, deferred=True)),
+            (card_forms.OPENCODE, _own_opencode_ask),
         ],
-        ids=["claude", "codex", "cursor", "antigravity", "antigravity deferred"],
+        ids=["claude", "codex", "cursor", "antigravity", "antigravity deferred", "opencode"],
     )
     async def test_the_own_card_tool_is_allowed_without_asking(self, open_chat, form, ask):
         m = await open_chat(argv=CLIENT_REQUEST_AGENT_ARGV, rich_answers=True, card_form=form)

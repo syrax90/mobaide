@@ -98,6 +98,8 @@ class PiOptions:
 # the list as the whole selection and would drop its default tools.
 PI_CODE_MODE_ARGS = ("--tools", "+codemode")
 PI_CODE_MODE_MIN_VERSION = (1, 1, 0)
+# The first Pi that an extension can give an MCP server.
+PI_MCP_MIN_VERSION = (0, 99, 0)
 
 
 class PiLauncher:

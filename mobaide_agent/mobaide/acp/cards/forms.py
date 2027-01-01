@@ -16,13 +16,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from ..wake import COPILOT_META
+from ..wake import COPILOT_META, OPENCODE_CHILD_META
 from . import lend
 from .catalog import INPUT_FIELDS, TOOL_NAME
 
 _CLAUDE_TOOL = re.compile(rf"mcp__({lend.SERVER_NAME_PATTERN})__{TOOL_NAME}")
 _ANTIGRAVITY_TOOL = re.compile(rf"mcp_({lend.SERVER_NAME_PATTERN})_{TOOL_NAME}")
 _COPILOT_TITLE = re.compile(rf"({lend.SERVER_NAME_PATTERN})-{TOOL_NAME}")
+_OPENCODE_TOOL = re.compile(rf"({lend.SERVER_NAME_PATTERN})_{TOOL_NAME}")
 # Antigravity's own tool for the MCP tools that it does not load at the start.
 _ANTIGRAVITY_MCP_TOOL = "call_mcp_tool"
 
@@ -172,15 +173,37 @@ class CopilotForm(CardForm):
     (:func:`.lend.copilot_allow_args`), so no request comes."""
 
     def server(self, update: Mapping[str, Any]) -> str | None:
-        raw = update.get("rawInput")
-        if update.get("kind") != "other" or not isinstance(raw, Mapping):
-            return None
-        if "card" not in raw or not raw.keys() <= set(INPUT_FIELDS):
-            return None
-        return _server_in(_COPILOT_TITLE, update.get("title"))
+        return _titled_server(_COPILOT_TITLE, update)
 
     def nested(self, update: Mapping[str, Any]) -> bool:
         return bool(_mapping(_mapping(update.get("_meta")).get(COPILOT_META)).get("agentId"))
+
+
+class PiForm(CardForm):
+    """Pi through Mobaide's bridge: the tool name in ``name``, which Pi
+    builds as Claude Code does, and the input alone. Pi never asks."""
+
+    def server(self, update: Mapping[str, Any]) -> str | None:
+        return _server_in(_CLAUDE_TOOL, update.get("name"))
+
+
+class OpenCodeForm(CardForm):
+    """OpenCode 2: the tool name ``<server>_show_card`` in ``name`` of the
+    first update and of the request, and the input alone. OpenCode 1 has the
+    name in the title only, which is no proof (see :class:`CopilotForm`): its
+    request, which comes when a rule of the user asks, is the user's."""
+
+    def server(self, update: Mapping[str, Any]) -> str | None:
+        if "name" in update:
+            return _server_in(_OPENCODE_TOOL, update["name"])
+        return _titled_server(_OPENCODE_TOOL, update)
+
+    def nested(self, update: Mapping[str, Any]) -> bool:
+        return bool(_mapping(update.get("_meta")).get(OPENCODE_CHILD_META))
+
+    def allows(self, params: Mapping[str, Any], server: str, known: CardCall | None) -> bool:
+        call = _mapping(params.get("toolCall"))
+        return _server_in(_OPENCODE_TOOL, call.get("name")) == server and not self.nested(call)
 
 
 CLAUDE = ClaudeForm()
@@ -188,6 +211,8 @@ CODEX = CodexForm()
 CURSOR = CursorForm()
 ANTIGRAVITY = AntigravityForm()
 COPILOT = CopilotForm()
+PI = PiForm()
+OPENCODE = OpenCodeForm()
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -197,6 +222,17 @@ def _mapping(value: Any) -> Mapping[str, Any]:
 def _server_in(pattern: re.Pattern[str], value: Any) -> str | None:
     match = pattern.fullmatch(value) if isinstance(value, str) else None
     return match.group(1) if match is not None else None
+
+
+def _titled_server(pattern: re.Pattern[str], update: Mapping[str, Any]) -> str | None:
+    """The card server that only the title of an update names: the kind and
+    the input must fit a card call too."""
+    raw = update.get("rawInput")
+    if update.get("kind") != "other" or not isinstance(raw, Mapping):
+        return None
+    if "card" not in raw or not raw.keys() <= set(INPUT_FIELDS):
+        return None
+    return _server_in(pattern, update.get("title"))
 
 
 def _named_server(update: Mapping[str, Any], server_key: str, tool_key: str) -> str | None:
