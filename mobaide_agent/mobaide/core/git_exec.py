@@ -15,6 +15,8 @@ Changes viewer relies on, so it is bounded on every axis:
   tree — on Windows ``shutil.which("git")`` usually resolves to the
   ``cmd\\git.exe`` wrapper, which spawns the real ``git.exe`` and waits, so
   ``Popen.kill()`` alone would orphan a child that keeps the pipes open;
+* a git command first gets ``SIGTERM`` and ``TERM_GRACE`` seconds to remove
+  its lock files (not on Windows, which has no such signal);
 * the environment is copied from the agent with every inherited ``GIT_*``
   variable removed;
 * a long-running job can watch stderr as it arrives (``on_stderr``) and be
@@ -47,6 +49,8 @@ MIN_GIT_VERSION: tuple[int, int, int] = (2, 15, 0)
 _CHUNK = 65536
 _STDERR_CAP = 64 * 1024
 _REAP_TIMEOUT = 10.0
+TERM_GRACE = 2.0
+_TERM_POLL = 0.01
 
 # Every inherited ``GIT_*`` variable is dropped: ``GIT_DIR``/``GIT_WORK_TREE``/
 # ``GIT_COMMON_DIR``/``GIT_OBJECT_DIRECTORY`` redirect the repository,
@@ -156,33 +160,59 @@ def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
         pass
 
 
+def _stop_tree(proc: subprocess.Popen[bytes], term_grace: float) -> None:
+    """Kill the process tree, after up to ``term_grace`` seconds of ``SIGTERM``.
+
+    git removes ``index.lock`` in its ``SIGTERM`` handler. ``SIGKILL`` leaves
+    the file, and then every later write in that checkout fails. The wait is
+    for the whole group, not for ``proc``: under ``git pull`` the lock belongs
+    to a child, and ``git pull`` itself exits first.
+    """
+    if term_grace > 0 and sys.platform != "win32":
+        deadline = time.monotonic() + term_grace
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            while time.monotonic() < deadline:
+                time.sleep(_TERM_POLL)
+                # Reaps ``proc``: as a zombie it would keep the group alive.
+                proc.poll()
+                os.killpg(proc.pid, 0)
+        except (ProcessLookupError, PermissionError):
+            pass
+    _kill_tree(proc)
+
+
 class ProcessHandle:
     """Cancellation seam for a background git job.
 
     ``cancel()`` may arrive before the process exists (the job is still
-    waiting for its repository lock) or after it exited; both are safe. On
-    Windows the tree kill blocks in ``taskkill`` for up to ``_REAP_TIMEOUT``,
-    so event-loop callers run ``cancel()`` in a thread.
+    waiting for its repository lock) or after it exited; both are safe. It
+    blocks for the ``term_grace`` given to ``run_capped``, and on Windows in
+    ``taskkill`` for up to ``_REAP_TIMEOUT``, so event-loop callers run it in
+    a thread.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[bytes] | None = None
+        self._term_grace = 0.0
         self.cancelled = False
 
-    def attach(self, proc: subprocess.Popen[bytes]) -> None:
+    def attach(self, proc: subprocess.Popen[bytes], term_grace: float = 0.0) -> None:
         with self._lock:
             self._proc = proc
+            self._term_grace = term_grace
             kill_now = self.cancelled
         if kill_now:
-            _kill_tree(proc)
+            _stop_tree(proc, term_grace)
 
     def cancel(self) -> None:
         with self._lock:
             self.cancelled = True
             proc = self._proc
+            term_grace = self._term_grace
         if proc is not None:
-            _kill_tree(proc)
+            _stop_tree(proc, term_grace)
 
 
 def run_capped(
@@ -195,13 +225,16 @@ def run_capped(
     stdin: bytes | None = None,
     on_stderr: Callable[[bytes], None] | None = None,
     handle: ProcessHandle | None = None,
+    term_grace: float = 0.0,
 ) -> CmdResult:
     """Run ``argv`` with bounded runtime and bounded stdout (blocking).
 
     ``on_stderr`` sees every stderr chunk on the reader thread, including
     the ones past the retained cap — progress output easily exceeds it and
     the lines that explain a failure come last. ``handle`` receives the
-    process as soon as it exists so a caller can kill it.
+    process as soon as it exists so a caller can kill it. A process stopped
+    early gets ``SIGTERM`` and up to ``term_grace`` seconds before the kill;
+    0 kills it at once.
 
     Raises ``OSError`` when the process cannot be spawned (missing binary,
     missing cwd) — callers translate that into their own error vocabulary.
@@ -219,7 +252,7 @@ def run_capped(
     proc = subprocess.Popen(list(argv), **popen_kwargs)  # type: ignore[call-overload]
     assert proc.stdout is not None and proc.stderr is not None
     if handle is not None:
-        handle.attach(proc)
+        handle.attach(proc, term_grace)
 
     out_chunks: list[bytes] = []
     err_chunks: list[bytes] = []
@@ -283,12 +316,12 @@ def run_capped(
     t_out.join(timeout)
     timed_out = t_out.is_alive()
     if timed_out or state["truncated"]:
-        _kill_tree(proc)
+        _stop_tree(proc, term_grace)
     try:
         proc.wait(timeout=max(0.0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         timed_out = True
-        _kill_tree(proc)
+        _stop_tree(proc, term_grace)
         try:
             proc.wait(timeout=_REAP_TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -344,6 +377,7 @@ async def run_git(
             stdin=stdin,
             on_stderr=on_stderr,
             handle=handle,
+            term_grace=TERM_GRACE,
         )
     except OSError as exc:
         if not os.path.isdir(cwd):

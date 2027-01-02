@@ -12,7 +12,13 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import NoReturn
 
-from mobaide.core.git_exec import NO_PROMPT_ENV, git_binary, git_env, run_capped
+from mobaide.core.git_exec import (
+    NO_PROMPT_ENV,
+    TERM_GRACE,
+    git_binary,
+    git_env,
+    run_capped,
+)
 
 try:
     from mobaide.agent.logging import audit_event, get_logger, log_call
@@ -129,12 +135,15 @@ class WorktreeRemoveError(RuntimeError):
         self.dirty = dirty
 
 
+_SLUG_MAX_WORDS = 10
+
+
 def convert_to_worktree_slug(identifier: str, title: str) -> str:
     """Convert a Linear issue identifier and title into a safe worktree directory name.
 
     Produces a lowercase, dash-separated slug. Non-alphanumeric characters
-    (except dashes) are replaced with dashes. Limited to 10 tokens to keep
-    paths manageable on Windows.
+    (except dashes) are replaced with dashes. Limited to ``_SLUG_MAX_WORDS``
+    tokens to keep paths manageable on Windows.
     """
     slug = f"{identifier} {title}".lower()
     slug = re.sub(r"[^a-z0-9-]", "-", slug)
@@ -142,13 +151,28 @@ def convert_to_worktree_slug(identifier: str, title: str) -> str:
     slug = slug.strip("-")
 
     parts = slug.split("-")
-    if len(parts) > 10:
-        slug = "-".join(parts[:10])
+    if len(parts) > _SLUG_MAX_WORDS:
+        slug = "-".join(parts[:_SLUG_MAX_WORDS])
 
     if not slug:
         slug = re.sub(r"[^a-z0-9-]", "-", identifier.lower())
 
     return slug
+
+
+def _branch_dir_name(branch: str) -> str:
+    """The worktree directory name of a user-named branch.
+
+    An existing directory is reused without a look at its branch, so a name
+    that the slug cuts (more than ``_SLUG_MAX_WORDS`` words, or letters
+    outside ASCII) gets a digest of the whole branch name.
+    """
+    slug = convert_to_worktree_slug("", branch)
+    words = re.findall(r"[a-z0-9]+", branch.lower())
+    if words and len(words) <= _SLUG_MAX_WORDS and branch.isascii():
+        return slug
+    digest = hashlib.sha256(branch.encode()).hexdigest()[:8]
+    return f"{slug or 'branch'}-{digest}"
 
 
 async def create_standard_worktree(
@@ -168,9 +192,8 @@ async def create_standard_worktree(
     A blank ``base_branch`` keeps the default start point.
     """
     branch = branch_name or f"{fallback_prefix}-{uuid.uuid4().hex[:8]}"
-    slug = convert_to_worktree_slug("", branch)
     return await mgr.create_worktree(
-        slug,
+        _branch_dir_name(branch),
         workspace_root,
         branch_name=branch,
         base_branch=(base_branch or "").strip() or None,
@@ -182,7 +205,7 @@ async def _run_git(
 ) -> tuple[int, str, str]:
     """Run a git command and return (returncode, stdout, stderr).
 
-    Goes through :func:`mobaide.core.git_exec.run_capped`, which kills the
+    Goes through :func:`mobaide.core.git_exec.run_capped`, which stops the
     whole process tree on timeout (a stalled ``ssh`` or ``git-remote-https``
     child would otherwise keep the pipes open), with the no-prompt
     environment, so nothing waits on a sign-in dialog nobody sees. A timeout
@@ -201,6 +224,7 @@ async def _run_git(
             timeout=timeout,
             max_bytes=_GIT_MAX_BYTES,
             env=git_env(NO_PROMPT_ENV),
+            term_grace=TERM_GRACE,
         )
     except OSError as exc:
         return (1, "", str(exc))
@@ -827,9 +851,10 @@ class WorktreeManager:
     async def _discard_partial_worktree(
         self, workspace_root: str, wt_dir: str, *, created_branch: str | None,
     ) -> None:
-        """Undo a ``worktree add`` killed on timeout. SIGKILL skips git's own
-        cleanup, and a leftover ``wt_dir`` would be reused half checked out by
-        the next create. ``wt_dir`` did not exist before this create."""
+        """Undo a ``worktree add`` stopped on timeout. git's own cleanup can be
+        cut short or not run at all, and a leftover ``wt_dir`` would be reused
+        half checked out by the next create. ``wt_dir`` did not exist before
+        this create."""
         # git marks a worktree it is still checking out as locked
         # ("initializing"); a locked entry survives remove --force and prune.
         await _run_git("worktree", "unlock", "--", wt_dir, cwd=workspace_root)

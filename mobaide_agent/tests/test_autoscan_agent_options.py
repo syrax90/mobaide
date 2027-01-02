@@ -133,6 +133,9 @@ class _RecordingSessions:
     def __init__(self) -> None:
         self.configs: list = []
 
+    def check_session_limit(self) -> None:
+        pass
+
     async def create_session(self, config):
         self.configs.append(config)
         return type("Session", (), {"pid": 4242})()
