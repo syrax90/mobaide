@@ -208,6 +208,15 @@ class TestBlocks:
         again = check_show_card(_call(check.card["components"], check.card["dataModel"]))
         assert again.card == check.card
 
+    def test_an_accessibility_key_with_quotes_in_its_name_counts_as_the_key(self):
+        """As Gemini models write it in a tool call."""
+        label = {"label": "Passed"}
+
+        check = check_show_card(_call(_changed("mark", **{'"@accessibility"': label})))
+
+        assert check.errors == ()
+        assert check.card == check_show_card(_call(_changed("mark", **{"@accessibility": label}))).card
+
     def test_a_card_without_start_values_has_an_empty_data_model(self):
         check = check_show_card(_call())
 
@@ -1213,6 +1222,18 @@ class TestServer:
         _, listed = [json.loads(line) for line in output.getvalue().splitlines()]
         [tool] = listed["result"]["tools"]
         assert tool["description"] == description
+
+    @pytest.mark.parametrize(("name", "opened"), [("antigravity-client", True), ("claude-code", False)])
+    def test_antigravity_is_told_that_a_component_takes_more_fields(self, name, opened):
+        """It checks the input by the schema, which cannot name ``@accessibility``,
+        and would refuse each card that has one."""
+        reply = server.handle(_request(1, "tools/list"), server.Client(name))
+
+        assert reply is not None
+        [tool] = reply["result"]["tools"]
+        component = tool["inputSchema"]["properties"]["card"]["properties"]["components"]["items"]
+        assert component.pop("additionalProperties", None) is (True if opened else None)
+        assert tool["inputSchema"] == guide.input_schema()
         assert {**tool, "description": ""} == {**guide.tool_definition(), "description": ""}
 
     def test_a_valid_card_is_accepted(self):

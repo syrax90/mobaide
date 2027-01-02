@@ -38,7 +38,9 @@ INSTRUCTIONS = (
 )
 # The MCP client name of Antigravity. It loads the tool at the start, as the
 # tool asks, and puts the instructions in a file that its model then reads
-# before the first card: a step in the chat that tells it nothing new.
+# before the first card: a step in the chat that tells it nothing new. It checks
+# the input itself and refuses a field that the schema does not name, like
+# ``@accessibility``, unless the schema says that the object is open.
 ANTIGRAVITY_CLIENT = "antigravity-client"
 # The MCP client name of Junie. It gives its model no instructions of a server,
 # so what it needs to know is in the description.
@@ -147,8 +149,11 @@ def handle(message: Any, client: Client | None = None) -> dict[str, Any] | None:
         elif method == "ping":
             result = {}
         elif method == "tools/list":
-            junie = client.name == JUNIE_CLIENT
-            result = {"tools": [tool_definition(JUNIE_DESCRIPTION if junie else DESCRIPTION)]}
+            tool = tool_definition(
+                JUNIE_DESCRIPTION if client.name == JUNIE_CLIENT else DESCRIPTION,
+                open_components=client.name == ANTIGRAVITY_CLIENT,
+            )
+            result = {"tools": [tool]}
         elif method == "tools/call":
             result = _call_tool(params)
         else:

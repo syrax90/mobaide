@@ -43,6 +43,9 @@ from .models import (
 )
 
 _CARD_FIELDS = ("components", "dataModel")
+_ACCESSIBILITY = "@accessibility"
+# Gemini models often write the quotes of this key as a part of its name.
+_QUOTED_ACCESSIBILITY = f'"{_ACCESSIBILITY}"'
 # A2UI function calls: ``{"@call": ...}`` in v1.0 (``{"call": ...}`` before
 # it), and ``functionCall`` in a Button action.
 _FUNCTION_KEYS = frozenset({"@call", "call", "functionCall"})
@@ -262,6 +265,11 @@ def _check_component(item: Any, index: int, errors: _Errors) -> Block | None:
     if not isinstance(item, dict):
         errors.add(where, "must be an object")
         return None
+    if _QUOTED_ACCESSIBILITY in item and _ACCESSIBILITY not in item:
+        item = {
+            _ACCESSIBILITY if key == _QUOTED_ACCESSIBILITY else key: value
+            for key, value in item.items()
+        }
     valid = True
     ident = item.get("id")
     if isinstance(ident, str) and is_name(ident):
