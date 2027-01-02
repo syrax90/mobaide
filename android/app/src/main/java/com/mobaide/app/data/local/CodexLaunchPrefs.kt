@@ -20,8 +20,6 @@ data class CodexLaunchPrefs(
     val reasoningEffort: String = "high",
     // The classic terminal instead of the chat view. Older blobs decode to off.
     val terminalUi: Boolean = false,
-    // Chat only: rich-answer cards (beta). Older blobs decode to off.
-    val richAnswers: Boolean = false,
 )
 
 /**

@@ -60,27 +60,32 @@ internal class CardTopHold(private val listState: LazyListState, density: Densit
     /** Runs with the timeline: gives the space back when it is out of view, or when the timeline moves anyway. */
     suspend fun followLayout() {
         var last = listState.layoutInfo
+        var moved = false
         snapshotFlow { listState.layoutInfo to listState.isScrollInProgress }.collect { (layout, scrolling) ->
             // The keyboard, a rotation or a new row.
-            if (layout.viewportSize != last.viewportSize || layout.totalItemsCount != last.totalItemsCount) {
+            moved = moved || layout.viewportSize != last.viewportSize || layout.totalItemsCount != last.totalItemsCount
+            last = layout
+            // Only space that is in view may go at once: the place of the list counts on the rest.
+            if (scrolling || !trim()) return@collect
+            if (moved) {
                 spaceBelow = 0
                 spaceAbove = 0
-            } else if (!scrolling) {
-                trim()
+                moved = false
             }
-            last = layout
         }
     }
 
-    private fun trim() {
+    /** False while another change waits for its layout. */
+    private fun trim(): Boolean {
         val layout = listState.layoutInfo
-        val newest = layout.visibleItemsInfo.firstOrNull() ?: return
-        // Another change waits for its layout.
-        if (layout.spaceBelow != spaceBelow) return
+        if (layout.spaceBelow != spaceBelow) return false
+        val newest = layout.visibleItemsInfo.firstOrNull() ?: return true
         val inView = if (newest.index == 0) (spaceBelow + newest.offset).coerceIn(0, spaceBelow) else 0
-        if (inView == spaceBelow) return
-        listState.requestScrollToItem(newest.index, inView - spaceBelow - newest.offset)
-        spaceBelow = inView
+        if (inView != spaceBelow) {
+            listState.requestScrollToItem(newest.index, inView - spaceBelow - newest.offset)
+            spaceBelow = inView
+        }
+        return true
     }
 
     val contentPadding: PaddingValues = object : PaddingValues by PaddingValues(horizontal = horizontal) {

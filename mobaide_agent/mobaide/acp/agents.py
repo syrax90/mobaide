@@ -38,13 +38,15 @@ from mobaide.core.claude_launcher import (
     is_npm_global_shim,
 )
 from mobaide.core.hook_settings import HOOK_TOKEN_ENV
-from mobaide.core.copilot_launcher import copilot_fusion_args
+from mobaide.core.copilot_launcher import COPILOT_STDIO_MCP_MIN_VERSION, copilot_fusion_args
 from mobaide.core.host_path import which_first
-from mobaide.core.pi_launcher import PI_CODE_MODE_ARGS
+from mobaide.core.opencode_launcher import DIRECT_MCP_MIN_VERSION, with_direct_mcp_server
+from mobaide.core.pi_launcher import PI_CODE_MODE_ARGS, PI_MCP_MIN_VERSION
 from mobaide.core.cli_launcher import (
     WINDOWS_NO_WINDOW,
     CliBinaryNotFoundError,
     LaunchTarget,
+    checked_version,
     outdated_version,
     posix_npm_fallbacks,
     prepend_path_dir,
@@ -54,7 +56,10 @@ from mobaide.core.cli_launcher import (
 )
 from mobaide.core.workspaces_config import WorkspaceConfig
 
-from . import codex_bridge, pi_bridge
+from . import codex_bridge, junie_transcript, pi_bridge
+from .cards import forms as card_forms
+from .cards.leftovers import remove_card_folder, remove_stale_card_folders
+from .cards.lend import CardStart, copilot_allow_args
 from .claude_transcript import claude_projects_dir, keep_fork_code_mode
 from . import normalize as nz
 from .install import INSTALL_POOL, PROBE_POOL, AdapterInstaller, NpmAdapter
@@ -269,6 +274,11 @@ class ConfigIntent:
     required: bool = False
 
 
+# How one start of an agent gets the card tool, from the tool's ``mcpServers``
+# entry and the environment of the process.
+CardStarter = Callable[[dict[str, Any], dict[str, str]], CardStart | None]
+
+
 @dataclass
 class ChatLaunchPlan:
     argv: list[str]
@@ -384,6 +394,25 @@ class ChatLaunchPlan:
     # create time (``SessionConfig.rich_answers``), for an agent whose spec
     # has ``rich_answers``.
     rich_answers: bool = False
+    # How the agent reports a ``show_card`` call and asks to run one; None
+    # for an agent whose calls are not known.
+    card_form: card_forms.CardForm | None = None
+    # Start arguments that let the agent run the lent tool without asking, for
+    # the name of its server.
+    card_args: Callable[[str], list[str]] | None = None
+    # Blocking, asked at each start. It answers None when this version or the
+    # user's own settings cannot take the card tool: the chat then starts
+    # without cards. Unset for an agent that takes every server of
+    # ``mcpServers`` as it is.
+    card_start: CardStarter | None = field(default=None, repr=False)
+    # Blocking; removes what the agent keeps on disk of the lent server, by
+    # the server's name, once the chat closed.
+    card_cleanup: Callable[[str], None] | None = field(default=None, repr=False)
+    # Blocking; the card calls of a stored conversation by tool call id, from
+    # the agent's own files: for an agent that replays a call without its input.
+    stored_cards: Callable[[str], dict[str, card_forms.CardCall]] | None = field(
+        default=None, repr=False
+    )
     # The agent takes the Agent SDK's ``allowedTools`` (claude-agent-acp): a
     # tool that Mobaide lends is named there, so the agent runs it without
     # asking. A deny or ask rule in the user's own settings still wins.
@@ -421,6 +450,11 @@ class ChatAgentSpec(Protocol):
 
     async def catalog_plan(self) -> ChatLaunchPlan:
         """A launch for listing stored sessions: no workspace, no options."""
+        ...
+
+    def sweep_leftovers(self) -> None:
+        """Remove what chats of an earlier run left in the agent's own folders.
+        Called once, before the PC agent starts a chat. Blocking."""
         ...
 
 
@@ -879,6 +913,22 @@ class _Resolution:
     pinned: bool = False
 
 
+def _cli_version(
+    launcher: Any, env: Mapping[str, str], minimum: tuple[int, int, int]
+) -> tuple[int, int, int] | None:
+    """The version of the CLI that ``launcher`` finds (see
+    :func:`checked_version`). Blocking."""
+    try:
+        return checked_version(launcher.resolve_binary(), env, minimum)
+    except CliBinaryNotFoundError:
+        return None
+
+
+def _no_cards(_server: dict[str, Any], _env: dict[str, str]) -> None:
+    """``card_start`` of a command that the operator set, for an agent whose
+    way to take the card tool depends on a version that is not known then."""
+
+
 class _ChatSpecBase:
     """What every agent spec shares: the operator override
     (``command_env``) and the fake agent in test mode come before the
@@ -923,6 +973,9 @@ class _ChatSpecBase:
         return self.command() == fake_agent_argv(self.fake_flavor)
 
     def check_ready(self) -> None:
+        return None
+
+    def sweep_leftovers(self) -> None:
         return None
 
 
@@ -1145,6 +1198,7 @@ class ClaudeChatSpec(_AdapterSpec):
             ),
             subagents=True,
             fork_at_answer=True,
+            card_form=card_forms.CLAUDE,
             sdk_allowed_tools=True,
         )
 
@@ -1263,6 +1317,7 @@ class CodexChatSpec(_AdapterSpec):
             subagents=True,
             fork_at_answer=True,
             fork_aside=True,
+            card_form=card_forms.CODEX,
             error_hints=CODEX_ERROR_HINTS,
         )
 
@@ -1334,6 +1389,7 @@ class AntigravityChatSpec(_ChatSpecBase):
     kind = "antigravity"
     display_name = "Antigravity"
     lists_all_folders = True
+    rich_answers = True
     command_env = ANTIGRAVITY_ACP_COMMAND_ENV
     fake_flavor = "antigravity"
 
@@ -1483,7 +1539,15 @@ class AntigravityChatSpec(_ChatSpecBase):
             key_env_fallback=use != "auto_scan",
             wakes_after_turn=True,
             steer_by_prompt=True,
+            card_form=card_forms.ANTIGRAVITY,
+            card_cleanup=(
+                None if fake else functools.partial(remove_card_folder, self._app_data_dir)
+            ),
         )
+
+    def sweep_leftovers(self) -> None:
+        if self._fixed_command() != fake_agent_argv(self.fake_flavor):
+            remove_stale_card_folders(self._app_data_dir)
 
     def _agy_identity_path(self) -> str | None:
         identity = self._agy_identity()
@@ -1503,6 +1567,7 @@ class OpenCodeChatSpec(_ChatSpecBase):
     kind = "opencode"
     display_name = "OpenCode"
     supports_code_mode = True
+    rich_answers = True
     command_env = OPENCODE_ACP_COMMAND_ENV
     fake_flavor = "opencode"
 
@@ -1537,9 +1602,30 @@ class OpenCodeChatSpec(_ChatSpecBase):
         home = os.path.expanduser("~")
         return ChatLaunchPlan(argv=self._argv(), env=dict(os.environ), cwd=home, process_cwd=home)
 
+    def _card_start(self, server: dict[str, Any], env: dict[str, str]) -> CardStart | None:
+        version = _cli_version(self._launcher, env, DIRECT_MCP_MIN_VERSION)
+        if version is None:
+            return None
+        if version[0] == 1:
+            # OpenCode 1 has no Code Mode: its model sees every MCP tool. A
+            # preview build says 0.0.0, which can be either: no cards.
+            return CardStart(env)
+        return self._inline_card_start(server, env) if version >= DIRECT_MCP_MIN_VERSION else None
+
+    @staticmethod
+    def _inline_card_start(server: dict[str, Any], env: dict[str, str]) -> CardStart | None:
+        """OpenCode 2 runs the tools of a ``session/new`` server inside a Code
+        Mode script, which hides the card: the inline config can say no."""
+        inline = with_direct_mcp_server(env, server["name"], [server["command"], *server["args"]])
+        return CardStart(inline, named=False) if inline is not None else None
+
     async def prepare(self, target: LaunchTarget, options: OpenCodeOptions) -> ChatLaunchPlan:
         # Before the launcher can create a worktree.
         argv = self._argv()
+        if argv == fake_agent_argv(self.fake_flavor):
+            card_start: CardStarter = self._inline_card_start
+        else:
+            card_start = self._card_start if self._fixed_command() is None else _no_cards
         cwd = await self._launcher.resolve_cwd(target, options)
         env = self._launcher.build_env(target)
         await self._launcher.apply_code_mode(env, options)
@@ -1555,6 +1641,8 @@ class OpenCodeChatSpec(_ChatSpecBase):
             # ignore the key.
             client_meta=OPENCODE_CLIENT_META,
             wakes_after_turn=True,
+            card_form=card_forms.OPENCODE,
+            card_start=card_start,
         )
 
 
@@ -1570,6 +1658,7 @@ class CopilotChatSpec(_ChatSpecBase):
 
     kind = "copilot"
     display_name = "GitHub Copilot"
+    rich_answers = True
     command_env = COPILOT_ACP_COMMAND_ENV
     fake_flavor = "copilot"
 
@@ -1613,13 +1702,22 @@ class CopilotChatSpec(_ChatSpecBase):
             prepend_path_dir(env, os.path.dirname(copilot_bin))
         return ChatLaunchPlan(argv=self._argv(), env=env, cwd=home, process_cwd=home)
 
+    def _card_start(self, _server: dict[str, Any], env: dict[str, str]) -> CardStart | None:
+        """A version that cannot be read gets the server: an older Copilot
+        only drops it."""
+        version = _cli_version(self._launcher, env, COPILOT_STDIO_MCP_MIN_VERSION)
+        too_old = version is not None and version < COPILOT_STDIO_MCP_MIN_VERSION
+        return None if too_old else CardStart(env)
+
     async def prepare(self, target: LaunchTarget, options: CopilotOptions) -> ChatLaunchPlan:
         # Before the launcher can create a worktree.
         argv = self._argv()
         fake = argv == fake_agent_argv(self.fake_flavor)
         env = self._launcher.build_env(target)
         error_text_hints: dict[str, str] = {}
-        if self._fixed_command() is None:
+        # A command the operator set gets no flags of ours.
+        own = self._fixed_command() is None
+        if own:
             if options.sandbox:
                 # Copilot 1.0.103+ honours it in ACP, also on session/load. The
                 # sandbox grants the session/new folder, not the process cwd.
@@ -1652,6 +1750,9 @@ class CopilotChatSpec(_ChatSpecBase):
             ),
             client_meta=COPILOT_CLIENT_META if options.auto_scan else COPILOT_USER_CLIENT_META,
             wakes_after_turn=True,
+            card_form=card_forms.COPILOT,
+            card_args=copilot_allow_args if own or fake else None,
+            card_start=self._card_start if own else None,
             error_text_hints=error_text_hints,
         )
 
@@ -1671,6 +1772,7 @@ class CursorChatSpec(_ChatSpecBase):
 
     kind = "cursor"
     display_name = "Cursor"
+    rich_answers = True
     command_env = CURSOR_ACP_COMMAND_ENV
     fake_flavor = "cursor"
 
@@ -1744,6 +1846,7 @@ class CursorChatSpec(_ChatSpecBase):
             auto_approve=options.force and fixed,
             client_meta=CURSOR_CLIENT_META,
             markdown_titles=True,
+            card_form=card_forms.CURSOR,
             # Cursor reads the top-level key too; with it a prompt waits for
             # its background subagents.
             subagents=True,
@@ -1760,6 +1863,7 @@ class JunieChatSpec(_ChatSpecBase):
 
     kind = "junie"
     display_name = "Junie"
+    rich_answers = True
     command_env = JUNIE_ACP_COMMAND_ENV
     fake_flavor = "junie"
     lists_real_folder = True
@@ -1838,6 +1942,8 @@ class JunieChatSpec(_ChatSpecBase):
             # Junie's own Brave mode still asks before it implements a plan.
             decision_tool_prefixes=(JUNIE_PLAN_REVIEW_PREFIX,),
             restore_skip_option_ids=(JUNIE_BRAVE_OPTION,),
+            card_form=card_forms.JUNIE,
+            stored_cards=functools.partial(junie_transcript.stored_card_calls, junie_home(env)),
         )
 
 
@@ -1855,6 +1961,7 @@ class PiChatSpec(_ChatSpecBase):
     kind = "pi"
     display_name = "Pi"
     supports_code_mode = True
+    rich_answers = True
     command_env = PI_ACP_COMMAND_ENV
     fake_flavor = "pi"
 
@@ -1916,12 +2023,18 @@ class PiChatSpec(_ChatSpecBase):
             min_close_grace=PI_CLOSE_GRACE,
         )
 
+    def _card_start(self, _server: dict[str, Any], env: dict[str, str]) -> CardStart | None:
+        """The bridge hands the server on to Pi with an extension."""
+        version = _cli_version(self._launcher, env, PI_MCP_MIN_VERSION)
+        return CardStart(env) if version is not None and version >= PI_MCP_MIN_VERSION else None
+
     async def prepare(self, target: LaunchTarget, options: PiOptions) -> ChatLaunchPlan:
         # Before the launcher can create a worktree.
         argv = self._argv()
         fake = argv == fake_agent_argv(self.fake_flavor)
         env = self._launcher.build_env(target)
-        if options.code_mode and self._fixed_command() is None:
+        own = self._fixed_command() is None
+        if options.code_mode and own:
             # Before the worktree, like the missing-binary check.
             await self._launcher.check_code_mode_version(env)
             # The bridge passes these on to every ``pi`` session it starts,
@@ -1944,6 +2057,8 @@ class PiChatSpec(_ChatSpecBase):
             sign_in=pi_sign_in_methods(None if fake else self._pi_bin(), env, fake=fake),
             sign_in_prompt=PI_SIGN_IN_PROMPT,
             min_close_grace=PI_CLOSE_GRACE,
+            card_form=card_forms.PI,
+            card_start=None if fake else self._card_start if own else _no_cards,
         )
 
 

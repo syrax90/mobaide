@@ -157,6 +157,7 @@ const NO_PREFS: LaunchPrefs = {
   cursor: null,
   junie: null,
   pi: null,
+  richAnswers: {},
   lastWorkspaceName: null,
 };
 
@@ -174,7 +175,6 @@ const CLAUDE_AT_DEFAULTS = {
   focusMode: true,
   terminalUi: false,
   codeMode: false,
-  richAnswers: false,
 };
 
 const workspace = (name: string): WorkspaceInfo =>
@@ -831,9 +831,12 @@ describe('NewSession — Rich answers', () => {
     protocol_versions: [8],
     min_client_version: 1,
     capabilities: {
-      cli: { claude: { available: true } },
+      cli: { claude: { available: true }, cursor: { available: true } },
       git: { worktree_base: true },
-      chat: { claude: { resume: true, rich_answers: true } },
+      chat: {
+        claude: { resume: true, rich_answers: true },
+        cursor: { resume: true, rich_answers: true },
+      },
     },
   };
 
@@ -848,11 +851,11 @@ describe('NewSession — Rich answers', () => {
     });
   }
 
-  it('sends rich_answers with a chat launch the user turned it on for, and remembers the choice', async () => {
+  it.each(['claude', 'cursor'])('sends rich_answers with a %s chat the user turned it on for, and remembers the choice', async (kind) => {
     api.capabilities = RICH_AGENT;
     seedServerInfo(true);
 
-    await renderWizard('?step=config&mode=claude&workspace=alpha');
+    await renderWizard(`?step=config&mode=${kind}&workspace=alpha`);
     fireEvent.click(await screen.findByLabelText('Rich answers (beta)'));
     fireEvent.click(screen.getByRole('button', { name: 'Create session' }));
 
@@ -860,13 +863,13 @@ describe('NewSession — Rich answers', () => {
       expect(currentPath()).toBe('/agents/agent-1/sessions/s-new');
     });
     expect(api.requests[0]).toMatchObject({ ui: 'chat', rich_answers: true });
-    expect(persistedPrefs().claude).toMatchObject({ richAnswers: true });
+    expect(persistedPrefs().richAnswers).toEqual({ [kind]: true });
   });
 
   it('offers nothing and sends no field while the central server turns cards off', async () => {
     api.capabilities = RICH_AGENT;
     seedServerInfo(false);
-    await seedPrefs({ claude: { ...CLAUDE_AT_DEFAULTS, richAnswers: true } });
+    await seedPrefs({ claude: CLAUDE_AT_DEFAULTS, richAnswers: { claude: true } });
 
     await renderWizard('?step=config&mode=claude&workspace=alpha');
     // Shown once the agent's chat capability is in: the probe has answered.

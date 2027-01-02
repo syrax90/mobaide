@@ -908,9 +908,6 @@ private struct CreateSessionContent: View {
             usesChat: model.claudeUsesChat,
             unavailableReason: model.chatUnavailableReason
         )
-        if model.claudeOffersRichAnswers {
-            RichAnswersSection(isOn: $model.claudeRichAnswers)
-        }
         Section(header: PixelSectionHeader("Claude")) {
             claudeModelAndEffortPickers(
                 claudeModel: $model.claudeModel,
@@ -978,6 +975,8 @@ private struct CreateSessionContent: View {
 
     /// "Open sessions in" for a normal agent session: Chat is `terminalUI`
     /// off. Placed first, so choosing a view never moves the chooser itself.
+    /// "Rich answers (beta)" follows it when the session's chat can have cards.
+    @ViewBuilder
     private func sessionViewSection(
         _ terminalUI: Binding<Bool>,
         usesChat: Bool,
@@ -988,6 +987,12 @@ private struct CreateSessionContent: View {
             chatUnavailableReason: unavailableReason,
             onChoose: { terminalUI.wrappedValue = !$0 }
         )
+        if let mode = model.mode, model.offersRichAnswers(mode) {
+            RichAnswersSection(isOn: Binding(
+                get: { model.richAnswersOn(mode) },
+                set: { model.setRichAnswers($0, for: mode) }
+            ))
+        }
     }
 
     /// "Code Mode": the agent writes JavaScript that makes several tool calls in one step.
@@ -1092,9 +1097,6 @@ private struct CreateSessionContent: View {
             usesChat: model.codexUsesChat,
             unavailableReason: model.codexChatUnavailableReason
         )
-        if model.codexOffersRichAnswers {
-            RichAnswersSection(isOn: $model.codexRichAnswers)
-        }
         // Sandbox and approval live under Advanced, so the preset rows show
         // which one the current pair matches (none for a hand-picked pair).
         Section {

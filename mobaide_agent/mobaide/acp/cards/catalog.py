@@ -11,6 +11,8 @@ A2UI_VERSION = "1.0"
 # Opaque, as A2UI asks of a catalog id: it names this catalog, nothing more.
 CATALOG_ID = "mobaide.com:cards.v1"
 TOOL_NAME = "show_card"
+# The keys of the tool input.
+INPUT_FIELDS = ("title", "card", "text")
 # A2UI draws the component with this id first.
 ROOT_ID = "root"
 

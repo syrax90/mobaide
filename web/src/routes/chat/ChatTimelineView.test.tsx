@@ -59,19 +59,40 @@ function renderTimeline() {
   render(<ChatTimelineView model={model} kindLabel="Claude Code" onRestart={() => undefined} />);
   const scroller = screen.getByRole('region', { name: 'Conversation' });
   let height = 500;
-  let top = CONTENT_HEIGHT - height;
+  let contentHeight = CONTENT_HEIGHT;
+  let top = contentHeight - height;
   Object.defineProperties(scroller, {
-    scrollHeight: { get: () => CONTENT_HEIGHT },
+    scrollHeight: { get: () => contentHeight },
     clientHeight: { get: () => height },
     scrollTop: {
       get: () => top,
       set: (next: number) => {
-        top = Math.min(next, CONTENT_HEIGHT - height);
+        top = Math.min(next, contentHeight - height);
       },
     },
   });
+  const content = scroller.firstElementChild;
+  if (content === null) throw new Error('the timeline has no content element');
   return {
     scroller,
+    addItem: (id: string) => {
+      act(() => {
+        model.store.setState(({ timeline }) => ({
+          timeline: {
+            ...timeline,
+            loaded: true,
+            items: [...timeline.items, { id, type: 'user', text: 'Pick', attachments: [], at: null }],
+          },
+        }));
+      });
+    },
+    /** A row takes its real height, or the user opens a card. */
+    growContent: (by: number) => {
+      contentHeight += by;
+      act(() => {
+        FakeResizeObserver.resized(content);
+      });
+    },
     /** A card in the dock below takes height from the timeline; its content keeps its size. */
     growDock: (by: number) => {
       height -= by;
@@ -105,5 +126,31 @@ describe('ChatTimelineView when the dock below it grows', () => {
     growDock(200);
 
     expect(scroller.scrollTop).toBe(400);
+  });
+});
+
+describe('ChatTimelineView when its content grows just after a press in the list', () => {
+  it('follows a new item, whose row gets its real height only after it is added', () => {
+    const { scroller, addItem, growContent } = renderTimeline();
+
+    fireEvent.pointerDown(scroller);
+    addItem('u:1');
+    growContent(150);
+    addItem('u:2');
+    growContent(300);
+
+    expect(scroller.scrollTop).toBe(CONTENT_HEIGHT + 450 - 500);
+    expect(screen.queryByRole('button', { name: 'Jump to latest' })).toBeNull();
+  });
+
+  it('leaves a card that the user opened where it is, also when an item came before it', () => {
+    const { scroller, addItem, growContent } = renderTimeline();
+
+    // The focus view hides some items: nothing grows for this one.
+    addItem('u:1');
+    fireEvent.pointerDown(scroller);
+    growContent(300);
+
+    expect(scroller.scrollTop).toBe(CONTENT_HEIGHT - 500);
   });
 });

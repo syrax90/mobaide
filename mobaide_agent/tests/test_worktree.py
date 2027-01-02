@@ -61,7 +61,7 @@ class TestCreateStandardWorktree:
     """The helper both ``ClaudeLauncher`` (Standard) and ``SessionManager``
     (Terminal) reuse: derive a slug + default a blank branch, then delegate to
     ``mgr.create_worktree(slug, workspace_root, branch_name=branch)``. The manager
-    is mocked so no real ``git`` runs."""
+    is mocked, except where the test needs the folder that git really made."""
 
     @staticmethod
     def _mock_mgr(result_path: str = "/repo/wt") -> AsyncMock:
@@ -102,6 +102,36 @@ class TestCreateStandardWorktree:
 
         branches = [c.kwargs["branch_name"] for c in mgr.create_worktree.await_args_list]
         assert branches[0] != branches[1]
+
+    @requires_git
+    async def test_branches_with_one_slug_open_in_their_own_worktrees(self, tmp_path):
+        # The slug alone is the same for each pair, and empty for the last one.
+        branches = [
+            "feature/improve-the-login-page-on-android-and-ios-part-1",
+            "feature/improve-the-login-page-on-android-and-ios-part-2",
+            "fix/登录",
+            "fix/注册",
+            "feature/x",
+            "feature-x",
+            "исправить-логин",
+        ]
+        repo = init_repo(str(tmp_path / "project"))
+        manager = WorktreeManager(
+            worktrees_dir=str(tmp_path / "worktrees"),
+            branch_prefix="feature/mobaide",
+            main_branch="main",
+        )
+
+        checked_out = []
+        for branch in branches:
+            result = await create_standard_worktree(manager, repo, branch)
+            head = subprocess.run(
+                ["git", "symbolic-ref", "HEAD"],
+                cwd=result.path, capture_output=True, encoding="utf-8",
+            )
+            checked_out.append(head.stdout.strip().removeprefix("refs/heads/"))
+
+        assert checked_out == branches
 
 
 # -- WorktreeManager --

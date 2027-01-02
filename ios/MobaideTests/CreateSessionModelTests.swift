@@ -353,13 +353,25 @@ final class CreateSessionModelTests: XCTestCase {
         }
     }
 
-    /// `refreshCliAvailability` against an agent whose Claude Code and Codex chat
-    /// sessions can add cards for the kinds in `cardKinds`.
+    /// Each agent kind with a chat view: its mode, its wire kind and its "Terminal" choice.
+    private let chatKinds: [(mode: CreateSessionModel.Mode, kind: String, terminalUI: ReferenceWritableKeyPath<CreateSessionModel, Bool>)] = [
+        (.standard, "claude", \.terminalUI),
+        (.codex, "codex", \.codexTerminalUI),
+        (.antigravity, "antigravity", \.antigravityTerminalUI),
+        (.opencode, "opencode", \.opencodeTerminalUI),
+        (.copilot, "copilot", \.copilotTerminalUI),
+        (.cursor, "cursor", \.cursorTerminalUI),
+        (.junie, "junie", \.junieTerminalUI),
+        (.pi, "pi", \.piTerminalUI),
+    ]
+
+    /// `refreshCliAvailability` against an agent that runs every chat kind, and
+    /// whose chats can add cards for the kinds in `cardKinds`.
     private func richAnswersModel(
         cardKinds: Set<String>,
         serverVersion: (@Sendable () async throws -> VersionInfoResponse)?
     ) async -> CreateSessionModel {
-        let chat = ["claude", "codex"]
+        let chat = chatKinds.map(\.kind)
             .map { #""\#($0)":{"resume":true,"rich_answers":\#(cardKinds.contains($0))}"# }
             .joined(separator: ",")
         StubURLProtocol.reset()
@@ -378,90 +390,103 @@ final class CreateSessionModelTests: XCTestCase {
         return Set(try XCTUnwrap(object).keys)
     }
 
-    func testRichAnswersReachTheRequestOnlyWhenTheChatSessionOffersThemAndTheToggleIsOn() async throws {
-        let model = await richAnswersModel(cardKinds: ["claude", "codex"], serverVersion: centralVersion(richAnswers: true))
+    func testRichAnswersReachTheRequestOfEachChatAgentOnlyWhenOfferedAndOn() async throws {
+        let model = await richAnswersModel(
+            cardKinds: Set(chatKinds.map(\.kind)), serverVersion: centralVersion(richAnswers: true)
+        )
         let stored = ChatStoredSession(session_id: "external-1", cwd: "/srv/p", title: nil, updated_at: nil, open_session_id: nil)
-        XCTAssertTrue(model.claudeOffersRichAnswers)
-        XCTAssertTrue(model.codexOffersRichAnswers)
 
-        let untouched = try XCTUnwrap(model.buildRequest(mode: .standard))
-        XCTAssertNil(untouched.rich_answers)
-        XCTAssertFalse(try wireKeys(untouched).contains("rich_answers"), "off is never sent, not even as false")
+        for (mode, kind, terminalUI) in chatKinds {
+            model.mode = mode
+            XCTAssertTrue(model.offersRichAnswers(mode), kind)
+            XCTAssertFalse(model.richAnswersOn(mode), "\(kind) is off until the user turns it on")
+            let untouched = try XCTUnwrap(model.buildRequest(mode: mode), kind)
+            XCTAssertFalse(try wireKeys(untouched).contains("rich_answers"), "\(kind): off is never sent, not even as false")
+            XCTAssertNil(model.continueRequest(for: stored).rich_answers, kind)
 
-        model.claudeRichAnswers = true
-        model.codexRichAnswers = true
+            model.setRichAnswers(true, for: mode)
 
-        XCTAssertEqual(try XCTUnwrap(model.buildRequest(mode: .standard)).rich_answers, true)
-        XCTAssertEqual(try XCTUnwrap(model.buildRequest(mode: .codex)).rich_answers, true)
-        model.mode = .standard
-        XCTAssertEqual(model.continueRequest(for: stored).rich_answers, true)
-        model.mode = .codex
-        XCTAssertEqual(model.continueRequest(for: stored).rich_answers, true)
+            XCTAssertEqual(try XCTUnwrap(model.buildRequest(mode: mode), kind).rich_answers, true, kind)
+            XCTAssertEqual(model.continueRequest(for: stored).rich_answers, true, kind)
+            XCTAssertEqual(
+                chatKinds.filter { model.richAnswersOn($0.mode) }.map(\.kind), [kind], "the choice is for \(kind) alone"
+            )
 
-        model.terminalUI = true
-        model.codexTerminalUI = true
+            model[keyPath: terminalUI] = true
 
-        XCTAssertFalse(model.claudeOffersRichAnswers)
-        XCTAssertFalse(model.codexOffersRichAnswers)
-        XCTAssertNil(try XCTUnwrap(model.buildRequest(mode: .standard)).rich_answers, "a terminal session gets no cards")
-        XCTAssertNil(try XCTUnwrap(model.buildRequest(mode: .codex)).rich_answers)
-    }
-
-    func testRichAnswersNeedTheCentralSwitchAndTheAgentKind() async throws {
-        let cases: [(String, CreateSessionModel, claude: Bool, codex: Bool)] = [
-            ("the central switch is off", await richAnswersModel(
-                cardKinds: ["claude", "codex"], serverVersion: centralVersion(richAnswers: false)
-            ), false, false),
-            ("the central server did not answer", await richAnswersModel(
-                cardKinds: ["claude", "codex"], serverVersion: { throw CentralDown() }
-            ), false, false),
-            ("no central server to ask", await richAnswersModel(cardKinds: ["claude", "codex"], serverVersion: nil), false, false),
-            ("the agent offers cards for Claude Code only", await richAnswersModel(
-                cardKinds: ["claude"], serverVersion: centralVersion(richAnswers: true)
-            ), true, false),
-        ]
-
-        for (name, model, claude, codex) in cases {
-            model.claudeRichAnswers = true
-            model.codexRichAnswers = true
-
-            XCTAssertEqual(model.claudeOffersRichAnswers, claude, name)
-            XCTAssertEqual(model.codexOffersRichAnswers, codex, name)
-            XCTAssertEqual(try XCTUnwrap(model.buildRequest(mode: .standard)).rich_answers, claude ? true : nil, name)
-            XCTAssertEqual(try XCTUnwrap(model.buildRequest(mode: .codex)).rich_answers, codex ? true : nil, name)
+            XCTAssertFalse(model.offersRichAnswers(mode), kind)
+            XCTAssertNil(
+                try XCTUnwrap(model.buildRequest(mode: mode), kind).rich_answers, "a \(kind) terminal session gets no cards"
+            )
+            model.setRichAnswers(false, for: mode)
         }
     }
 
-    func testCreateRemembersTheRichAnswersToggleOfClaudeCodeAndOfCodex() async throws {
+    func testRichAnswersNeedTheCentralSwitchAndTheCapabilityOfTheAgentKind() async throws {
+        let all = Set(chatKinds.map(\.kind))
+        let cases: [(String, CreateSessionModel, offered: Set<String>)] = [
+            ("the central switch is off", await richAnswersModel(
+                cardKinds: all, serverVersion: centralVersion(richAnswers: false)
+            ), []),
+            ("the central server did not answer", await richAnswersModel(
+                cardKinds: all, serverVersion: { throw CentralDown() }
+            ), []),
+            ("no central server to ask", await richAnswersModel(cardKinds: all, serverVersion: nil), []),
+            ("the agent reports cards for Cursor only", await richAnswersModel(
+                cardKinds: ["cursor"], serverVersion: centralVersion(richAnswers: true)
+            ), ["cursor"]),
+            ("an older agent reports no cards", await richAnswersModel(
+                cardKinds: [], serverVersion: centralVersion(richAnswers: true)
+            ), []),
+        ]
+
+        for (name, model, offered) in cases {
+            for (mode, kind, _) in chatKinds {
+                model.setRichAnswers(true, for: mode)
+
+                XCTAssertEqual(model.offersRichAnswers(mode), offered.contains(kind), "\(name): \(kind)")
+                XCTAssertEqual(
+                    try XCTUnwrap(model.buildRequest(mode: mode)).rich_answers,
+                    offered.contains(kind) ? true : nil, "\(name): \(kind)"
+                )
+            }
+        }
+    }
+
+    func testAutoScanAndShellNeverOfferRichAnswers() async {
+        let model = await richAnswersModel(
+            cardKinds: Set(chatKinds.map(\.kind)), serverVersion: centralVersion(richAnswers: true)
+        )
+
+        for mode in [CreateSessionModel.Mode.autoScan, .shell, .custom("0123456789ab")] {
+            model.setRichAnswers(true, for: mode)
+
+            XCTAssertFalse(model.offersRichAnswers(mode), mode.orderId)
+            XCTAssertFalse(model.richAnswersOn(mode), mode.orderId)
+        }
+    }
+
+    func testCreateRemembersTheRichAnswersToggleOfTheLaunchedAgentAlone() async throws {
         StubURLProtocol.reset()
         let prefs = isolatedPrefs()
-        let claude = stubbedModel(prefs: prefs)
-        claude.selection = .stored("a")
-        claude.mode = .standard
-        claude.claudeRichAnswers = true
+        prefs.setLastUsedRichAnswers(true, kind: "codex")
+        let cursor = stubbedModel(prefs: prefs)
+        cursor.selection = .stored("a")
+        cursor.mode = .cursor
+        cursor.setRichAnswers(true, for: .cursor)
+        cursor.setRichAnswers(true, for: .junie)
         StubURLProtocol.enqueue(status: 200, body: #"{"session_id":"s-new","state":"starting","created_at":"t"}"#)
 
-        await claude.create()
+        await cursor.create()
 
-        XCTAssertNil(claude.error)
+        XCTAssertNil(cursor.error)
         XCTAssertNil(try XCTUnwrap(try createBodies().last)["rich_answers"], "a toggle that is not offered is not sent")
-        XCTAssertEqual(prefs.getLastUsedClaudeOptions()?.richAnswers, true)
-        XCTAssertNil(prefs.getLastUsedCodexOptions())
+        XCTAssertEqual(prefs.getLastUsedRichAnswers(), ["codex": true, "cursor": true])
         let next = makeModel(prefs: prefs)
-        XCTAssertTrue(next.claudeRichAnswers, "the saved choice pre-sets the next wizard")
-        XCTAssertFalse(next.codexRichAnswers)
-
-        let codex = stubbedModel(prefs: prefs)
-        codex.selection = .stored("a")
-        codex.mode = .codex
-        codex.codexRichAnswers = true
-        StubURLProtocol.enqueue(status: 200, body: #"{"session_id":"s-codex","state":"starting","created_at":"t"}"#)
-
-        await codex.create()
-
-        XCTAssertNil(codex.error)
-        XCTAssertEqual(prefs.getLastUsedCodexOptions()?.richAnswers, true)
-        XCTAssertTrue(makeModel(prefs: prefs).codexRichAnswers)
+        XCTAssertEqual(
+            chatKinds.filter { next.richAnswersOn($0.mode) }.map(\.kind), ["codex", "cursor"],
+            "the saved choices pre-set the next wizard"
+        )
     }
 
     // MARK: - Antigravity chat view

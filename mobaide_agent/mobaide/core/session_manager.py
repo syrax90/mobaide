@@ -225,7 +225,7 @@ class SessionManager:
         )
         # Checked before the launch step too: that step can create a worktree,
         # a branch and a hook settings file that a refusal would strand.
-        self._check_session_limit()
+        self.check_session_limit()
         if managed:
             await refresh_login_path()
         try:
@@ -237,7 +237,7 @@ class SessionManager:
             elif managed:
                 await self._apply_adhoc_launch(config)
             async with self._lock:
-                self._check_session_limit()
+                self.check_session_limit()
                 if config.session_id in self._sessions:
                     raise ValueError(
                         f"Session with id '{config.session_id}' already exists",
@@ -838,7 +838,8 @@ class SessionManager:
         """Return lightweight DTOs for all sessions."""
         return [s.to_info() for s in self._sessions.values()]
 
-    def _check_session_limit(self) -> None:
+    def check_session_limit(self) -> None:
+        """Raise ``MaxSessionsError`` when no more session can be created."""
         if len(self._sessions) >= self._max_sessions:
             raise MaxSessionsError(
                 f"Maximum session limit ({self._max_sessions}) reached",

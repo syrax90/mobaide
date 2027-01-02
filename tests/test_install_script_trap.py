@@ -503,6 +503,81 @@ class TestCheckMacosVersion:
 
 
 @_POSIX_STUBS
+class TestRunAsUserIsKnownBeforeTheDownloads:
+    """The installer stopped a root login only after the full download, and
+    the commands it printed set the user for ``curl``, not for the script, so
+    they failed again. Here ``curl`` serves the installer itself: the printed
+    command must carry the user into it, past the point of the first stop."""
+
+    @pytest.mark.parametrize("uid", [0, 1000], ids=["root-login", "no-root-and-no-sudo"])
+    def test_stops_first_and_prints_a_command_that_works_as_root(
+        self, tmp_path: Path, uid: int
+    ) -> None:
+        assert _BASH is not None
+        script = tmp_path / "install.sh"
+        script.write_text(
+            "set -euo pipefail\n"
+            "PLATFORM=linux\n"
+            "MOBAIDE_AGENT_PREFIX=/opt/mobaide\n"
+            "MOBAIDE_AGENT_INSTALL_URL=https://get.example.com/install.sh\n"
+            ': "${MOBAIDE_RUN_AS_USER:=}"\n'
+            + _LOG_FUNCS
+            + "".join(
+                f"{name}() {{ :; }}\n"
+                for name in ("cleanup_on_exit", "detect_platform", "check_macos_version",
+                             "check_command")
+            )
+            + "resolve_python() { echo \"DOWNLOADS_FOR=$RUN_USER\"; exit 0; }\n"
+            + _sh_function("require_root_when_writing_system_dir")
+            + _sh_function("resolve_run_as_user")
+            + _sh_function("resolve_run_as_user_macos")
+            + _sh_function("main")
+            + "main\n",
+            encoding="utf-8",
+        )
+        stubs = tmp_path / "bin"
+        _stub(
+            stubs,
+            "id",
+            'case "$*" in\n'
+            '    -u) echo "$STUB_UID" ;;\n'
+            "    -un) echo alice ;;\n"
+            "    '-gn alice') echo staff ;;\n"
+            "    alice) ;;\n"
+            "    *) exit 1 ;;\n"
+            "esac",
+        )
+        _stub(stubs, "getent", "echo alice:x:1000:1000::/home/alice:/bin/bash")
+        _stub(stubs, "curl", f"exec cat {shlex.quote(str(script))}")
+        for tool in ("bash", "cat", "cut"):
+            real = shutil.which(tool)
+            assert real is not None
+            (stubs / tool).symlink_to(real)
+
+        def run(command: str, as_uid: int) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [_BASH, "-c", command],
+                capture_output=True,
+                text=True,
+                env={"PATH": str(stubs), "STUB_UID": str(as_uid)},
+            )
+
+        stopped = run("curl -fsSL https://get.example.com/install.sh | bash", uid)
+
+        assert stopped.returncode != 0
+        assert "DOWNLOADS_FOR=" not in stopped.stdout
+        printed = [
+            line for line in stopped.stderr.splitlines() if "| MOBAIDE_RUN_AS_USER=" in line
+        ]
+        assert len(printed) == 1, stopped.stderr
+
+        followed = run(printed[0], 0)
+
+        assert followed.returncode == 0, followed.stderr
+        assert "DOWNLOADS_FOR=alice" in followed.stdout.splitlines()
+
+
+@_POSIX_STUBS
 class TestResolveVerifierPython:
     """``BOOTSTRAP_DIR`` feeds the EXIT trap's ``rm -rf``: the fast path must
     leave it empty and never create a temp dir."""

@@ -189,7 +189,8 @@ def test_prune_when_current_version_dir_absent(tmp_path):
 def test_prune_rmtree_failure_is_best_effort(tmp_path, monkeypatch, capsys):
     """A failed deletion (e.g. a Windows file lock) is logged and the dir
     retained; the next eligible release is still pruned and no error
-    escapes."""
+    escapes. What stays must not count as a release: it took the place of the
+    working one at the next prune."""
     make_release(tmp_path, "0.1.0")
     make_release(tmp_path, "0.1.5")
     make_release(tmp_path, "0.2.0")
@@ -206,6 +207,10 @@ def test_prune_rmtree_failure_is_best_effort(tmp_path, monkeypatch, capsys):
     assert pruned == ["0.1.0"]
     assert "0.1.5" in kept
     assert "0.1.5" in capsys.readouterr().err
+    assert launcher._is_release_complete(tmp_path / "releases" / "0.1.5")
+    make_release(tmp_path, "0.1.2")
+    kept, _ = launcher._prune_old_releases(tmp_path, "0.3.0", keep=2)
+    assert "0.1.5" not in kept
 
 
 def test_prune_respects_keep_override(tmp_path):

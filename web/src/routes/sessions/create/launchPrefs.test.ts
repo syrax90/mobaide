@@ -22,6 +22,7 @@ const NEVER_LAUNCHED: LaunchPrefs = {
   cursor: null,
   junie: null,
   pi: null,
+  richAnswers: {},
   lastWorkspaceName: null,
 };
 
@@ -38,7 +39,6 @@ const claudePrefs = (over: Partial<ClaudeLaunchPrefs> = {}): ClaudeLaunchPrefs =
   focusMode: true,
   terminalUi: false,
   codeMode: false,
-  richAnswers: false,
   ...over,
 });
 
@@ -132,7 +132,6 @@ describe('applyLaunchPrefs', () => {
         autoReview: false,
         reasoningEffort: null,
         terminalUi: true,
-        richAnswers: true,
       },
     });
 
@@ -144,7 +143,6 @@ describe('applyLaunchPrefs', () => {
       autoReview: false,
       reasoningEffort: null,
       terminalUi: true,
-      richAnswers: true,
     });
   });
 
@@ -166,6 +164,7 @@ describe('applyLaunchPrefs', () => {
       cursor: null,
       junie: null,
       pi: null,
+      richAnswers: {},
       lastWorkspaceName: 'mobaide',
     });
 
@@ -186,6 +185,7 @@ describe('the Copilot bucket', () => {
     expect(launchPrefsFromState(dialled, 'copilot')).toEqual({
       kind: 'copilot',
       prefs: { allowAll: true, sandbox: true, fusionTier: 'max', terminalUi: true },
+      richAnswers: false,
     });
   });
 
@@ -225,6 +225,7 @@ describe('the Cursor bucket', () => {
     expect(launchPrefsFromState(dialled, 'cursor')).toEqual({
       kind: 'cursor',
       prefs: { force: true, terminalUi: true },
+      richAnswers: false,
     });
   });
 
@@ -271,6 +272,7 @@ describe('the Junie bucket', () => {
     expect(launchPrefsFromState(dialled, 'junie')).toEqual({
       kind: 'junie',
       prefs: { planMode: true, brave: true, terminalUi: true },
+      richAnswers: false,
     });
   });
 
@@ -314,6 +316,7 @@ describe('launchPrefsFromState', () => {
     expect(launchPrefsFromState(dialled, 'claude')).toEqual({
       kind: 'claude',
       prefs: claudePrefs({ model: 'opus' }),
+      richAnswers: false,
     });
     expect(launchPrefsFromState(dialled, 'auto_scan')).toEqual({
       kind: 'autoScan',
@@ -322,6 +325,7 @@ describe('launchPrefsFromState', () => {
     expect(launchPrefsFromState(dialled, 'codex')).toEqual({
       kind: 'codex',
       prefs: { ...INITIAL_WIZARD_STATE.codex, model: 'gpt-5.4-mini', fullAuto: true },
+      richAnswers: false,
     });
     expect(launchPrefsFromState(dialled, 'antigravity')).toEqual({
       kind: 'antigravity',
@@ -331,6 +335,7 @@ describe('launchPrefsFromState', () => {
         sandbox: false,
         terminalUi: false,
       },
+      richAnswers: false,
     });
   });
 
@@ -356,6 +361,7 @@ describe('launchPrefsFromState', () => {
     expect(snapshot).toEqual({
       kind: 'opencode',
       prefs: { autoApprove: true, terminalUi: true, codeMode: true },
+      richAnswers: false,
     });
     if (snapshot?.kind !== 'opencode') throw new Error('expected the OpenCode bucket');
 
@@ -445,6 +451,7 @@ describe('the Pi bucket', () => {
     expect(launchPrefsFromState(dialled, 'pi')).toEqual({
       kind: 'pi',
       prefs: { terminalUi: true, codeMode: false },
+      richAnswers: false,
     });
   });
 
@@ -554,24 +561,24 @@ describe('Code Mode prefs', () => {
 });
 
 describe('Rich answers', () => {
-  it('is remembered for Claude Code and Codex, each in its own bucket, and never for Auto Scan', () => {
-    const on: WizardState = {
-      ...INITIAL_WIZARD_STATE,
-      claude: { ...INITIAL_WIZARD_STATE.claude, richAnswers: true },
-      codex: { ...INITIAL_WIZARD_STATE.codex, richAnswers: true },
-    };
+  it('is remembered for the launched agent only, and never for Auto Scan', () => {
+    const on: WizardState = { ...INITIAL_WIZARD_STATE, richAnswers: { claude: true, cursor: true } };
 
-    expect(launchPrefsFromState(on, 'claude')?.prefs).toMatchObject({ richAnswers: true });
-    expect(launchPrefsFromState(on, 'codex')?.prefs).toMatchObject({ richAnswers: true });
+    expect(launchPrefsFromState(on, 'claude')?.richAnswers).toBe(true);
+    expect(launchPrefsFromState(on, 'cursor')?.richAnswers).toBe(true);
+    expect(launchPrefsFromState(on, 'pi')?.richAnswers).toBe(false);
+    expect(launchPrefsFromState(on, 'auto_scan')?.richAnswers).toBeUndefined();
+  });
 
+  it('is restored for every agent from the one saved map', () => {
     const seeded = applyLaunchPrefs(INITIAL_WIZARD_STATE, {
       ...NEVER_LAUNCHED,
-      claude: claudePrefs({ richAnswers: true }),
-      autoScan: claudePrefs({ richAnswers: true }),
+      richAnswers: { codex: true, opencode: true, junie: false },
     });
 
-    expect(seeded.claude.richAnswers).toBe(true);
-    expect(seeded.autoScan.richAnswers).toBe(false);
-    expect(seeded.codex.richAnswers).toBe(false);
+    expect(seeded).toEqual({
+      ...INITIAL_WIZARD_STATE,
+      richAnswers: { codex: true, opencode: true, junie: false },
+    });
   });
 });

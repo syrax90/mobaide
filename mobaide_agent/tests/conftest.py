@@ -329,6 +329,21 @@ def _no_real_chat_records(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _antigravity_data_in_tmp(monkeypatch, tmp_path_factory):
+    """No test reads or cleans the developer's own ``~/.gemini/antigravity-cli``.
+
+    The app's Antigravity spec probes presence markers there, and the start of
+    a production config removes old card folders from it.
+    """
+    from mobaide.acp import agents
+
+    monkeypatch.setattr(
+        agents, "default_app_data_dir", lambda: tmp_path_factory.mktemp("agy-data")
+    )
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _no_real_sleep_lock(monkeypatch):
     """No test takes a real OS sleep lock.
 

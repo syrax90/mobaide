@@ -12,7 +12,9 @@ are Pi's own JSONL files, so a chat and ``pi`` in a terminal list and
 continue the same sessions. A fork is made by a second, short-lived
 ``pi --fork <file>``, so the running Pi keeps its session. Pi asks for no
 approval before a tool call; only an extension's dialogs
-(``extension_ui_request``) become request cards.
+(``extension_ui_request``) become request cards. Pi has no option for MCP
+servers, so the stdio servers of ``session/new`` and ``session/load`` reach it
+through a small extension (:data:`MCP_EXTENSION`).
 
 It runs as ``python -I pi_bridge.py [--stop-grace <seconds>] <pi command...>
 [-- <session options...>]``: only the standard library, no ``mobaide`` imports.
@@ -43,6 +45,10 @@ ERR_AUTH_REQUIRED = -32000
 ERR_NOT_FOUND = -32002
 
 STEER_METHOD = "_session/steering"
+# Registers the lent MCP servers in the ``pi`` of a chat, loaded with ``-e``.
+# It reads them from the variable: JSON in the form of Pi's ``mcp.json``.
+MCP_EXTENSION = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pi_mcp_servers.js")
+MCP_SERVERS_ENV = "MOBAIDE_PI_MCP_SERVERS"
 VERSION_TIMEOUT = 10.0
 AUTH_CHECK_TIMEOUT = 10.0
 SESSION_OPTIONS_SEPARATOR = "--"
@@ -187,6 +193,24 @@ def split_argv(argv: list[str]) -> tuple[list[str], list[str]]:
         return argv, []
     at = argv.index(SESSION_OPTIONS_SEPARATOR)
     return argv[:at], argv[at + 1 :]
+
+
+def lent_servers(params: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The stdio servers of an ACP ``mcpServers`` list as Pi configures them.
+    ``direct``: the model sees the tools next to Pi's own; Pi's default offers
+    them only to codemode scripts. The servers get no variables of their own."""
+    raw = params.get("mcpServers")
+    return {
+        server["name"]: {
+            "command": server["command"],
+            "args": server.get("args") or [],
+            "exposure": "direct",
+        }
+        for server in (raw if isinstance(raw, list) else [])
+        if isinstance(server, dict)
+        and isinstance(server.get("name"), str)
+        and isinstance(server.get("command"), str)
+    }
 
 
 def subscription_login(output: bytes, provider: str) -> bool | None:
@@ -624,13 +648,20 @@ class _Pi:
     """One ``pi --mode rpc`` child. Its output lines reach the bridge's
     queue from a reader thread; writes come from the bridge's own thread."""
 
-    def __init__(self, argv: list[str], cwd: str, events: queue.SimpleQueue[tuple[Any, ...]]) -> None:
+    def __init__(
+        self,
+        argv: list[str],
+        cwd: str,
+        events: queue.SimpleQueue[tuple[Any, ...]],
+        env: Mapping[str, str] | None = None,
+    ) -> None:
         self.cwd = cwd
         self._reaper: threading.Thread | None = None
         self.stderr_tail: list[str] = []
         self.proc = subprocess.Popen(
             spawn_command(argv),
             cwd=cwd,
+            env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -891,7 +922,7 @@ class Bridge:
         if method == "initialize":
             self._reply(request_id, self._initialize())
         elif method == "session/new":
-            self._start(request_id, self._folder(params), None)
+            self._start(request_id, self._folder(params), None, lent_servers(params))
         elif method == "session/load":
             self._load(request_id, params)
         elif method == "session/list":
@@ -971,18 +1002,19 @@ class Bridge:
         if len(session_id) > RESUME_ID_MAX or not set(session_id) <= RESUME_ID_CHARS:
             raise _Rpc(ERR_NOT_FOUND, NO_STORED_SESSION)
         cwd = self._folder(params)
+        servers = lent_servers(params)
         path = find_session_file(sessions_root(), session_id)
         if path is not None:
             # By file path: an id from another folder makes Pi ask on stdin
             # whether to fork the session.
-            self._start(request_id, cwd, ["--session", path])
+            self._start(request_id, cwd, ["--session", path], servers)
         elif NEW_SESSION_ID.fullmatch(session_id) is None:
             raise _Rpc(ERR_NOT_FOUND, NO_STORED_SESSION)
         else:
             # Pi stores a session with its first message. One that was opened
             # and never used (a restart before the first message) has no
             # file: Pi makes it again under the same id.
-            self._start(request_id, cwd, ["--session-id", session_id])
+            self._start(request_id, cwd, ["--session-id", session_id], servers)
 
     def _fork(self, request_id: Any, params: dict[str, Any]) -> None:
         """Copy a stored session into a new one of ``cwd`` with a second,
@@ -1090,13 +1122,24 @@ class Bridge:
         else:
             self._reply(request_id, result or {})
 
-    def _start(self, request_id: Any, cwd: str, session: list[str] | None) -> None:
+    def _start(
+        self,
+        request_id: Any,
+        cwd: str,
+        session: list[str] | None,
+        servers: dict[str, dict[str, Any]],
+    ) -> None:
         if self._setup_id is not None:
             raise _Rpc(ERR_INVALID_PARAMS, "A session is already starting")
         self._close()
-        argv = [*self._pi_argv, *self._session_options, "--mode", "rpc", *(session or [])]
+        argv = [*self._pi_argv, *self._session_options]
+        env: dict[str, str] | None = None
+        if servers:
+            argv += ["-e", MCP_EXTENSION]
+            env = {**os.environ, MCP_SERVERS_ENV: json.dumps(servers)}
+        argv += ["--mode", "rpc", *(session or [])]
         try:
-            pi = _Pi(argv, cwd, self._events)
+            pi = _Pi(argv, cwd, self._events, env)
         except (OSError, ValueError) as exc:
             raise _Rpc(ERR_INTERNAL, f"Could not start Pi: {exc}") from None
         self._pi = pi
@@ -1679,6 +1722,7 @@ class Bridge:
             update: dict[str, Any] = {
                 "sessionUpdate": "tool_call",
                 "toolCallId": tool["id"],
+                "name": name,
                 "title": tool_title(name, args),
                 "kind": tool_kind(name),
                 "status": "pending",
@@ -1796,6 +1840,7 @@ class Bridge:
                         self._announce(block["id"], str(block.get("name") or "tool"), block.get("arguments") or {})
                 self._report_usage(message.get("usage"))
             elif role == "toolResult":
+                self._replay_nested(message.get("nestedCalls"))
                 tool = self._tools.pop(str(message.get("toolCallId")), None)
                 if tool is not None:
                     self._update(self._tool_result(tool, message, message.get("isError") is True))
@@ -1813,6 +1858,21 @@ class Bridge:
             self._update({"sessionUpdate": "tool_call_update", "toolCallId": tool["id"], "status": "failed"})
         self._tools.clear()
         return first
+
+    def _replay_nested(self, record: Any) -> None:
+        """The tool calls that a codemode script made, which are calls of
+        their own in a live chat. Pi stores no results for them, and leaves
+        out long arguments: such a call is not shown."""
+        calls = record.get("calls") if isinstance(record, dict) else None
+        for call in calls if isinstance(calls, list) else []:
+            if not isinstance(call, dict) or not isinstance(call.get("arguments"), dict):
+                continue
+            pi_id = str(call.get("id"))
+            tool = self._announce(pi_id, str(call.get("name") or "tool"), call["arguments"])
+            self._tools.pop(pi_id, None)
+            error = call.get("error")
+            result = {"content": [{"type": "text", "text": error}]} if isinstance(error, str) else {}
+            self._update(self._tool_result(tool, result, call.get("status") != "ok"))
 
     def _replay_user(self, content: Any) -> None:
         blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content

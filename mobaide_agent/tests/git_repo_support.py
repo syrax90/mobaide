@@ -19,7 +19,7 @@ from mobaide.core.git_exec import CmdResult
 GIT_BIN = shutil.which("git")
 requires_git = pytest.mark.skipif(GIT_BIN is None, reason="git binary not on PATH")
 posix_only = pytest.mark.skipif(
-    sys.platform == "win32", reason="symlinks and file modes need POSIX"
+    sys.platform == "win32", reason="symlinks, file modes and signals need POSIX"
 )
 
 
@@ -97,6 +97,20 @@ def clone_repo(remote: str, path: str) -> str:
     run_git_sync(path, "config", "user.email", "test@example.com")
     run_git_sync(path, "config", "user.name", "Test")
     return path
+
+
+def make_add_stall(repo: str) -> str:
+    """Leave an unstaged ``big.stall`` whose ``git add`` never ends: git holds
+    ``index.lock`` while it waits for its clean filter. Once the filter has
+    seen the lock, it creates the returned file and prints ``locked`` on
+    stderr."""
+    run_git_sync(
+        repo, "config", "filter.stall.clean",
+        "sleep 60 & test -e .git/index.lock && : > lock-seen && echo locked >&2; wait",
+    )
+    write_file(repo, ".gitattributes", b"*.stall filter=stall\n")
+    write_file(repo, "big.stall", b"x\n")
+    return os.path.join(repo, "lock-seen")
 
 
 def make_conflict_branches(repo: str) -> None:

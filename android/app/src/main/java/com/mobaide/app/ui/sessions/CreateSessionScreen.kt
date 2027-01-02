@@ -409,16 +409,7 @@ fun CreateSessionScreen(
         else -> null
     }
     if (showResume && resumeKind != null) {
-        val resumeChat = when (resumeKind) {
-            "codex" -> state.codexChat
-            "antigravity" -> state.antigravityChat
-            "opencode" -> state.opencodeChat
-            "copilot" -> state.copilotChat
-            "cursor" -> state.cursorChat
-            "junie" -> state.junieChat
-            "pi" -> state.piChat
-            else -> state.claudeChat
-        }
+        val resumeChat = state.chatSupport(resumeKind)
         LaunchedEffect(resumeKind) {
             chatResumeViewModel.ensureOpen(
                 resumeKind,
@@ -1386,13 +1377,13 @@ private fun StandardConfigSection(
     onContinueSession: () -> Unit,
 ) {
     AgentSessionViewField(
+        kind = "claude",
+        state = state,
         terminalUi = state.claudeTerminalUi,
         lockedHint = state.claudeChatUnavailableHint,
         onTerminalUiChange = viewModel::toggleTerminalUi,
+        onRichAnswersChange = viewModel::setRichAnswers,
     )
-    if (state.claudeOffersRichAnswers) {
-        RichAnswersToggle(checked = state.claudeRichAnswers, onChange = viewModel::toggleClaudeRichAnswers)
-    }
     if (state.claudeResumeAvailable) {
         ContinueSessionCard(
             subtitle = "Open a Claude Code session started on your PC, for example in a terminal.",
@@ -1535,15 +1526,31 @@ private fun RichAnswersToggle(checked: Boolean, onChange: (Boolean) -> Unit) {
     )
 }
 
-/** "Open sessions in" for an agent session: Chat is the same choice as Terminal UI off. */
+/**
+ * "Open sessions in" for a session of an agent [kind]: Chat is the same choice as
+ * Terminal UI off. "Rich answers (beta)" follows it when the chat can have cards.
+ */
 @Composable
-private fun AgentSessionViewField(terminalUi: Boolean, lockedHint: String?, onTerminalUiChange: (Boolean) -> Unit) {
+private fun AgentSessionViewField(
+    kind: String,
+    state: CreateSessionUiState,
+    terminalUi: Boolean,
+    lockedHint: String?,
+    onTerminalUiChange: (Boolean) -> Unit,
+    onRichAnswersChange: (kind: String, on: Boolean) -> Unit,
+) {
     SessionViewField(
         chatSelected = !terminalUi && lockedHint == null,
         chatEnabled = lockedHint == null,
         onSelect = { chat -> onTerminalUiChange(!chat) },
         hint = lockedHint,
     )
+    if (state.offersRichAnswers(kind)) {
+        RichAnswersToggle(
+            checked = state.richAnswersOn(kind),
+            onChange = { onRichAnswersChange(kind, it) },
+        )
+    }
 }
 
 /**
@@ -1598,13 +1605,13 @@ private fun CodexConfigSection(
     val preset = state.codexPreset
 
     AgentSessionViewField(
+        kind = "codex",
+        state = state,
         terminalUi = state.codexTerminalUi,
         lockedHint = state.codexChatUnavailableHint,
         onTerminalUiChange = viewModel::toggleCodexTerminalUi,
+        onRichAnswersChange = viewModel::setRichAnswers,
     )
-    if (state.codexOffersRichAnswers) {
-        RichAnswersToggle(checked = state.codexRichAnswers, onChange = viewModel::toggleCodexRichAnswers)
-    }
     if (state.codexResumeAvailable) {
         ContinueSessionCard(
             subtitle = "Open a Codex session started on your PC, for example in a terminal.",
@@ -1839,9 +1846,12 @@ private fun AntigravityConfigSection(
     onContinueSession: () -> Unit,
 ) {
     AgentSessionViewField(
+        kind = "antigravity",
+        state = state,
         terminalUi = state.antigravityTerminalUi,
         lockedHint = state.antigravityChatUnavailableHint,
         onTerminalUiChange = viewModel::toggleAntigravityTerminalUi,
+        onRichAnswersChange = viewModel::setRichAnswers,
     )
     if (state.antigravityResumeAvailable) {
         ContinueSessionCard(
@@ -1957,9 +1967,12 @@ private fun OpenCodeConfigSection(
     onContinueSession: () -> Unit,
 ) {
     AgentSessionViewField(
+        kind = "opencode",
+        state = state,
         terminalUi = state.opencodeTerminalUi,
         lockedHint = state.opencodeChatUnavailableHint,
         onTerminalUiChange = viewModel::toggleOpenCodeTerminalUi,
+        onRichAnswersChange = viewModel::setRichAnswers,
     )
     if (state.opencodeResumeAvailable) {
         ContinueSessionCard(
@@ -2004,9 +2017,12 @@ private fun CopilotConfigSection(
     onContinueSession: () -> Unit,
 ) {
     AgentSessionViewField(
+        kind = "copilot",
+        state = state,
         terminalUi = state.copilotTerminalUi,
         lockedHint = state.copilotChatUnavailableHint,
         onTerminalUiChange = viewModel::toggleCopilotTerminalUi,
+        onRichAnswersChange = viewModel::setRichAnswers,
     )
     if (state.copilotResumeAvailable) {
         ContinueSessionCard(
@@ -2047,9 +2063,12 @@ private fun CursorConfigSection(
     onContinueSession: () -> Unit,
 ) {
     AgentSessionViewField(
+        kind = "cursor",
+        state = state,
         terminalUi = state.cursorTerminalUi,
         lockedHint = state.cursorChatUnavailableHint,
         onTerminalUiChange = viewModel::toggleCursorTerminalUi,
+        onRichAnswersChange = viewModel::setRichAnswers,
     )
     if (state.cursorResumeAvailable) {
         ContinueSessionCard(
@@ -2085,9 +2104,12 @@ private fun JunieConfigSection(
     onContinueSession: () -> Unit,
 ) {
     AgentSessionViewField(
+        kind = "junie",
+        state = state,
         terminalUi = state.junieTerminalUi,
         lockedHint = state.junieChatUnavailableHint,
         onTerminalUiChange = viewModel::toggleJunieTerminalUi,
+        onRichAnswersChange = viewModel::setRichAnswers,
     )
     if (state.junieResumeAvailable) {
         ContinueSessionCard(
@@ -2255,9 +2277,12 @@ private fun PiConfigSection(
     onContinueSession: () -> Unit,
 ) {
     AgentSessionViewField(
+        kind = "pi",
+        state = state,
         terminalUi = state.piTerminalUi,
         lockedHint = state.piChatUnavailableHint,
         onTerminalUiChange = viewModel::togglePiTerminalUi,
+        onRichAnswersChange = viewModel::setRichAnswers,
     )
     if (state.piResumeAvailable) {
         ContinueSessionCard(

@@ -49,6 +49,8 @@ from mobaide.acp.agents import (
     pi_sign_in_methods,
     resolve_antigravity_config,
 )
+from mobaide.acp.cards import forms as card_forms
+from mobaide.acp.fake_agent import CARD_FORM
 from mobaide.acp.install import INSTALLED_MARKER
 from mobaide.acp.trust import (
     AntigravityFolderTrust,
@@ -1417,6 +1419,28 @@ class TestAntigravityPrepare:
         assert plan.presence is None
         assert [m.argv for m in plan.sign_in] == [fake_login_argv("antigravity")]
 
+    async def test_the_card_folders_are_cleaned_where_agy_writes_them(self, agy_bin, tmp_path):
+        """In the data folder of this agy, and never for the fake agent, which
+        writes none: its folders are those of the user's own agy."""
+        folder = tmp_path / "agy-data" / "mcp" / "mobaide_cards_0a1b2c"
+        folder.mkdir(parents=True)
+        target = AdHocLaunch(cwd=str(tmp_path))
+        fake = _agy_spec(agy_bin, tmp_path, test_mode=True)
+        real = _agy_spec(agy_bin, tmp_path, command_override="agy acp")
+        os.utime(folder, (0, 0))
+
+        fake.sweep_leftovers()
+        assert (await fake.prepare(target, AntigravityOptions())).card_cleanup is None
+        assert folder.is_dir()
+
+        real.sweep_leftovers()
+        assert not folder.exists()
+        folder.mkdir()
+        cleanup = (await real.prepare(target, AntigravityOptions())).card_cleanup
+        assert cleanup is not None
+        cleanup(folder.name)
+        assert not folder.exists()
+
     async def test_plan_signs_in_with_the_agy_it_found(self, agy_bin, tmp_path):
         spec = _agy_spec(agy_bin, tmp_path, command_override="agy acp")
 
@@ -1530,7 +1554,7 @@ class TestOpenCodePrepare:
         # too is not kept in sync live.
         assert build_chat_capabilities(found) == {
             "opencode": {
-                "resume": True, "live": False, "code_mode": True, "rich_answers": False,
+                "resume": True, "live": False, "code_mode": True, "rich_answers": True,
             }
         }
         assert build_chat_capabilities(missing) == {}
@@ -1731,6 +1755,23 @@ class TestCopilotPrepare:
         )
 
         assert plan.argv == fixed
+
+    async def test_the_rule_for_the_card_tool_names_it_alone_and_not_for_an_operators_command(
+        self, tmp_path
+    ):
+        """Copilot then runs that one tool without asking. The plan only holds
+        the rule: the chat adds it when it lends the tool."""
+        target = AdHocLaunch(cwd=str(tmp_path))
+
+        own = await CopilotChatSpec(FakeCopilotLauncher()).prepare(target, CopilotOptions())
+        operators = await CopilotChatSpec(
+            FakeCopilotLauncher(), command_override="copilot-dev --acp"
+        ).prepare(target, CopilotOptions())
+
+        assert own.argv == ["/opt/copilot/bin/copilot", "--acp"]
+        assert own.card_args is not None
+        assert own.card_args("mobaide_cards_0a1b2c") == ["--allow-tool=mobaide_cards_0a1b2c(show_card)"]
+        assert operators.card_args is None
 
     async def test_catalog_plan_finds_the_node_next_to_an_npm_copilot(self, bin_dir):
         """An npm install of Copilot is a Node script whose ``node`` sits next
@@ -2062,6 +2103,26 @@ class TestJuniePrepare:
         assert asked.trust.is_trusted() is False
         assert isinstance(known.trust, JunieFolderTrust)
         assert known.trust.is_trusted() is True
+
+    async def test_stored_cards_are_read_from_the_junie_the_launch_env_points_to(self, tmp_path):
+        record = tmp_path / "junie-home" / "sessions" / "session-1" / "events.jsonl"
+        record.parent.mkdir(parents=True)
+        event = {
+            "kind": "McpBlockUpdatedEvent",
+            "stepId": "c1",
+            "toolName": "mobaide_cards_0a1b2c/show_card",
+            "input": json.dumps(CARD_FORM),
+            "agent": {"kind": "MainAgent"},
+        }
+        record.write_text(json.dumps({"event": {"agentEvent": event}}) + "\n", encoding="utf-8")
+        spec = JunieChatSpec(FakeJunieLauncher(env={"JUNIE_HOME": str(tmp_path / "junie-home")}))
+
+        plan = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), JunieOptions())
+
+        assert (spec.rich_answers, plan.card_form) == (True, card_forms.JUNIE)
+        assert plan.stored_cards is not None
+        assert plan.stored_cards("session-1") == {"c1": card_forms.CardCall("mobaide_cards_0a1b2c", CARD_FORM)}
+        assert plan.stored_cards("session-2") == {}
 
     async def test_no_junie_fails_before_the_launcher_runs(self, tmp_path):
         launcher = FakeJunieLauncher(binary=None)
@@ -2931,6 +2992,175 @@ class TestCodeModePrepare:
         await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), PiOptions(code_mode=True))
 
         assert launcher.version_checks == []
+
+
+def _reports_version(path: Path, text: str) -> str:
+    """A CLI that answers ``--version`` with ``text``."""
+    path.write_text(f'#!/bin/sh\necho "{text}"\n', encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return str(path)
+
+
+@skip_if_not_linux
+class TestCardStart:
+    """How one start of an OpenCode, a Pi or a Copilot chat gets the card tool.
+    It depends on the version of the CLI, which an update changes between two
+    starts."""
+
+    SERVER = {"name": "mobaide_cards_0a1b2c", "command": "/opt/python", "args": ["-I"], "env": []}
+    INLINE = {
+        "mcp": {
+            "servers": {
+                "mobaide_cards_0a1b2c": {
+                    "type": "local", "command": ["/opt/python", "-I"], "codemode": False,
+                }
+            }
+        }
+    }
+
+    @pytest.fixture(autouse=True)
+    def _no_opencode_override(self, monkeypatch):
+        monkeypatch.delenv(agents.OPENCODE_ACP_COMMAND_ENV, raising=False)
+
+    @staticmethod
+    async def _plan(spec: OpenCodeChatSpec | PiChatSpec | CopilotChatSpec, tmp_path: Path):
+        options = {"opencode": OpenCodeOptions, "pi": PiOptions, "copilot": CopilotOptions}[spec.kind]()
+        plan = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), options)
+        assert spec.rich_answers is True
+        return plan
+
+    @pytest.mark.parametrize("version", ["2.0.25", "2.3.2"], ids=["minimum", "newer"])
+    async def test_opencode_2_gets_the_server_in_its_inline_config_alone(self, tmp_path, version):
+        """A server of ``session/new`` would run inside a Code Mode script."""
+        cli = _reports_version(tmp_path / "opencode", version)
+        plan = await self._plan(OpenCodeChatSpec(FakeOpenCodeLauncher(cli)), tmp_path)
+
+        start = plan.card_start(self.SERVER, plan.env)
+
+        assert start is not None and start.named is False
+        assert json.loads(start.env.pop("OPENCODE_CONFIG_CONTENT")) == self.INLINE
+        assert start.env == plan.env
+
+    async def test_opencode_1_gets_the_server_with_the_session(self, tmp_path):
+        cli = _reports_version(tmp_path / "opencode", "1.19.6")
+        plan = await self._plan(OpenCodeChatSpec(FakeOpenCodeLauncher(cli)), tmp_path)
+
+        start = plan.card_start(self.SERVER, plan.env)
+
+        assert start is not None
+        assert (start.named, start.env) == (True, plan.env)
+
+    @pytest.mark.parametrize(
+        ("version", "own"),
+        [
+            ("2.0.0", None),
+            ("2.0.24", None),
+            # Neither says whether it is an OpenCode 1 or 2.
+            ("0.0.0-next-15847", None),
+            ("no version", None),
+            ("2.3.2", '{"mcp": []}'),
+        ],
+        ids=["first-opencode-2", "last-too-old", "preview-build", "unreadable", "own-config-unusable"],
+    )
+    async def test_an_opencode_that_cannot_take_the_server_starts_without_cards(
+        self, tmp_path, version, own
+    ):
+        cli = _reports_version(tmp_path / "opencode", version)
+        plan = await self._plan(OpenCodeChatSpec(FakeOpenCodeLauncher(cli)), tmp_path)
+        env = plan.env if own is None else {**plan.env, "OPENCODE_CONFIG_CONTENT": own}
+
+        assert plan.card_start(self.SERVER, env) is None
+
+    async def test_an_update_between_two_starts_counts(self, tmp_path):
+        cli = tmp_path / "opencode"
+        plan = await self._plan(
+            OpenCodeChatSpec(FakeOpenCodeLauncher(_reports_version(cli, "2.0.24"))), tmp_path
+        )
+        assert plan.card_start(self.SERVER, plan.env) is None
+        changed = cli.stat().st_mtime_ns
+
+        # npm can keep the time of the file it replaces.
+        _reports_version(cli, "2.0.25")
+        os.utime(cli, ns=(changed, changed))
+
+        assert plan.card_start(self.SERVER, plan.env) is not None
+
+    @pytest.mark.parametrize(
+        ("version", "lent"),
+        [("0.98.9", False), ("0.99.0", True), ("1.5.2", True), ("no version", False)],
+        ids=["last-too-old", "minimum", "newer", "unreadable"],
+    )
+    async def test_pi_gets_the_server_with_the_session_from_0_99_on(self, tmp_path, version, lent):
+        """The bridge takes it from there: Pi's variables stay as they are."""
+        cli = _reports_version(tmp_path / "pi", version)
+        plan = await self._plan(PiChatSpec(FakePiLauncher(cli)), tmp_path)
+
+        start = plan.card_start(self.SERVER, plan.env)
+
+        assert (start is not None) is lent
+        if start is not None:
+            assert (start.named, start.env) == (True, plan.env)
+
+    @pytest.mark.parametrize(
+        ("version", "lent"),
+        [("1.0.114", False), ("1.0.115", True), ("1.0.129", True), ("no version", True)],
+        ids=["last-too-old", "minimum", "newer", "unreadable"],
+    )
+    async def test_a_copilot_that_drops_a_stdio_server_starts_without_cards(
+        self, tmp_path, version, lent
+    ):
+        """The chat must not say that the agent has the tool."""
+        cli = _reports_version(tmp_path / "copilot", version)
+        launcher = FakeCopilotLauncher(cli, env={"COPILOT_HOME": str(tmp_path)})
+        plan = await self._plan(CopilotChatSpec(launcher), tmp_path)
+
+        start = plan.card_start(self.SERVER, plan.env)
+
+        assert (start is not None) is lent
+        if start is not None:
+            assert (start.named, start.env) == (True, plan.env)
+
+    @pytest.mark.parametrize("kind", ["opencode", "pi"])
+    async def test_an_operators_command_starts_without_cards(self, tmp_path, kind):
+        """The CLI the launcher finds says nothing about that command."""
+        cli = _reports_version(tmp_path / kind, "9.0.0")
+        spec = (
+            OpenCodeChatSpec(FakeOpenCodeLauncher(cli), command_override="opencode-dev acp")
+            if kind == "opencode"
+            else PiChatSpec(FakePiLauncher(cli), command_override="pi-server")
+        )
+        plan = await self._plan(spec, tmp_path)
+
+        assert plan.card_start(self.SERVER, plan.env) is None
+
+    async def test_a_cli_that_is_gone_at_a_restart_starts_without_cards(self, tmp_path):
+        """The start itself then says what is missing."""
+        launcher = FakeOpenCodeLauncher(_reports_version(tmp_path / "opencode", "2.3.2"))
+        plan = await self._plan(OpenCodeChatSpec(launcher), tmp_path)
+        launcher.binary = None
+
+        assert plan.card_start(self.SERVER, plan.env) is None
+
+    @pytest.mark.parametrize("code_mode", [True, False], ids=["code-mode-on", "code-mode-off"])
+    async def test_the_server_joins_the_code_mode_switch_of_an_opencode_chat(
+        self, tmp_path, monkeypatch, code_mode
+    ):
+        from mobaide.core import opencode_launcher
+        from mobaide.core.opencode_launcher import OpenCodeLauncher
+
+        monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+        cli = _reports_version(tmp_path / "opencode", "2.3.2")
+        monkeypatch.setattr(opencode_launcher, "_resolve_opencode_binary", lambda *_a, **_k: cli)
+        options = OpenCodeOptions(code_mode=code_mode)
+        plan = await OpenCodeChatSpec(OpenCodeLauncher()).prepare(AdHocLaunch(cwd=str(tmp_path)), options)
+
+        start = plan.card_start(self.SERVER, plan.env)
+
+        assert start is not None
+        denied = [{"action": "execute", "resource": "*", "effect": "deny"}]
+        assert json.loads(start.env["OPENCODE_CONFIG_CONTENT"]) == {
+            **self.INLINE, **({} if code_mode else {"permissions": denied}),
+        }
 
 
 class TestChatFirstMessage:

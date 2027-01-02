@@ -284,8 +284,8 @@ data class CreateSessionUiState(
     val claudeCodeMode: Boolean = false,
     // capabilities.chat for Claude from the ModePick probe; null = not probed yet.
     val claudeChat: ChatSupport? = null,
-    // Claude Code chat only: lend the session the card tool (Rich answers, beta).
-    val claudeRichAnswers: Boolean = false,
+    // "Rich answers (beta)" by agent kind: lend its chat sessions the card tool. A kind without an entry is off.
+    val richAnswers: Map<String, Boolean> = emptyMap(),
     // The relay's rich-answers kill switch, read with the ModePick probe; false until it answers.
     val relayAllowsRichAnswers: Boolean = false,
     // Auto Scan's own copies of the Claude controls: each kind remembers its
@@ -330,8 +330,6 @@ data class CreateSessionUiState(
     val codexTerminalUi: Boolean = false,
     // capabilities.chat for Codex from the ModePick probe; null = not probed yet.
     val codexChat: ChatSupport? = null,
-    // Codex chat only: lend the session the card tool (Rich answers, beta).
-    val codexRichAnswers: Boolean = false,
     // Antigravity launch options (AntigravityConfig step). The two booleans are
     // mutually exclusive (server rejects the pair with a 422); the setters
     // enforce it. addDirsDraft is the raw text of the additional-directories
@@ -511,21 +509,7 @@ val CreateSessionUiState.claudeChatCodeMode: Boolean
 val CreateSessionUiState.claudeResumeAvailable: Boolean
     get() = claudeUsesChat && (claudeChat as? ChatSupport.Available)?.resume == true
 
-/** The relay and the agent both allow rich-answer cards for Claude Code chat sessions. */
-val CreateSessionUiState.claudeRichAnswersAllowed: Boolean
-    get() = relayAllowsRichAnswers && (claudeChat as? ChatSupport.Available)?.richAnswers == true
-
-/** The "Rich answers (beta)" toggle shows: the session opens in the chat view, and cards are allowed. */
-val CreateSessionUiState.claudeOffersRichAnswers: Boolean
-    get() = claudeUsesChat && claudeRichAnswersAllowed
-
 val CreateSessionUiState.codexUsesChat: Boolean get() = usesChat(codexTerminalUi, codexChat)
-
-val CreateSessionUiState.codexRichAnswersAllowed: Boolean
-    get() = relayAllowsRichAnswers && (codexChat as? ChatSupport.Available)?.richAnswers == true
-
-val CreateSessionUiState.codexOffersRichAnswers: Boolean
-    get() = codexUsesChat && codexRichAnswersAllowed
 
 val CreateSessionUiState.codexChatUnavailableHint: String? get() = chatUnavailableHint(codexChat)
 
@@ -586,6 +570,47 @@ val CreateSessionUiState.piChatUnavailableHint: String?
 val CreateSessionUiState.piResumeAvailable: Boolean
     get() = piUsesChat && (piChat as? ChatSupport.Available)?.resume == true
 
+private fun CreateSessionUiState.usesChat(kind: String): Boolean = when (kind) {
+    "claude" -> claudeUsesChat
+    "codex" -> codexUsesChat
+    "antigravity" -> antigravityUsesChat
+    "opencode" -> opencodeUsesChat
+    "copilot" -> copilotUsesChat
+    "cursor" -> cursorUsesChat
+    "junie" -> junieUsesChat
+    "pi" -> piUsesChat
+    else -> false
+}
+
+/**
+ * The "Rich answers (beta)" toggle of an agent [kind] shows: its session opens
+ * in the chat view, and the relay and the agent both allow cards. Which kinds
+ * have cards is the agent's answer alone, so a new one needs no app release.
+ */
+fun CreateSessionUiState.offersRichAnswers(kind: String): Boolean =
+    relayAllowsRichAnswers && usesChat(kind) &&
+        (chatSupport(kind) as? ChatSupport.Available)?.richAnswers == true
+
+fun CreateSessionUiState.richAnswersOn(kind: String): Boolean = richAnswers[kind] == true
+
+/** `rich_answers` of a request: `true` when the toggle shows and is on, else absent. */
+private fun CreateSessionUiState.richAnswersField(kind: String): Boolean? =
+    true.takeIf { offersRichAnswers(kind) && richAnswersOn(kind) }
+
+/** The agent kind whose launch options a request carries; a shell, a custom type and a provider sign-in have none. */
+private val CreateSessionRequest.launchedKind: String?
+    get() = when {
+        claude_options != null -> "claude"
+        codex_options != null -> "codex"
+        antigravity_options != null -> "antigravity"
+        opencode_options?.connect == false -> "opencode"
+        copilot_options != null -> "copilot"
+        cursor_options != null -> "cursor"
+        junie_options != null -> "junie"
+        pi_options != null -> "pi"
+        else -> null
+    }
+
 /** The folder "This folder" lists: the selected workspace's path, or the custom path. */
 val CreateSessionUiState.selectedFolder: String?
     get() = when (val sel = selection) {
@@ -607,7 +632,6 @@ private fun CreateSessionUiState.toClaudeLaunchPrefs() = ClaudeLaunchPrefs(
     focusMode = focusMode,
     terminalUi = claudeTerminalUi,
     codeMode = claudeCodeMode,
-    richAnswers = claudeRichAnswers,
 )
 
 /** Snapshot of the Auto Scan launch controls for its own per-kind bucket. */
@@ -634,7 +658,6 @@ private fun CreateSessionUiState.toCodexLaunchPrefs() = CodexLaunchPrefs(
     autoReview = codexAutoReview,
     reasoningEffort = codexReasoningEffort,
     terminalUi = codexTerminalUi,
-    richAnswers = codexRichAnswers,
 )
 
 /** Snapshot of the Antigravity launch controls for persistence / re-defaulting. */
@@ -722,7 +745,7 @@ fun CreateSessionUiState.cliAvailability(kind: String): Boolean? = when (kind) {
     else -> null
 }
 
-/** `capabilities.chat` for [kind] from the ModePick probe; null = not probed yet. */
+/** `capabilities.chat` for [kind] from the ModePick probe; null = not probed yet, or not a chat agent. */
 fun CreateSessionUiState.chatSupport(kind: String): ChatSupport? = when (kind) {
     "claude" -> claudeChat
     "codex" -> codexChat
@@ -988,7 +1011,6 @@ class CreateSessionViewModel @Inject constructor(
                         focusMode = saved.focusMode,
                         claudeTerminalUi = saved.terminalUi,
                         claudeCodeMode = saved.codeMode,
-                        claudeRichAnswers = saved.richAnswers,
                     )
                 }
             }
@@ -1023,7 +1045,6 @@ class CreateSessionViewModel @Inject constructor(
                         codexFullAuto = saved.fullAuto,
                         codexAutoReview = saved.autoReview,
                         codexTerminalUi = saved.terminalUi,
-                        codexRichAnswers = saved.richAnswers,
                         // The DataStore read races the ModePick capability
                         // probe: when the probe already resolved, its
                         // reconcile ran before this restore landed, so the
@@ -1096,6 +1117,8 @@ class CreateSessionViewModel @Inject constructor(
             preferencesStore.getLastUsedPiOptions()?.let { saved ->
                 _uiState.update { it.copy(piTerminalUi = saved.terminalUi, piCodeMode = saved.codeMode) }
             }
+            val richAnswers = preferencesStore.getLastUsedRichAnswers()
+            _uiState.update { it.copy(richAnswers = richAnswers + it.richAnswers) }
         }
 
         viewModelScope.launch {
@@ -2296,9 +2319,8 @@ class CreateSessionViewModel @Inject constructor(
 
     fun toggleCodexTerminalUi(v: Boolean) = _uiState.update { it.copy(codexTerminalUi = v) }
 
-    fun toggleClaudeRichAnswers(v: Boolean) = _uiState.update { it.copy(claudeRichAnswers = v) }
-
-    fun toggleCodexRichAnswers(v: Boolean) = _uiState.update { it.copy(codexRichAnswers = v) }
+    fun setRichAnswers(kind: String, on: Boolean) =
+        _uiState.update { it.copy(richAnswers = it.richAnswers + (kind to on)) }
 
     fun toggleAntigravityTerminalUi(v: Boolean) = _uiState.update { it.copy(antigravityTerminalUi = v) }
 
@@ -2536,7 +2558,7 @@ class CreateSessionViewModel @Inject constructor(
         val state = _uiState.value
         if (state.submitting) return
         val ui = if (state.claudeUsesChat) SessionResponse.UI_CHAT else SessionResponse.UI_TERMINAL
-        val richAnswers = true.takeIf { state.claudeOffersRichAnswers && state.claudeRichAnswers }
+        val richAnswers = state.richAnswersField("claude")
         val claudeOptions = ClaudeOptionsModel(
             no_memory = state.noMemory,
             skip_permissions = state.skipPermissions,
@@ -2597,12 +2619,12 @@ class CreateSessionViewModel @Inject constructor(
             cwd = if (workspace == null) row.cwd else null,
             ui = SessionResponse.UI_CHAT,
             chat_resume_id = row.session_id,
+            rich_answers = state.richAnswersField(kind),
         )
         val request = if (kind == "codex") {
             base.copy(
                 cli = "codex",
                 codex_options = state.codexOptions(worktree = false, branchName = null),
-                rich_answers = true.takeIf { state.codexRichAnswersAllowed && state.codexRichAnswers },
             )
         } else if (kind == "antigravity") {
             base.copy(
@@ -2650,7 +2672,6 @@ class CreateSessionViewModel @Inject constructor(
                     append_system_prompt = state.claudeAppendSystemPrompt.takeIf { it.isNotBlank() },
                     worktree = false,
                 ),
-                rich_answers = true.takeIf { state.claudeRichAnswersAllowed && state.claudeRichAnswers },
             )
         }
         submitSession(
@@ -2760,7 +2781,7 @@ class CreateSessionViewModel @Inject constructor(
             baseBranch = state.effectiveBaseBranch,
         )
         val ui = if (state.codexUsesChat) SessionResponse.UI_CHAT else SessionResponse.UI_TERMINAL
-        val richAnswers = true.takeIf { state.codexOffersRichAnswers && state.codexRichAnswers }
+        val richAnswers = state.richAnswersField("codex")
         when (val sel = state.selection) {
             is WorkspaceSelection.Stored -> submitSession(
                 selection = sel,
@@ -2799,6 +2820,7 @@ class CreateSessionViewModel @Inject constructor(
             baseBranch = state.effectiveBaseBranch,
         )
         val ui = if (state.antigravityUsesChat) SessionResponse.UI_CHAT else SessionResponse.UI_TERMINAL
+        val richAnswers = state.richAnswersField("antigravity")
         when (val sel = state.selection) {
             is WorkspaceSelection.Stored -> submitSession(
                 selection = sel,
@@ -2807,6 +2829,7 @@ class CreateSessionViewModel @Inject constructor(
                     cli = "antigravity",
                     antigravity_options = antigravityOptions,
                     ui = ui,
+                    rich_answers = richAnswers,
                 ),
             )
             is WorkspaceSelection.CustomPath -> {
@@ -2819,6 +2842,7 @@ class CreateSessionViewModel @Inject constructor(
                         cli = "antigravity",
                         antigravity_options = antigravityOptions.copy(worktree = false, branch_name = null, base_branch = null),
                         ui = ui,
+                        rich_answers = richAnswers,
                     ),
                 )
             }
@@ -2835,6 +2859,7 @@ class CreateSessionViewModel @Inject constructor(
             baseBranch = state.effectiveBaseBranch,
         )
         val ui = if (state.opencodeUsesChat) SessionResponse.UI_CHAT else SessionResponse.UI_TERMINAL
+        val richAnswers = state.richAnswersField("opencode")
         when (val sel = state.selection) {
             is WorkspaceSelection.Stored -> submitSession(
                 selection = sel,
@@ -2843,6 +2868,7 @@ class CreateSessionViewModel @Inject constructor(
                     cli = "opencode",
                     opencode_options = opencodeOptions,
                     ui = ui,
+                    rich_answers = richAnswers,
                 ),
             )
             is WorkspaceSelection.CustomPath -> {
@@ -2855,6 +2881,7 @@ class CreateSessionViewModel @Inject constructor(
                         cli = "opencode",
                         opencode_options = opencodeOptions.copy(worktree = false, branch_name = null, base_branch = null),
                         ui = ui,
+                        rich_answers = richAnswers,
                     ),
                 )
             }
@@ -2905,6 +2932,7 @@ class CreateSessionViewModel @Inject constructor(
             baseBranch = state.effectiveBaseBranch,
         )
         val ui = if (state.copilotUsesChat) SessionResponse.UI_CHAT else SessionResponse.UI_TERMINAL
+        val richAnswers = state.richAnswersField("copilot")
         when (val sel = state.selection) {
             is WorkspaceSelection.Stored -> submitSession(
                 selection = sel,
@@ -2913,6 +2941,7 @@ class CreateSessionViewModel @Inject constructor(
                     cli = "copilot",
                     copilot_options = copilotOptions,
                     ui = ui,
+                    rich_answers = richAnswers,
                 ),
             )
             is WorkspaceSelection.CustomPath -> {
@@ -2925,6 +2954,7 @@ class CreateSessionViewModel @Inject constructor(
                         cli = "copilot",
                         copilot_options = copilotOptions.copy(worktree = false, branch_name = null, base_branch = null),
                         ui = ui,
+                        rich_answers = richAnswers,
                     ),
                 )
             }
@@ -2941,6 +2971,7 @@ class CreateSessionViewModel @Inject constructor(
             baseBranch = state.effectiveBaseBranch,
         )
         val ui = if (state.cursorUsesChat) SessionResponse.UI_CHAT else SessionResponse.UI_TERMINAL
+        val richAnswers = state.richAnswersField("cursor")
         when (val sel = state.selection) {
             is WorkspaceSelection.Stored -> submitSession(
                 selection = sel,
@@ -2949,6 +2980,7 @@ class CreateSessionViewModel @Inject constructor(
                     cli = "cursor",
                     cursor_options = cursorOptions,
                     ui = ui,
+                    rich_answers = richAnswers,
                 ),
             )
             is WorkspaceSelection.CustomPath -> {
@@ -2961,6 +2993,7 @@ class CreateSessionViewModel @Inject constructor(
                         cli = "cursor",
                         cursor_options = cursorOptions.copy(worktree = false, branch_name = null, base_branch = null),
                         ui = ui,
+                        rich_answers = richAnswers,
                     ),
                 )
             }
@@ -2977,6 +3010,7 @@ class CreateSessionViewModel @Inject constructor(
             baseBranch = state.effectiveBaseBranch,
         )
         val ui = if (state.junieUsesChat) SessionResponse.UI_CHAT else SessionResponse.UI_TERMINAL
+        val richAnswers = state.richAnswersField("junie")
         when (val sel = state.selection) {
             is WorkspaceSelection.Stored -> submitSession(
                 selection = sel,
@@ -2985,6 +3019,7 @@ class CreateSessionViewModel @Inject constructor(
                     cli = "junie",
                     junie_options = junieOptions,
                     ui = ui,
+                    rich_answers = richAnswers,
                 ),
             )
             is WorkspaceSelection.CustomPath -> {
@@ -2997,6 +3032,7 @@ class CreateSessionViewModel @Inject constructor(
                         cli = "junie",
                         junie_options = junieOptions.copy(worktree = false, branch_name = null, base_branch = null),
                         ui = ui,
+                        rich_answers = richAnswers,
                     ),
                 )
             }
@@ -3013,6 +3049,7 @@ class CreateSessionViewModel @Inject constructor(
             baseBranch = state.effectiveBaseBranch,
         )
         val ui = if (state.piUsesChat) SessionResponse.UI_CHAT else SessionResponse.UI_TERMINAL
+        val richAnswers = state.richAnswersField("pi")
         when (val sel = state.selection) {
             is WorkspaceSelection.Stored -> submitSession(
                 selection = sel,
@@ -3021,6 +3058,7 @@ class CreateSessionViewModel @Inject constructor(
                     cli = "pi",
                     pi_options = piOptions,
                     ui = ui,
+                    rich_answers = richAnswers,
                 ),
             )
             is WorkspaceSelection.CustomPath -> {
@@ -3033,6 +3071,7 @@ class CreateSessionViewModel @Inject constructor(
                         cli = "pi",
                         pi_options = piOptions.copy(worktree = false, branch_name = null, base_branch = null),
                         ui = ui,
+                        rich_answers = richAnswers,
                     ),
                 )
             }
@@ -3299,40 +3338,21 @@ class CreateSessionViewModel @Inject constructor(
                     }
                     WorkspaceSelection.None -> Unit
                 }
-                // Remember the per-CLI launch controls for the next session of
-                // the same kind. The request shape selects which blob to write:
-                // Claude submits carry claude_options, Codex submits carry
-                // codex_options, Antigravity submits carry antigravity_options,
-                // OpenCode submits carry opencode_options (a provider sign-in
-                // is not a launch, so it stores nothing),
-                // Copilot submits carry copilot_options,
-                // Cursor submits carry cursor_options,
-                // Junie submits carry junie_options,
-                // Pi submits carry pi_options,
-                // shell submits carry none.
-                if (request.claude_options != null) {
-                    preferencesStore.setLastUsedClaudeOptions(_uiState.value.toClaudeLaunchPrefs())
+                // Remember the launch controls for the next session of the same kind.
+                val kind = request.launchedKind
+                if (kind != null) {
+                    preferencesStore.setLastUsedRichAnswers(kind, _uiState.value.richAnswersOn(kind))
                 }
-                if (request.codex_options != null) {
-                    preferencesStore.setLastUsedCodexOptions(_uiState.value.toCodexLaunchPrefs())
-                }
-                if (request.antigravity_options != null) {
-                    preferencesStore.setLastUsedAntigravityOptions(_uiState.value.toAntigravityLaunchPrefs())
-                }
-                if (request.opencode_options?.connect == false) {
-                    preferencesStore.setLastUsedOpenCodeOptions(_uiState.value.toOpenCodeLaunchPrefs())
-                }
-                if (request.copilot_options != null) {
-                    preferencesStore.setLastUsedCopilotOptions(_uiState.value.toCopilotLaunchPrefs())
-                }
-                if (request.cursor_options != null) {
-                    preferencesStore.setLastUsedCursorOptions(_uiState.value.toCursorLaunchPrefs())
-                }
-                if (request.junie_options != null) {
-                    preferencesStore.setLastUsedJunieOptions(_uiState.value.toJunieLaunchPrefs())
-                }
-                if (request.pi_options != null) {
-                    preferencesStore.setLastUsedPiOptions(_uiState.value.toPiLaunchPrefs())
+                when (kind) {
+                    "claude" -> preferencesStore.setLastUsedClaudeOptions(_uiState.value.toClaudeLaunchPrefs())
+                    "codex" -> preferencesStore.setLastUsedCodexOptions(_uiState.value.toCodexLaunchPrefs())
+                    "antigravity" ->
+                        preferencesStore.setLastUsedAntigravityOptions(_uiState.value.toAntigravityLaunchPrefs())
+                    "opencode" -> preferencesStore.setLastUsedOpenCodeOptions(_uiState.value.toOpenCodeLaunchPrefs())
+                    "copilot" -> preferencesStore.setLastUsedCopilotOptions(_uiState.value.toCopilotLaunchPrefs())
+                    "cursor" -> preferencesStore.setLastUsedCursorOptions(_uiState.value.toCursorLaunchPrefs())
+                    "junie" -> preferencesStore.setLastUsedJunieOptions(_uiState.value.toJunieLaunchPrefs())
+                    "pi" -> preferencesStore.setLastUsedPiOptions(_uiState.value.toPiLaunchPrefs())
                 }
                 preferencesStore.setLastUsedSessionId(response.session_id)
                 _uiState.update { it.copy(submitting = false) }

@@ -17,7 +17,7 @@ from typing import cast
 import pytest
 
 from mobaide.acp.agents import ChatAgentUnavailableError
-from mobaide.core import SessionKind, SessionManager, WorkspacesStore
+from mobaide.core import MaxSessionsError, SessionKind, SessionManager, WorkspacesStore
 from mobaide.core.models import SessionInfo, SessionState
 from mobaide.core import claude_launcher, codex_launcher, hook_settings, junie_launcher, pi_launcher
 from mobaide.core.antigravity_launcher import AntigravityLauncher
@@ -94,8 +94,14 @@ class _RecordingSessions:
     def __init__(self) -> None:
         self.configs: list = []
         self.open: list[SessionInfo] = []
+        self.limit = 100
+
+    def check_session_limit(self) -> None:
+        if len(self.configs) >= self.limit:
+            raise MaxSessionsError(f"Maximum session limit ({self.limit}) reached")
 
     async def create_session(self, config):
+        self.check_session_limit()
         self.configs.append(config)
         return type("Session", (), {"pid": 4242})()
 
@@ -180,6 +186,13 @@ def _issue_events(inst: AutoScanInstance) -> list[tuple[str, str, str]]:
     ]
 
 
+def _error_lines(inst: AutoScanInstance) -> list[str]:
+    return [
+        e["payload"]["line"] for e in inst.get_status()["recent_events"]
+        if e["type"] == "log" and e["payload"].get("level") == "error"
+    ]
+
+
 _PROMPT = "Fix it carefully."
 # The PROTOCOL.md first message: the prompt, a blank line, the issue line,
 # its URL, a blank line and the description.
@@ -237,6 +250,9 @@ async def test_agent_runs_the_issue_in_its_own_worktree(
 class _FailingSessions:
     def __init__(self) -> None:
         self.hook_files_at_spawn: list[bool] = []
+
+    def check_session_limit(self) -> None:
+        pass
 
     async def create_session(self, config):
         [flag] = [arg for arg in config.command if arg.startswith("--config-location=")]
@@ -538,11 +554,30 @@ async def test_a_chat_that_cannot_start_ends_the_cycle_before_any_issue_is_taken
     assert len(worktrees.created) == len(sessions.configs) == len(taken)
     if ui == "chat":
         assert _issue_events(inst) == [("#1", "session_spawn", "failed")]
-        errors = [
-            e["payload"]["line"] for e in inst.get_status()["recent_events"]
-            if e["type"] == "log" and e["payload"].get("level") == "error"
-        ]
-        assert errors == ["Aborting scan cycle: claude.cmd is a batch file"]
+        assert _error_lines(inst) == ["Aborting scan cycle: claude.cmd is a batch file"]
+
+
+async def test_at_the_session_limit_an_issue_is_left_for_a_later_cycle(tmp_path):
+    first, second, third = _issue(1, "First"), _issue(2, "Second"), _issue(3, "Third")
+    source = _FakeSource([first, second, third])
+    inst, worktrees, sessions = _instance(tmp_path, cli="pi", launcher=PiLauncher(), source=source)
+    sessions.limit = 1
+
+    await inst._scan_once()
+
+    assert source.claimed == ["1"]
+    assert worktrees.created == ["gh-1-first"]
+    failed = [event for event in _issue_events(inst) if event[2] == "failed"]
+    assert failed == [("#2", "session_spawn", "failed")]
+    assert _error_lines(inst) == ["Aborting scan cycle: Maximum session limit (1) reached"]
+
+    # A claimed issue no longer matches the filter.
+    source.issues = [second, third]
+    sessions.limit = 3
+    await inst._scan_once()
+
+    assert source.claimed == ["1", "2", "3"]
+    assert len(sessions.configs) == 3
 
 
 @pytest.mark.parametrize(

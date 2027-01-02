@@ -1022,7 +1022,7 @@ The sentinel is the same "complete release" contract the auto-updater uses — s
   * `ExecStart` is the generated `<prefix>/bin/mobaide-agent-launcher.sh` wrapper (the same wrapper macOS launchd uses).
   * The wrapper self-heals a missing, corrupt, or incomplete current-release venv by rolling `current_version` forward to the newest complete sibling release before exec. The in-venv launcher then rolls back a new release after 3 failed starts (**Release trial** in [versioning-and-updates.md](versioning-and-updates.md#install-layout)).
   * The unit sets `StartLimitBurst=10 / StartLimitIntervalSec=600` so those recovery paths can retry before systemd stops the unit, and `RestartForceExitStatus=75` so the updater's restart trigger is honoured.
-  * The agent runs as the user who invoked `sudo` (resolved from `$SUDO_USER`) so it can read/write the developer's `/home/<user>/<repo>` source trees. Override with `MOBAIDE_RUN_AS_USER=<user>` for CI / non-interactive provisioning.
+  * The agent runs as the user who invoked `sudo` (resolved from `$SUDO_USER`) so it can read/write the developer's `/home/<user>/<repo>` source trees. Override with `MOBAIDE_RUN_AS_USER=<user>` for CI / non-interactive provisioning. A root login (for example on a new VPS) must name the user: `curl -fsSL https://get.mobaide.com/install.sh | MOBAIDE_RUN_AS_USER=<user> bash`. Without it, the installer stops before any download and prints this command.
 * **macOS** — installs `~/Library/LaunchAgents/com.mobaide.agent.plist` (launchd).
   * `ThrottleInterval=10` spaces the restarts after a crash. A new release that crashes at start is rolled back after about 30 s.
   * The agent runs as the logged-in GUI user (not root). The installer resolves the target user (`MOBAIDE_RUN_AS_USER` → `$SUDO_USER` → console owner) and `chown`s the install prefix to that user.
@@ -1216,7 +1216,7 @@ The feature is on when the first three are set and `CLOUD_VOICE_ENABLED` is not 
 
 ### Rich answers (cards)
 
-Claude Code and Codex chat sessions can add a card to an answer (see "Rich answers" in [features.md](features.md)). The central server's `RICH_ANSWERS_ENABLED` (default `true`) is the kill switch. `false` tells clients and agents at their next connect: clients hide the opt-in, and agents lend the card tool to no chat session that starts, restarts or reloads from then on. A session that runs keeps the tool until its agent process restarts. Cards already in a conversation still show. The server reads it at startup, so a change needs a restart (`docker compose up -d`). An agent that clients reach only on the LAN never hears the switch.
+Claude Code, Codex, Cursor, Antigravity, GitHub Copilot, OpenCode, Pi and Junie chat sessions can add a card to an answer (see "Rich answers" in [features.md](features.md)). The central server's `RICH_ANSWERS_ENABLED` (default `true`) is the kill switch. `false` tells clients and agents at their next connect: clients hide the opt-in, and agents lend the card tool to no chat session that starts, restarts or reloads from then on. A session that runs keeps the tool until its agent process restarts. Cards already in a conversation still show. The server reads it at startup, so a change needs a restart (`docker compose up -d`). An agent that clients reach only on the LAN never hears the switch.
 
 ### Threat model
 

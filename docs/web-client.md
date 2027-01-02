@@ -360,10 +360,11 @@ for a directory typed by hand under "Custom path…".
 #### Remembered launch options
 
 **The wizard opens where the last launch left off** (CLA-232), as both mobile
-clients do. `localStorage` key `mobaide-launch-prefs` holds the four option
-buckets plus the last workspace name, and `launchPrefs.ts` is the seam in both
-directions. The pre-fill only *highlights* the row; it never advances the step,
-so a remembered workspace cannot launch past a screen the user never saw.
+clients do. `localStorage` key `mobaide-launch-prefs` holds one option bucket per
+kind, the `richAnswers` map and the last workspace name, and `launchPrefs.ts` is
+the seam in both directions. The pre-fill only *highlights* the row; it never
+advances the step, so a remembered workspace cannot launch past a screen the user
+never saw.
 
 Three things are load-bearing:
 
@@ -405,9 +406,12 @@ Requests are re-parsed through `createSessionRequestSchema` (a
 `z.strictObject`) and typed as the *generated* request, whose booleans are
 required — so a dropped flag is a compile error rather than a silent escalation.
 
-The Claude Code and Codex buckets also keep `richAnswers`, the "Rich answers
-(beta)" check box. The Auto Scan bucket never uses it. See "Rich answers
-(cards)" below for when the wizard shows it and what it sends.
+The "Rich answers (beta)" check box is not in the buckets. `richAnswers` is one
+map for all agents, by agent kind, and a create or a resume saves only the kind
+it starts. Older builds kept the choice in the `claude` and `codex` buckets;
+`sanitizeRichAnswers` reads it from there for a kind that the map does not have
+yet. See "Rich answers (cards)" below for when the wizard shows the check box and
+what it sends.
 
 ### Recent custom paths
 
@@ -517,13 +521,15 @@ returns to the list; its monitor screen is WEB-10. Agents with `capabilities.aut
 The contract is in PROTOCOL.md, "Delta 2026-12-21: Rich answers (cards)". The
 user-facing rules are in [features.md](features.md) ("Rich answers").
 
-**The toggle.** The config step shows "Rich answers (beta)" for a Claude Code
-or Codex chat only. Two flags must both be `true`: the agent's
+**The toggle.** The config step shows "Rich answers (beta)" when the session
+opens in the chat view and two flags are both `true`: the agent's
 `capabilities.chat.<kind>.rich_answers` (`chatRichAnswers`) and the central
 server's `capabilities.rich_answers` (`ServerInfo.richAnswers`, the kill
-switch). The check box is off by default and is remembered per kind. Create
-and resume requests carry `rich_answers: true` only when the toggle shows and
-is on; otherwise the key is absent.
+switch). The wizard has no list of agents for this, so an agent that gains the
+feature needs no web release. The check box is off by default and is remembered
+per kind (`WizardState.richAnswers`). Create and resume requests carry
+`rich_answers: true` only when the toggle shows and is on; otherwise the key is
+absent.
 
 **Decoding.** `chat/cards/cardModel.ts` checks the item's `card` again with
 the agent's limits (version, catalog, 32 KB, 60 blocks, 4 buttons of which 1 is

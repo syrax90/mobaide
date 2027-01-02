@@ -1,5 +1,5 @@
-"""The per-agent pages at ``/agents/<slug>``, and the clips of ``/auto-scan``
-and ``/localhost-preview``.
+"""The per-agent pages at ``/agents/<slug>``, and the clips of ``/auto-scan``,
+``/localhost-preview`` and ``/rich-answers``.
 
 One shared layout (``marketing_agent.html``) renders every page; each agent's
 own copy lives in ``agents/<slug>.html``, which extends it. The router, the
@@ -9,8 +9,8 @@ adding an agent here is what puts its page on all four.
 The demo clips are ``static/site/video/<slug>-<platform>.mp4`` with a poster
 frame beside each (``.webp``). Their sizes and lengths are restated here for the
 ``<video>`` boxes and the VideoObject JSON-LD; re-encoding a clip means updating
-its entry (``ffprobe`` gives both). The Auto Scan and the localhost preview page
-show the same demo switch, so their clips are listed here too.
+its entry (``ffprobe`` gives both). The Auto Scan, the localhost preview and the
+rich answers page show the same demo switch, so their clips are listed here too.
 """
 from __future__ import annotations
 
@@ -91,3 +91,8 @@ AUTO_SCAN_UPLOAD_DATE = "2026-11-29T00:00:00+00:00"
 LOCALHOST_PREVIEW_SLUG = "localhost-preview"
 LOCALHOST_PREVIEW_CLIPS = _clips(28, 26, 26)
 LOCALHOST_PREVIEW_UPLOAD_DATE = "2026-12-24T00:00:00+00:00"
+
+# /rich-answers: a test run, its fix and a release form as cards in one chat.
+RICH_ANSWERS_SLUG = "rich-answers"
+RICH_ANSWERS_CLIPS = _clips(39, 35, 35)
+RICH_ANSWERS_UPLOAD_DATE = "2027-01-02T00:00:00+00:00"

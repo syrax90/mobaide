@@ -25,7 +25,9 @@ import type {
   AutoScanSettings,
 } from '../../../protocol/dto/workspaces';
 import type { WorkspaceSummary } from '../../../api/workspaceRepository';
+import type { RichAnswersPrefs } from '../../../stores/launchPrefsStore';
 import { trimTrailingSeparator } from '../../../lib/pathCompletion';
+import type { ChatAgentKind } from './buildCreateRequest';
 import type { WorktreeBasePick } from './worktreeBase';
 
 export type WizardStep = 'workspace' | 'mode' | 'config';
@@ -91,8 +93,6 @@ export interface ClaudeBucket {
    * only, so it also opens the session there.
    */
   codeMode: boolean;
-  /** Claude Code chat only: "Rich answers (beta)", sent as `rich_answers`. Never in Auto Scan. */
-  richAnswers: boolean;
 }
 
 export interface CodexBucket {
@@ -109,8 +109,6 @@ export interface CodexBucket {
   reasoningEffort: CodexReasoningEffort | null;
   /** The classic terminal instead of the chat view. */
   terminalUi: boolean;
-  /** Chat only: "Rich answers (beta)", sent as `rich_answers`. Never in Auto Scan. */
-  richAnswers: boolean;
 }
 
 export interface AntigravityBucket {
@@ -303,6 +301,8 @@ export interface WizardState {
   cursor: CursorBucket;
   junie: JunieBucket;
   pi: PiBucket;
+  /** "Rich answers (beta)" by agent kind, sent as `rich_answers` by a chat. Never in Auto Scan. */
+  richAnswers: RichAnswersPrefs;
   git: GitBucket;
   /**
    * The base branch the user picked by hand, if any. Not persisted: the agent
@@ -331,7 +331,6 @@ const CLAUDE_DEFAULTS: ClaudeBucket = {
   initialPrompt: '',
   terminalUi: false,
   codeMode: false,
-  richAnswers: false,
 };
 
 /**
@@ -349,7 +348,6 @@ export const AUTO_SCAN_AGENT_DEFAULTS: AutoScanAgentBuckets = {
     autoReview: false,
     reasoningEffort: 'high',
     terminalUi: false,
-    richAnswers: false,
   },
   antigravity: {
     model: null,
@@ -386,7 +384,6 @@ export const INITIAL_WIZARD_STATE: WizardState = {
     autoReview: false,
     reasoningEffort: 'high',
     terminalUi: false,
-    richAnswers: false,
   },
   antigravity: {
     model: null,
@@ -400,6 +397,7 @@ export const INITIAL_WIZARD_STATE: WizardState = {
   cursor: { force: false, terminalUi: false },
   junie: { planMode: false, brave: false, terminalUi: false },
   pi: { terminalUi: false, codeMode: false },
+  richAnswers: {},
   git: { worktree: false, branchName: '' },
   worktreeBasePick: null,
   autoScanPromptSeededFor: null,
@@ -660,7 +658,6 @@ function codexFromScan(options: CodexScanOptionsInput): CodexBucket {
     reasoningEffort:
       options.reasoning_effort === undefined ? defaults.reasoningEffort : options.reasoning_effort,
     terminalUi: false,
-    richAnswers: false,
   };
 }
 
@@ -783,8 +780,7 @@ export type WizardAction =
         | 'noMemory'
         | 'planMode'
         | 'terminalUi'
-        | 'codeMode'
-        | 'richAnswers';
+        | 'codeMode';
       value: boolean;
     }
   | {
@@ -813,7 +809,6 @@ export type WizardAction =
   | { type: 'setCodexSandbox'; sandbox: CodexSandbox; target?: AgentBucketTarget }
   | { type: 'setCodexApproval'; approval: CodexApproval; target?: AgentBucketTarget }
   | { type: 'setCodexTerminalUi'; value: boolean }
-  | { type: 'setCodexRichAnswers'; value: boolean }
   | { type: 'setAntigravityModel'; model: string | null; target?: AgentBucketTarget }
   | { type: 'setAntigravitySkipPermissions'; value: boolean; target?: AgentBucketTarget }
   | { type: 'setAntigravitySandbox'; value: boolean; target?: AgentBucketTarget }
@@ -833,6 +828,7 @@ export type WizardAction =
   | { type: 'setJunieTerminalUi'; value: boolean }
   | { type: 'setPiTerminalUi'; value: boolean }
   | { type: 'setPiCodeMode'; value: boolean; target?: AgentBucketTarget }
+  | { type: 'setRichAnswers'; kind: ChatAgentKind; value: boolean }
   | { type: 'setWorktree'; value: boolean }
   | { type: 'setBranchName'; value: string }
   | { type: 'setWorktreeBase'; pick: WorktreeBasePick }
@@ -1071,9 +1067,6 @@ export function wizardReducer(state: WizardState, action: WizardAction): WizardS
     case 'setCodexTerminalUi':
       return { ...state, codex: { ...state.codex, terminalUi: action.value } };
 
-    case 'setCodexRichAnswers':
-      return { ...state, codex: { ...state.codex, richAnswers: action.value } };
-
     case 'setAntigravityModel':
       return withAgentBucket(state, 'antigravity', action.target, (antigravity) => ({
         ...antigravity,
@@ -1167,6 +1160,9 @@ export function wizardReducer(state: WizardState, action: WizardAction): WizardS
         ...pi,
         codeMode: action.value,
       }));
+
+    case 'setRichAnswers':
+      return { ...state, richAnswers: { ...state.richAnswers, [action.kind]: action.value } };
 
     case 'setWorktree':
       return { ...state, git: { ...state.git, worktree: action.value } };

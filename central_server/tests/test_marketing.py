@@ -26,6 +26,8 @@ from central_server.marketing.agent_pages import (
     AUTO_SCAN_SLUG,
     LOCALHOST_PREVIEW_CLIPS,
     LOCALHOST_PREVIEW_SLUG,
+    RICH_ANSWERS_CLIPS,
+    RICH_ANSWERS_SLUG,
     DemoClip,
 )
 from central_server.marketing.loader import (
@@ -659,7 +661,7 @@ _SAME_ORIGIN_ASSET_RE = re.compile(
 
 
 class TestRichAnswersPage:
-    """``/rich-answers``: a page of captures under the strict site policy."""
+    """``/rich-answers``: clips and captures under the strict site policy."""
 
     async def test_fits_the_strict_site_policy(self, client) -> None:
         """The page has no consent banner, so it gets no Google origin: what
@@ -705,19 +707,21 @@ class DemoPage:
     clips: tuple[DemoClip, ...]
 
 
-# Every page with the demo clip switch: one per built-in agent, plus Auto Scan
-# and the localhost preview.
+# Every page with the demo clip switch: one per built-in agent, plus Auto Scan,
+# the localhost preview and the rich answers.
 DEMO_PAGES = (
     *(DemoPage(page.path, page.slug, page.clips) for page in AGENT_PAGES),
     DemoPage("/auto-scan", AUTO_SCAN_SLUG, AUTO_SCAN_CLIPS),
     DemoPage("/localhost-preview", LOCALHOST_PREVIEW_SLUG, LOCALHOST_PREVIEW_CLIPS),
+    DemoPage("/rich-answers", RICH_ANSWERS_SLUG, RICH_ANSWERS_CLIPS),
 )
 
 
 @pytest.mark.parametrize("page", DEMO_PAGES, ids=lambda page: page.slug)
 class TestDemoPages:
-    """``/agents/<slug>``, ``/auto-scan`` and ``/localhost-preview``: each the
-    target of searches for its agent or feature, so it must index cleanly."""
+    """``/agents/<slug>``, ``/auto-scan``, ``/localhost-preview`` and
+    ``/rich-answers``: each the target of searches for its agent or feature, so
+    it must index cleanly."""
 
     async def test_takes_the_strict_policy_without_a_google_tag(
         self, client, page

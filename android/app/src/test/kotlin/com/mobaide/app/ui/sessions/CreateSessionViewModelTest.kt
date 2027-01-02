@@ -159,6 +159,8 @@ class CreateSessionViewModelTest {
         coEvery { prefs.setLastUsedJunieOptions(any()) } just Runs
         coEvery { prefs.getLastUsedPiOptions() } returns null
         coEvery { prefs.setLastUsedPiOptions(any()) } just Runs
+        coEvery { prefs.getLastUsedRichAnswers() } returns emptyMap()
+        coEvery { prefs.setLastUsedRichAnswers(any(), any()) } just Runs
         coEvery { prefs.getRecentCustomPaths(any()) } returns recentCustomPaths
         coEvery { prefs.addRecentCustomPath(any(), any()) } just Runs
         coEvery { prefs.removeRecentCustomPath(any(), any()) } just Runs
@@ -5606,11 +5608,55 @@ class CreateSessionViewModelTest {
         assertFalse(s.opencodeCodeMode)
         assertTrue(s.piCodeMode)
     }
+
+    /** One agent kind with a chat view: its "Terminal" choice and its submit. */
+    private class ChatKind(
+        val kind: String,
+        val terminalUi: CreateSessionViewModel.(Boolean) -> Unit,
+        val submit: CreateSessionViewModel.() -> Unit,
+    )
+
+    private val chatKinds = listOf(
+        ChatKind("claude", { toggleTerminalUi(it) }, { submit() }),
+        ChatKind("codex", { toggleCodexTerminalUi(it) }, { submitCodex() }),
+        ChatKind("antigravity", { toggleAntigravityTerminalUi(it) }, { submitAntigravity() }),
+        ChatKind("opencode", { toggleOpenCodeTerminalUi(it) }, { submitOpenCode() }),
+        ChatKind("copilot", { toggleCopilotTerminalUi(it) }, { submitCopilot() }),
+        ChatKind("cursor", { toggleCursorTerminalUi(it) }, { submitCursor() }),
+        ChatKind("junie", { toggleJunieTerminalUi(it) }, { submitJunie() }),
+        ChatKind("pi", { togglePiTerminalUi(it) }, { submitPi() }),
+    )
+
+    /** `capabilities.chat` of an agent that runs every chat kind, with cards for [cardKinds] only. */
+    private fun richChat(cardKinds: Set<String>): String =
+        chatKinds.joinToString(",", "{", "}") { """"${it.kind}":{"resume":true,"rich_answers":${it.kind in cardKinds}}""" }
+
+    private fun TestScope.richAnswersVm(
+        fx: Fixture,
+        chat: String = richChat(chatKinds.map { it.kind }.toSet()),
+        relayAllows: Boolean? = true,
+    ): CreateSessionViewModel {
+        coEvery { fx.sessionRepo.getAgentVersion() } returns chatVersion(chat)
+        val vm = fx.buildVm(versionGate = relay(relayAllows))
+        advanceUntilIdle()
+        vm.refreshCliAvailability()
+        advanceUntilIdle()
+        vm.selectWorkspace("alpha")
+        return vm
+    }
+
+    private fun Fixture.captureRequests(): List<CreateSessionRequest> {
+        val requests = mutableListOf<CreateSessionRequest>()
+        coEvery { sessionRepo.createSession(capture(requests)) } returns
+            SessionResponse("sess-rich", "starting", "2026-12-21T00:00:00Z")
+        return requests
+    }
+
     @Test
-    fun claudeRichAnswers_isOfferedAndSent_onlyWhenTheRelayAndTheAgentAllowIt_inTheChatView() = runTest {
+    fun richAnswers_areOfferedAndSent_onlyWhenTheRelayAndTheAgentAllowThem_inTheChatView() = runTest {
         data class Case(
             val name: String,
-            val claudeChat: String = """{"claude":{"resume":true,"rich_answers":true}}""",
+            val chat: (kind: String) -> String = { richChat(setOf(it)) },
             val relayAllows: Boolean? = true,
             val terminal: Boolean = false,
             val toggled: Boolean = true,
@@ -5622,30 +5668,44 @@ class CreateSessionViewModelTest {
             Case("the user left it off", toggled = false, offered = true),
             Case("the relay's kill switch is off", relayAllows = false),
             Case("the relay cannot be read", relayAllows = null),
-            Case("an agent without the capability", claudeChat = """{"claude":{"resume":true}}"""),
-            Case("an agent whose capability is off", claudeChat = """{"claude":{"resume":true,"rich_answers":false}}"""),
+            Case("an agent without the capability", chat = { """{"$it":{"resume":true}}""" }),
+            Case("the capability of the other kinds only", chat = { kind -> richChat(chatKinds.map { it.kind }.toSet() - kind) }),
             Case("the terminal view", terminal = true),
         )
-        for (case in cases) {
+        for (agent in chatKinds) for (case in cases) {
+            val name = "${agent.kind}: ${case.name}"
             val fx = newFixture()
-            coEvery { fx.sessionRepo.getAgentVersion() } returns chatVersion(case.claudeChat)
-            val requestSlot = slot<CreateSessionRequest>()
-            coEvery { fx.sessionRepo.createSession(capture(requestSlot)) } returns
-                SessionResponse("sess-rich", "starting", "2026-12-21T00:00:00Z")
-            val vm = fx.buildVm(versionGate = relay(case.relayAllows))
-            advanceUntilIdle()
-            vm.refreshCliAvailability()
-            advanceUntilIdle()
-            vm.selectWorkspace("alpha")
-            vm.toggleClaudeRichAnswers(case.toggled)
-            vm.toggleTerminalUi(case.terminal)
+            val requests = fx.captureRequests()
+            val vm = richAnswersVm(fx, case.chat(agent.kind), case.relayAllows)
+            vm.setRichAnswers(agent.kind, case.toggled)
+            agent.terminalUi(vm, case.terminal)
 
-            assertEquals(case.name, case.offered, vm.uiState.value.claudeOffersRichAnswers)
+            assertEquals(name, case.offered, vm.uiState.value.offersRichAnswers(agent.kind))
 
-            vm.submit()
+            agent.submit(vm)
             advanceUntilIdle()
 
-            assertEquals(case.name, case.sent, requestSlot.captured.rich_answers)
+            assertEquals(name, agent.kind, requests.single().cli ?: "claude")
+            assertEquals(name, case.sent, requests.single().rich_answers)
+        }
+    }
+
+    @Test
+    fun richAnswers_reachAChatInACustomFolder() = runTest {
+        for (agent in chatKinds) {
+            val fx = newFixture()
+            val requests = fx.captureRequests()
+            val vm = richAnswersVm(fx)
+            vm.selectCustomPath()
+            advanceUntilIdle()
+            vm.setCustomPathDraft(hostAbsolutePath)
+            vm.setRichAnswers(agent.kind, true)
+
+            agent.submit(vm)
+            advanceUntilIdle()
+
+            assertEquals(agent.kind, hostAbsolutePath, requests.single().cwd)
+            assertEquals(agent.kind, true, requests.single().rich_answers)
         }
     }
 
@@ -5664,54 +5724,55 @@ class CreateSessionViewModelTest {
 
         assertFalse(vm.uiState.value.cliAvailabilityLoading)
         assertTrue(vm.uiState.value.claudeResumeAvailable)
-        assertFalse(vm.uiState.value.claudeOffersRichAnswers)
+        assertFalse(vm.uiState.value.offersRichAnswers("claude"))
 
         relayAnswer.complete(relayVersion(richAnswers = true))
         advanceUntilIdle()
 
-        assertTrue(vm.uiState.value.claudeOffersRichAnswers)
+        assertTrue(vm.uiState.value.offersRichAnswers("claude"))
     }
 
     @Test
-    fun richAnswers_reachCodexAndResumedChats_andEachAgentKeepsItsOwnChoice() = runTest {
+    fun richAnswers_reachAResumedChat_onlyForTheAgentTheyAreOnFor() = runTest {
+        for (agent in chatKinds) {
+            val fx = newFixture()
+            val requests = fx.captureRequests()
+            val vm = richAnswersVm(fx)
+            val stored = ChatStoredSession(session_id = "external-1", cwd = "/p/alpha")
+            for (other in chatKinds - agent) vm.setRichAnswers(other.kind, true)
+
+            vm.resumeChatSession(agent.kind, stored)
+            advanceUntilIdle()
+            assertEquals("external-1", requests.last().chat_resume_id)
+            assertNull("${agent.kind} is off", requests.last().rich_answers)
+
+            vm.setRichAnswers(agent.kind, true)
+            vm.resumeChatSession(agent.kind, stored)
+            advanceUntilIdle()
+            assertEquals(agent.kind, true, requests.last().rich_answers)
+        }
+    }
+
+    @Test
+    fun richAnswers_areRestoredPerAgent_andALaunchSavesItsOwnChoiceOnly() = runTest {
         val fx = newFixture()
-        coEvery { fx.sessionRepo.getAgentVersion() } returns chatVersion(
-            """{"claude":{"resume":true,"rich_answers":true},"codex":{"resume":true,"rich_answers":true}}""",
+        fx.captureRequests()
+        val saved = mutableMapOf("claude" to true, "junie" to true)
+        coEvery { fx.prefs.getLastUsedRichAnswers() } answers { saved.toMap() }
+        coEvery { fx.prefs.setLastUsedRichAnswers(any(), any()) } answers { saved[firstArg()] = secondArg() }
+
+        val vm = richAnswersVm(fx)
+        assertEquals(
+            listOf("claude", "junie"),
+            chatKinds.map { it.kind }.filter { vm.uiState.value.richAnswersOn(it) },
         )
-        val requests = mutableListOf<CreateSessionRequest>()
-        coEvery { fx.sessionRepo.createSession(capture(requests)) } returns
-            SessionResponse("sess-rich", "starting", "2026-12-21T00:00:00Z")
-        val codexPrefs = slot<CodexLaunchPrefs>()
-        coEvery { fx.prefs.setLastUsedCodexOptions(capture(codexPrefs)) } just Runs
-        val vm = fx.buildVm(versionGate = relay(richAnswers = true))
-        advanceUntilIdle()
-        vm.refreshCliAvailability()
+
+        vm.setRichAnswers("cursor", true)
+        vm.setRichAnswers("claude", false)
+        vm.submitCursor()
         advanceUntilIdle()
 
-        vm.selectWorkspace("alpha")
-        vm.selectCodexMode()
-        vm.toggleCodexRichAnswers(true)
-        vm.submitCodex()
-        advanceUntilIdle()
-
-        assertEquals("codex", requests.last().cli)
-        assertEquals(true, requests.last().rich_answers)
-        assertTrue(codexPrefs.captured.richAnswers)
-        assertFalse("the Claude Code toggle is its own", vm.uiState.value.claudeRichAnswers)
-
-        vm.resumeChatSession("codex", ChatStoredSession(session_id = "external-1", cwd = "/p/alpha"))
-        advanceUntilIdle()
-        assertEquals(true, requests.last().rich_answers)
-
-        vm.resumeChatSession("claude", ChatStoredSession(session_id = "external-2", cwd = "/p/alpha"))
-        advanceUntilIdle()
-        assertNull(requests.last().rich_answers)
-
-        vm.toggleClaudeRichAnswers(true)
-        vm.resumeChatSession("claude", ChatStoredSession(session_id = "external-3", cwd = "/p/alpha"))
-        advanceUntilIdle()
-        assertEquals("external-3", requests.last().chat_resume_id)
-        assertEquals(true, requests.last().rich_answers)
+        assertEquals(mapOf("claude" to true, "junie" to true, "cursor" to true), saved)
     }
 }
 

@@ -161,30 +161,23 @@ export function terminalUiOf(state: WizardState, kind: ChatAgentKind): boolean {
   }
 }
 
-/** The kind's "Rich answers (beta)" choice, or `null` for a kind that has no such option. */
-export function richAnswersOf(state: WizardState, kind: ChatAgentKind): boolean | null {
-  switch (kind) {
-    case 'claude':
-      return state.claude.richAnswers;
-    case 'codex':
-      return state.codex.richAnswers;
-    default:
-      return null;
-  }
+/** The kind's "Rich answers (beta)" choice, off until the user turns it on. */
+export function richAnswersOf(state: WizardState, kind: ChatAgentKind): boolean {
+  return state.richAnswers[kind] === true;
 }
 
 /**
- * Whether the wizard offers "Rich answers (beta)" for a kind's chat: the kind
- * has the option, the agent advertises it for the kind and the central
- * server's switch allows it (PROTOCOL.md "Rich answers").
+ * Whether the wizard offers "Rich answers (beta)" for a kind's chat: the agent
+ * advertises it for the kind and the central server's switch allows it
+ * (PROTOCOL.md "Rich answers"). The kind itself is never checked, so an agent
+ * that gains the feature needs no client release.
  */
 export function richAnswersOffered(
-  state: WizardState,
   kind: ChatAgentKind,
   capabilities: AgentVersionInfo | undefined,
   serverAllows: boolean,
 ): boolean {
-  return serverAllows && richAnswersOf(state, kind) !== null && chatRichAnswers(capabilities, kind);
+  return serverAllows && chatRichAnswers(capabilities, kind);
 }
 
 /** `rich_answers: true` when a chat launch carries it, else nothing: an older agent knows no such field. */
@@ -193,9 +186,18 @@ function richAnswersField(
   kind: ChatAgentKind,
   chat: boolean,
 ): { rich_answers?: true } {
-  return chat && context.richAnswers === true && richAnswersOf(context.state, kind) === true
+  return chat && context.richAnswers === true && richAnswersOf(context.state, kind)
     ? { rich_answers: true }
     : {};
+}
+
+/** The fields of a new agent session that follow its "Open sessions in" choice. */
+function viewFields(
+  context: BuildContext,
+  kind: ChatAgentKind,
+): { ui: 'chat' | 'terminal'; rich_answers?: true } {
+  const chat = usesChatView(terminalUiOf(context.state, kind), context.chat);
+  return { ui: chat ? 'chat' : 'terminal', ...richAnswersField(context, kind, chat) };
 }
 
 /** Blank-after-trim omits the key; otherwise the value goes untrimmed (a prompt's trailing newline is intentional). */
@@ -389,13 +391,11 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
       // Managed CLIs carry worktree intent inside their own options block; the
       // top-level flag is only read on the shell path.
       worktree: false,
-      ui: chat ? 'chat' : 'terminal',
-      ...richAnswersField(context, 'claude', chat),
+      ...viewFields(context, 'claude'),
     };
   }
 
   if (mode === 'codex') {
-    const chat = usesChatView(state.codex.terminalUi, context.chat);
     return {
       ...base,
       cli: 'codex',
@@ -409,8 +409,7 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
         context.codexAutoReview,
       ),
       worktree: false,
-      ui: chat ? 'chat' : 'terminal',
-      ...richAnswersField(context, 'codex', chat),
+      ...viewFields(context, 'codex'),
     };
   }
 
@@ -424,7 +423,7 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
         baseBranch: place.baseBranch,
       }),
       worktree: false,
-      ui: usesChatView(state.antigravity.terminalUi, context.chat) ? 'chat' : 'terminal',
+      ...viewFields(context, 'antigravity'),
     };
   }
 
@@ -438,7 +437,7 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
         baseBranch: place.baseBranch,
       }),
       worktree: false,
-      ui: usesChatView(state.opencode.terminalUi, context.chat) ? 'chat' : 'terminal',
+      ...viewFields(context, 'opencode'),
     };
   }
 
@@ -456,7 +455,7 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
         context,
       ),
       worktree: false,
-      ui: usesChatView(state.copilot.terminalUi, context.chat) ? 'chat' : 'terminal',
+      ...viewFields(context, 'copilot'),
     };
   }
 
@@ -470,7 +469,7 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
         baseBranch: place.baseBranch,
       }),
       worktree: false,
-      ui: usesChatView(state.cursor.terminalUi, context.chat) ? 'chat' : 'terminal',
+      ...viewFields(context, 'cursor'),
     };
   }
 
@@ -484,7 +483,7 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
         baseBranch: place.baseBranch,
       }),
       worktree: false,
-      ui: usesChatView(state.junie.terminalUi, context.chat) ? 'chat' : 'terminal',
+      ...viewFields(context, 'junie'),
     };
   }
 
@@ -498,7 +497,7 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
         baseBranch: place.baseBranch,
       }),
       worktree: false,
-      ui: usesChatView(state.pi.terminalUi, context.chat) ? 'chat' : 'terminal',
+      ...viewFields(context, 'pi'),
     };
   }
 

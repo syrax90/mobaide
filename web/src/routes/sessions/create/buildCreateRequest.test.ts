@@ -12,6 +12,7 @@ import {
   buildStartScanRequest,
   richAnswersOffered,
   type BuildContext,
+  type ChatAgentKind,
   type CreateSessionRequest,
 } from './buildCreateRequest';
 import {
@@ -56,7 +57,6 @@ const POPULATED: WizardState = {
     initialPrompt: 'claude prompt',
     terminalUi: false,
     codeMode: false,
-    richAnswers: true,
   },
   autoScan: {
     model: 'haiku',
@@ -72,7 +72,6 @@ const POPULATED: WizardState = {
     initialPrompt: 'scan the backlog',
     terminalUi: false,
     codeMode: false,
-    richAnswers: true,
   },
   codex: {
     model: 'gpt-5.4',
@@ -82,7 +81,6 @@ const POPULATED: WizardState = {
     autoReview: false,
     reasoningEffort: null,
     terminalUi: false,
-    richAnswers: true,
   },
   antigravity: {
     model: 'Gemini 3.1 Pro (High)',
@@ -96,6 +94,7 @@ const POPULATED: WizardState = {
   cursor: { force: true, terminalUi: false },
   junie: { planMode: true, brave: true, terminalUi: false },
   pi: { terminalUi: false, codeMode: false },
+  richAnswers: { claude: true, codex: true, opencode: true },
   git: { worktree: true, branchName: 'feature/x' },
   autoScanPromptSeededFor: gitWorkspace.name,
 };
@@ -1492,12 +1491,21 @@ describe('Rich answers', () => {
     ...INITIAL_WIZARD_STATE,
     selection: { kind: 'stored', name: gitWorkspace.name },
   };
+  const CHAT_KINDS = [
+    'claude',
+    'codex',
+    'antigravity',
+    'opencode',
+    'copilot',
+    'cursor',
+    'junie',
+    'pi',
+  ] as const satisfies readonly ChatAgentKind[];
   const ON: WizardState = {
     ...FRESH,
-    claude: { ...FRESH.claude, richAnswers: true },
-    autoScan: { ...FRESH.autoScan, richAnswers: true },
-    codex: { ...FRESH.codex, richAnswers: true },
+    richAnswers: Object.fromEntries(CHAT_KINDS.map((kind) => [kind, true])),
   };
+  const CURSOR_ONLY: WizardState = { ...FRESH, richAnswers: { cursor: true } };
   const stored: ChatStoredSession = {
     session_id: 'external-4444',
     cwd: gitWorkspace.path,
@@ -1508,16 +1516,24 @@ describe('Rich answers', () => {
   };
 
   it.each<[string, WizardState, WizardMode, ChatSupport, boolean | undefined, boolean]>([
-    ['a Claude Code chat with the toggle shown and on', ON, 'claude', AVAILABLE, true, true],
-    ['a Codex chat with the toggle shown and on', ON, 'codex', AVAILABLE, true, true],
+    ...CHAT_KINDS.map((kind): [string, WizardState, WizardMode, ChatSupport, boolean, boolean] => [
+      `a ${kind} chat with the toggle shown and on`,
+      ON,
+      kind,
+      AVAILABLE,
+      true,
+      true,
+    ]),
     ['the toggle shown but off', FRESH, 'claude', AVAILABLE, true, false],
     ['the toggle on but not shown', ON, 'claude', AVAILABLE, false, false],
     ['no offer in the context', ON, 'codex', AVAILABLE, undefined, false],
     ['Claude Code in the terminal', { ...ON, claude: { ...ON.claude, terminalUi: true } }, 'claude', AVAILABLE, true, false],
     ['Codex in the terminal', { ...ON, codex: { ...ON.codex, terminalUi: true } }, 'codex', AVAILABLE, true, false],
+    ['Cursor in the terminal', { ...ON, cursor: { ...ON.cursor, terminalUi: true } }, 'cursor', AVAILABLE, true, false],
     ['no chat on this PC', ON, 'claude', { kind: 'unavailable' }, true, false],
-    ['another agent kind', ON, 'opencode', AVAILABLE, true, false],
+    ['the choice made for another agent', CURSOR_ONLY, 'junie', AVAILABLE, true, false],
     ['a shell', ON, 'shell', AVAILABLE, true, false],
+    ['a custom agent', ON, CUSTOM, AVAILABLE, true, false],
   ])('create: %s', (_name, state, mode, chat, richAnswers, sent) => {
     const request = buildCreateRequest({ state, mode, workspace: gitWorkspace, chat, richAnswers });
 
@@ -1526,10 +1542,16 @@ describe('Rich answers', () => {
     expect(() => createSessionRequestSchema.parse(request)).not.toThrow();
   });
 
-  it.each<[string, WizardState, 'claude' | 'codex', boolean, boolean]>([
-    ['a Claude Code Continue with the toggle on', ON, 'claude', true, true],
-    ['a Codex Continue with the toggle on', ON, 'codex', true, true],
+  it.each<[string, WizardState, ChatAgentKind, boolean, boolean]>([
+    ...CHAT_KINDS.map((kind): [string, WizardState, ChatAgentKind, boolean, boolean] => [
+      `a ${kind} Continue with the toggle on`,
+      ON,
+      kind,
+      true,
+      true,
+    ]),
     ['a Continue with the toggle off', FRESH, 'codex', true, false],
+    ['a Continue with the choice made for another agent', CURSOR_ONLY, 'pi', true, false],
     ['a Continue the toggle is not shown for', ON, 'claude', false, false],
   ])('resume: %s', (_name, state, kind, richAnswers, sent) => {
     const request = buildResumeRequest({ state, mode: kind, workspace: gitWorkspace, richAnswers }, kind, stored);
@@ -1553,21 +1575,25 @@ describe('Rich answers', () => {
       min_client_version: 6,
       capabilities: { chat },
     });
-  const RICH = version({
-    claude: { resume: true, rich_answers: true },
-    codex: { resume: true, live: true, rich_answers: true },
-    opencode: { resume: true, rich_answers: true },
-  });
+  const RICH = version(
+    Object.fromEntries(CHAT_KINDS.map((kind) => [kind, { resume: true, rich_answers: true }])),
+  );
 
-  it.each<[string, 'claude' | 'codex' | 'opencode', ReturnType<typeof version> | undefined, boolean, boolean]>([
-    ['Claude Code, both switches on', 'claude', RICH, true, true],
-    ['Codex, both switches on', 'codex', RICH, true, true],
+  it.each<[string, ChatAgentKind, ReturnType<typeof version> | undefined, boolean, boolean]>([
+    ...CHAT_KINDS.map((kind): [string, ChatAgentKind, typeof RICH, boolean, boolean] => [
+      `${kind}, both switches on`,
+      kind,
+      RICH,
+      true,
+      true,
+    ]),
     ['the central server switch off', 'claude', RICH, false, false],
+    ['the central server switch off for another agent', 'opencode', RICH, false, false],
     ['the agent without the key for the kind', 'claude', version({ claude: { resume: true } }), true, false],
     ['the agent key not a boolean', 'codex', version({ codex: { resume: true, rich_answers: 'true' } }), true, false],
+    ['only another kind with the key', 'copilot', version({ claude: { resume: true, rich_answers: true }, copilot: { resume: true } }), true, false],
     ['no capabilities yet', 'claude', undefined, true, false],
-    ['a kind with no such option', 'opencode', RICH, true, false],
   ])('offers it only when both capabilities are true: %s', (_name, kind, capabilities, serverAllows, offered) => {
-    expect(richAnswersOffered(FRESH, kind, capabilities, serverAllows)).toBe(offered);
+    expect(richAnswersOffered(kind, capabilities, serverAllows)).toBe(offered);
   });
 });

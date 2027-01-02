@@ -107,6 +107,12 @@ def child_update(params: Any, root_session_id: str | None) -> ChildUpdate | None
     if not isinstance(tool_id, str) or not tool_id:
         return None
     projected = dict(update)
+    meta = update.get("_meta")
+    # The mark that tells a child's call from one of the conversation itself.
+    projected["_meta"] = {
+        OPENCODE_CHILD_META: {"id": child_id, "title": title},
+        **(meta if isinstance(meta, dict) else {}),
+    }
     if not tool_id.startswith(f"{child_id}:"):
         # OpenCode projects the update itself; an unprojected one still must
         # not collide with a tool call of the parent.

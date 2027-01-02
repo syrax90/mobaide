@@ -316,6 +316,24 @@ The existing `mTouchToWindowOffsetX` parent-move compensation in `moveTo` is wha
 
 **Why.** Selection could not reach off-screen text: in Static display mode nothing panned the host horizontally during a handle drag, and the upstream vertical step ran only on `ACTION_MOVE`, so a finger held still at an edge stopped scrolling. iOS parity: `TerminalSelectionController.updateAutoscroll` / `TerminalSelection.autoscrollColumns`.
 
+### 2027-01-01: `TextSelectionHandleView.java::moveTo`
+
+- **File:method:** `terminal-view/.../textselection/TextSelectionHandleView.java::moveTo`
+- **Upstream link:** [upstream](https://github.com/termux/termux-app/blob/master/terminal-view/src/main/java/com/termux/view/textselection/TextSelectionHandleView.java)
+
+**What changed.** `mHandle.update(x1, y1, getWidth(), getHeight())` became `mHandle.update(x1, y1, -1, -1)`, which moves the popup and keeps its `WRAP_CONTENT` size.
+
+**Why.** Issue #1321: `TerminalView.onDraw()` moves the handles again right after they open. If the handle view had no layout yet, its width and height were 0, so the popup got a fixed size of 0 x 0 and the drag handles never showed.
+
+### 2027-01-01: `TextSelectionCursorController.java` (handles follow the host)
+
+- **File:method:** `terminal-view/.../textselection/TextSelectionCursorController.java::show`, `::hide`, `::render`, `::onDetached` (+ new `mFollowHost`, `followHost`, `positionHandles`)
+- **Upstream link:** [upstream](https://github.com/termux/termux-app/blob/master/terminal-view/src/main/java/com/termux/view/textselection/TextSelectionCursorController.java)
+
+**What changed.** While a selection is open, an `OnPreDrawListener` compares the location of the `TerminalView` in the window with the last one and repositions both handles when it changed. The listener is added in `show()` and removed in `hide()` and `onDetached()`.
+
+**Why.** Issue #1321: the handles are popup windows that only `onDraw()` moved. A sideways pan in Static mode and the keyboard pan (see [`ImeFloatingPan`](../android/app/src/main/java/com/mobaide/app/ui/terminal/ImeFloatingPan.kt)) move the view without a redraw, so the handles stayed behind under unrelated text.
+
 ### App-side note on the OSC 52 clipboard sink
 
 **CLA-63 note (app-side behavior, not a fork edit):** The app now implements the previously-no-op clipboard sink (`TerminalSessionCallback.onCopyTextToClipboard` in `android/app/.../ui/terminal/TerminalSurfaceView.kt`).
