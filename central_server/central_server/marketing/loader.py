@@ -28,6 +28,9 @@ from .agent_pages import (
     LOCALHOST_PREVIEW_CLIPS,
     LOCALHOST_PREVIEW_SLUG,
     LOCALHOST_PREVIEW_UPLOAD_DATE,
+    RICH_ANSWERS_CLIPS,
+    RICH_ANSWERS_SLUG,
+    RICH_ANSWERS_UPLOAD_DATE,
 )
 
 logger = get_logger(__name__)
@@ -152,13 +155,17 @@ def render_rich_answers(
     templates_dir: Path | None = None,
 ) -> str:
     """Render the ``/rich-answers`` feature page; same contract as
-    :func:`render_landing`."""
+    :func:`render_landing`. It shows the agent pages' demo switch, so it gets
+    their clip records."""
     return _render_page(
         _RICH_ANSWERS_TEMPLATE_NAME,
         site_origin,
         app_origin,
         asset_version,
         templates_dir,
+        slug=RICH_ANSWERS_SLUG,
+        clips=RICH_ANSWERS_CLIPS,
+        demo_upload_date=RICH_ANSWERS_UPLOAD_DATE,
     )
 
 
