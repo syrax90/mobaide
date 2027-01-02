@@ -5,7 +5,7 @@
 
   1. NO inline `style="..."`, NO inline <script>, NO `on...=` handler. The page
      takes the strict site CSP (`default-src 'self'`), so it carries no consent
-     banner, and every picture is a same-origin file under static/site.
+     banner, and every picture and clip is a same-origin file under static/site.
   2. Every claim is checked against the code: docs/features.md, Rich answers;
      PROTOCOL.md, "Rich answers (cards)"; the catalog in
      mobaide_agent/mobaide/acp/cards/. Never write "end-to-end" and never
@@ -14,10 +14,11 @@
   Every picture is a real answer of Claude Code or Codex CLI to the prompt
   beside it: a new prompt needs a new capture (docs/website.md, The rich
   answers page). The example prompts name no tool and no format on purpose.
+  The clips replay one real chat; the fine print below them says what was cut.
 
-  The title and the description are reused inside the JSON-LD block, and the
-  texts of an example inside attributes, so none of them holds a double quote
-  or a backslash.
+  The title, the description and the clip texts are reused inside the JSON-LD
+  block, and the texts of an example inside attributes, so none of them holds a
+  double quote or a backslash.
 #}
 {#- One example: the prompt as text that can be copied, the capture of the
     prompt and its card, and the blocks the card is made of. site.js reads the
@@ -44,7 +45,7 @@
           <figcaption class="ex-blocks"><span class="sr-only">Blocks in this card: </span>{% for block in blocks %}<code>{{ block }}</code>{% endfor %}</figcaption>
         </figure>
       </li>
-{%- endmacro %}<!DOCTYPE html>
+{%- endmacro %}{% import "_demo_switch.html" as demo with context %}<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -84,7 +85,9 @@
    statement sets the `js` class the reveal start states key on. #}
 <script src="/static/site/site.js?v={{ asset_version }}"></script>
 
-{# A data block, not executable script — CSP's script-src does not apply. #}
+{# A data block, not executable script — CSP's script-src does not apply.
+   The clip and poster URLs carry no `?v=`: crawlers key a video on its URL,
+   and the files answer without the query. #}
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -99,7 +102,8 @@
       "isPartOf": {"@type": "WebSite", "name": "Mobaide", "url": "{{ site_origin }}/"},
       "breadcrumb": {"@id": "{{ page_url }}#breadcrumb"},
       "about": {"@id": "{{ page_url }}#app"},
-      "primaryImageOfPage": "{{ site_origin }}/static/site/img/shot-web-rich-hero.webp"
+      "primaryImageOfPage": "{{ site_origin }}/static/site/video/{{ slug }}-web.webp",
+      "video": [{% for clip in clips %}{"@id": "{{ page_url }}#video-{{ clip.platform }}"}{% if not loop.last %}, {% endif %}{% endfor %}]
     },
     {
       "@type": "BreadcrumbList",
@@ -122,7 +126,19 @@
         "https://apps.apple.com/app/id6797191741"
       ],
       "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}
-    }
+    }{% for clip in clips %},
+    {
+      "@type": "VideoObject",
+      "@id": "{{ page_url }}#video-{{ clip.platform }}",
+      "name": "Rich answers {{ clip.where }} with Mobaide",
+      "description": "A Claude Code chat {{ clip.where }}: a test run comes back as a card with figures and a table, one button fixes both failures, and a form with a date and checks becomes a release plan.",
+      "thumbnailUrl": "{{ site_origin }}/static/site/video/{{ slug }}-{{ clip.platform }}.webp",
+      "contentUrl": "{{ site_origin }}/static/site/video/{{ slug }}-{{ clip.platform }}.mp4",
+      "uploadDate": "{{ demo_upload_date }}",
+      "duration": "{{ clip.iso_duration }}",
+      "width": {{ clip.width }},
+      "height": {{ clip.height }}
+    }{% endfor %}
   ]
 }
 </script>
@@ -177,16 +193,25 @@
       </a>
       <a class="btn" href="{{ app_origin }}/">Open the web app</a>
     </div>
-    <figure class="hero-shot rich-hero-shot">
-      <div class="browser">
-        <div class="browser-bar" aria-hidden="true"><span class="browser-dot"></span><span class="browser-dot"></span><span class="browser-dot"></span><span class="browser-url">app.mobaide.com</span></div>
-        <img src="/static/site/img/shot-web-rich-hero.webp?v={{ asset_version }}" width="1600" height="1166"
-             decoding="async" fetchpriority="high"
-             alt="A Claude Code chat in the Mobaide web app. The prompt is Run the tests and tell me how it went. The answer starts with a card named Test run: the figures 7 Passed and 0 Failed, and a table with the passed and failed tests of three test files. One line of text follows.">
-      </div>
-      <figcaption>The prompt names no card and no format. Claude Code chose the figures and the table.</figcaption>
-    </figure>
   </section>
+
+  {% call demo.demo_switch(slug, clips, "Watch rich answers in the web app, on Android and on iPhone", "rich answers", "a test run as a card with figures and a table, a button that fixes both failures, and a form that becomes a release plan") %}
+          <ol class="demo-steps" id="demo-steps">
+            <li>
+              <h3>Ask</h3>
+              <p>The prompt names no card and no format. Claude Code chose the figures, the table and the button.</p>
+            </li>
+            <li>
+              <h3>Tap</h3>
+              <p><strong>Fix both failures</strong> goes back as a message. The next card shows that all 8 tests pass.</p>
+            </li>
+            <li>
+              <h3>Fill in</h3>
+              <p>A date and three checks in one form. Claude Code answers with the release plan.</p>
+            </li>
+          </ol>
+          <p class="fineprint">Recorded in the real apps, with real answers of Claude Code. The waits are sped up, and the text below each card is shortened.</p>
+  {%- endcall %}
 
   <section class="strip" aria-label="At a glance">
     <ul class="strip-list">

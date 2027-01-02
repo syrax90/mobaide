@@ -71,13 +71,13 @@ white.
 |---|---|
 | `central_server/central_server/marketing/router.py` | Routes: `GET /`, `/voice-input`, `/auto-scan`, `/localhost-preview`, `/rich-answers`, `/agents/{slug}`, `/robots.txt`, `/sitemap.xml`, `/favicon.ico`. Owns the response headers. |
 | `central_server/central_server/marketing/loader.py` | Renders every page + crawler files once at startup. |
-| `central_server/central_server/marketing/agent_pages.py` | The agent page registry: slug, name, maker, and each demo clip's size and length. Also the clips of the Auto Scan page and the localhost preview page. |
+| `central_server/central_server/marketing/agent_pages.py` | The agent page registry: slug, name, maker, and each demo clip's size and length. Also the clips of the Auto Scan page, the localhost preview page and the rich answers page. |
 | `central_server/templates/marketing_landing.html` | **All landing-page copy.** Edit here. |
 | `central_server/templates/marketing_voice_input.html` | **All `/voice-input` copy.** |
 | `central_server/templates/marketing_auto_scan.html` | **All `/auto-scan` copy.** |
 | `central_server/templates/marketing_localhost_preview.html` | **All `/localhost-preview` copy.** |
 | `central_server/templates/marketing_rich_answers.html` | **All `/rich-answers` copy.** Its examples are calls of one Jinja macro at the top of the file. |
-| `central_server/templates/_demo_switch.html` | The demo clip switch (a Jinja macro) shared by the agent pages, `/auto-scan` and `/localhost-preview`. |
+| `central_server/templates/_demo_switch.html` | The demo clip switch (a Jinja macro) shared by the agent pages, `/auto-scan`, `/localhost-preview` and `/rich-answers`. |
 | `central_server/templates/marketing_agent.html` | Shared layout of the agent pages (hero, demo switch, sections, FAQ, JSON-LD). |
 | `central_server/templates/agents/<slug>.html` | **Each agent page's own copy.** Extends `marketing_agent.html`. |
 | `central_server/templates/_site_foot.html` | Footer shared by every marketing page (nav, agent page links, trademark disclaimer). |
@@ -85,9 +85,9 @@ white.
 | `central_server/static/site/portal.css` | Additions `site.css` lacks (the landing page has no forms): inputs, labels, radios, alerts, tables, choice fieldsets, legal-doc layout. Loaded **after** `site.css`. Declares no tokens and no `@font-face`. |
 | `central_server/templates/portal_base.html` | Shell for the static pages — loads both sheets, carries the shared chrome markup, and loads **no script at all**. |
 | `central_server/static/style.css` | **Admin dashboard only.** Light sheet (`--primary: #0d6efd`, `--radius: 6px`), not part of this design system. |
-| `central_server/static/site/site.js` | Reveal-on-scroll, the `/voice-input` hero typewriter, copy buttons, the Android/iOS screenshot switch, the demo clip switch of the agent pages, `/auto-scan` and `/localhost-preview`, and the cookie-consent banner with its post-consent Google Ads gtag.js loader. The two marketing pages only — `portal_base.html` does not load it. |
+| `central_server/static/site/site.js` | Reveal-on-scroll, the `/voice-input` hero typewriter, copy buttons, the Android/iOS screenshot switch, the demo clip switch of the agent pages, `/auto-scan`, `/localhost-preview` and `/rich-answers`, and the cookie-consent banner with its post-consent Google Ads gtag.js loader. The two marketing pages only — `portal_base.html` does not load it. |
 | `central_server/static/site/img/`, `fonts/` | Assets — see *Regenerating assets*. |
-| `central_server/static/site/video/` | The demo clips of the agent pages, `/auto-scan` and `/localhost-preview` (`<slug>-<web\|android\|ios>.mp4`) and their poster frames (`.webp`). |
+| `central_server/static/site/video/` | The demo clips of the agent pages, `/auto-scan`, `/localhost-preview` and `/rich-answers` (`<slug>-<web\|android\|ios>.mp4`) and their poster frames (`.webp`). |
 | `README.md` (repo root) | Embeds `og.png`, both store badges, five `shot-android-*.webp` and `shot-web-voice.webp` by relative path. Rename or remove one of those images and the README breaks. Its voice input numbers and section links mirror `/voice-input`, so change them together. |
 
 The page is **pre-rendered once in `create_app()`**, so **a template or copy change
@@ -776,10 +776,18 @@ link.
   *Versions* of *What it needs* are the first releases with rich answers. They were
   not released when the page was written (2026-12-31): check the numbers against the
   stores and the agent release, and correct the row if they differ.
-- **Same frame as the voice input page.** Strict CSP, no consent banner, the shared
-  footer, no clips. `TestRichAnswersPage` in `test_marketing.py` holds it to the
-  policy and checks that every picture ships.
-- **Sections.** Hero with a web capture, strip, *Ask in plain words* (`#examples`,
+- **Same frame as the localhost preview page.** Strict CSP, no consent banner, the
+  shared footer, and the demo switch with three clips, here with the steps column:
+  `video/rich-answers-<web|android|ios>.mp4`. The registry entries are
+  `RICH_ANSWERS_SLUG`, `RICH_ANSWERS_CLIPS` and `RICH_ANSWERS_UPLOAD_DATE` in
+  `agent_pages.py`. In `test_marketing.py`, `TestDemoPages` checks the clips and
+  `TestRichAnswersPage` checks the policy and that every picture ships.
+- **The clips.** One story on each client: a test run with two failures, a tap on
+  **Fix both failures**, then a form with a date and three checks that becomes a
+  release plan. The answers are real answers of Claude Code (Sonnet 5.6), captured once
+  and replayed by a scripted agent. The waits are sped up, and the text below each card
+  is shortened; the fine print below the steps says so. Keep that line.
+- **Sections.** Hero, demo, strip, *Ask in plain words* (`#examples`,
   three groups of examples), *A tap sends one message* (`#tap`), *The 19 blocks of a
   card* (`#blocks`), *How a card gets to your screen* (`#how`, with the A2UI part and
   a JSON sample), *What a card cannot do* (`#limits`), *Each card is also text*,
@@ -807,9 +815,9 @@ link.
 - **The JSON sample** is `EXAMPLE_CARD` of `mobaide_agent/mobaide/acp/cards/guide.py`,
   inside the tool input (`title`, `text`, `card`).
 - **No Android pictures.** The phone pictures are from the iPhone app. The text says
-  that the Android app draws the same cards.
-- **Dates in the pictures.** The web captures show a date as the browser of the
-  capture machine writes it. The iPhone simulator was set to `en_US`.
+  that the Android app draws the same cards, and the Android clip shows it.
+- **Dates in the pictures and clips.** The web captures show a date as the browser of
+  the capture machine writes it. The iPhone app ran in `en_US`.
 - **Copy buttons.** A prompt is a `.copyblock` like the install commands, with
   `data-copy="prompt"` on the button: `site.js` uses that word in what it tells a
   screen reader.
@@ -818,7 +826,10 @@ link.
 - **Regenerating.** The folder
   `~/Documents/ML/Projects/mobaide-related/videos/rich-answers-src/` holds the capture
   scripts, the raw captures, the demo repository as a Git bundle and a README with
-  the steps. The social card `og-rich-answers.png` comes from `kit/og.py` there.
+  the steps. The social card `og-rich-answers.png` comes from `kit/og.py` there. The
+  clips come from `rich-answers-{web,android,ios}.mp4` beside that folder; encode them
+  and their posters as described under *Regenerating the clips*. Its `video/` folder
+  holds the scripts that recorded them.
 
 ## Screenshots and the platform switch
 
