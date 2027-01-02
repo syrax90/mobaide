@@ -62,6 +62,9 @@ export function ChatTimelineView({
   const lastInput = useRef(Number.NEGATIVE_INFINITY);
   /** Set briefly by a press inside the list: a card the user opened must not scroll away. */
   const interacting = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const itemCount = useRef(items.length);
+  /** A followed item was just added: the next growth is its row, not a card the user opened. */
+  const itemAdded = useRef(false);
   const [unseen, setUnseen] = useState(false);
   const [farFromEnd, setFarFromEnd] = useState(false);
   const focus = useChatPrefsStore((prefs) => prefs.focusView);
@@ -133,8 +136,12 @@ export function ChatTimelineView({
 
   const lastItem = items[items.length - 1];
   useLayoutEffect(() => {
-    if (following.current) scrollToEnd();
-    else if (lastItem !== undefined) setUnseen(true);
+    const added = items.length > itemCount.current;
+    itemCount.current = items.length;
+    if (following.current) {
+      if (added) itemAdded.current = true;
+      scrollToEnd();
+    } else if (lastItem !== undefined) setUnseen(true);
   }, [items.length, lastItem, scrollToEnd]);
 
   // The end moves without a new item. Rows grow: a streamed token, an expanded
@@ -146,7 +153,12 @@ export function ChatTimelineView({
     const scroller = scrollRef.current;
     if (content === null || scroller === null || typeof ResizeObserver === 'undefined') return;
     const contentObserver = new ResizeObserver(() => {
-      if (interacting.current !== null) {
+      // A new row has only its placeholder height (`contain-intrinsic-size`)
+      // when the effect above scrolls; its real height arrives here. A tap on a
+      // card's button adds such a row while the press still counts.
+      const added = itemAdded.current;
+      itemAdded.current = false;
+      if (interacting.current !== null && !added) {
         following.current =
           scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= BOTTOM_SLACK;
         return;
@@ -169,6 +181,8 @@ export function ChatTimelineView({
 
   const noteInteraction = useCallback(() => {
     lastInput.current = performance.now();
+    // An item that added no height (hidden in the focus view) leaves this set.
+    itemAdded.current = false;
     if (interacting.current !== null) clearTimeout(interacting.current);
     interacting.current = setTimeout(() => {
       interacting.current = null;

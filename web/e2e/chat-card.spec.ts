@@ -60,6 +60,8 @@ const SNAPSHOT = {
 /** The scenario's calls: every block of the catalog, the form, and a call the tool refuses. */
 const CARD_SCENARIO = ['events_card', 'events_card_unknown_fields', 'events_card_failed'];
 
+const LONG_ANSWER = [...Array.from({ length: 12 }, (_, index) => `Step ${String(index + 1)}.`), 'The end.'].join('\n\n');
+
 function chatFrame(frame: unknown): Buffer {
   return Buffer.concat([Buffer.from([0x61]), Buffer.from(JSON.stringify(frame), 'utf8')]);
 }
@@ -78,9 +80,13 @@ interface StubAgent {
 
 /**
  * Opens the chat on a stubbed agent. With `queueTaps`, the agent runs a turn,
- * so each prompt is queued, as a tap made while a turn runs is.
+ * so each prompt is queued, as a tap made while a turn runs is. With
+ * `answerTaps`, each prompt joins the chat at once and gets a long answer.
  */
-async function openCardChat(page: Page, { queueTaps = false } = {}): Promise<StubAgent> {
+async function openCardChat(
+  page: Page,
+  { queueTaps = false, answerTaps = false } = {},
+): Promise<StubAgent> {
   let socket: WebSocketRoute | null = null;
   let epoch = '9f3a1c2b7d4e';
   let seq = 68;
@@ -88,6 +94,10 @@ async function openCardChat(page: Page, { queueTaps = false } = {}): Promise<Stu
   const statePatch = (patch: Record<string, unknown>) => {
     seq += 1;
     return { t: 'events', epoch, seq, events: [{ type: 'state', seq, patch }] };
+  };
+  const newItem = (item: Record<string, unknown>) => {
+    seq += 1;
+    return { t: 'events', epoch, seq, events: [{ type: 'item', seq, item }] };
   };
   const agent: StubAgent = {
     prompts: [],
@@ -143,6 +153,10 @@ async function openCardChat(page: Page, { queueTaps = false } = {}): Promise<Stu
       } else if (command.op === 'prompt') {
         agent.prompts.push(command.text ?? '');
         ws.send(chatFrame({ t: 'result', id: command.id, ok: true, data: { queued: false }, error: null }));
+        if (answerTaps) {
+          ws.send(chatFrame(newItem({ id: 'u:2', type: 'user', text: command.text, at: null })));
+          ws.send(chatFrame(newItem({ id: 'm:2', type: 'agent', text: LONG_ANSWER })));
+        }
       } else if (command.op === 'dequeue') {
         agent.dequeued.push(command.queue_id ?? '');
         ws.send(chatFrame({ t: 'result', id: command.id, ok: true, data: { removed: true }, error: null }));
@@ -230,6 +244,17 @@ test('a tap queued while a turn runs takes taps again once the user removes it f
     'Pick\nPlanet: Venus\nShow moons: Yes',
   ]);
   await expect(pick).toBeDisabled();
+});
+
+test('the chat stays at its end when the answer to a tap comes at once', async ({ page }) => {
+  await openCardChat(page, { answerTaps: true });
+  const planet = page.getByRole('group', { name: 'Pick a planet' });
+  await planet.getByRole('radio', { name: 'Mars' }).check();
+
+  await planet.getByRole('button', { name: 'Pick' }).click();
+
+  await expect(page.getByText('The end.')).toBeInViewport();
+  await expect(page.getByRole('button', { name: 'Jump to latest' })).toHaveCount(0);
 });
 
 /** Queues one tap on the form and removes it again, then restarts the agent. */
