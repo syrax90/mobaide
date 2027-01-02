@@ -5058,8 +5058,12 @@ def _own_opencode_ask(
 
 
 def _own_opencode_1_ask(server: str) -> dict[str, Any]:
-    call = _opencode_1_card_call("c1", CARD_FORM, server=server)
-    return _ask(call, [call])
+    """OpenCode 1's request has an empty input. The update with the input comes
+    right after it, but can be handled before it, as here."""
+    return _ask(
+        _opencode_1_card_call("c1", {}, server=server),
+        [_opencode_1_card_call("c1", CARD_FORM, server=server)],
+    )
 
 
 def _own_junie_ask(
@@ -5305,6 +5309,31 @@ class TestCardPermission:
         assert request["content"] == ([] if text is None else [{"type": "text", "text": text}])
         row = m.items[request["tool_call_id"]]
         assert (row["status"], row["input"], row["content"]) == ("pending", None, [])
+
+    @pytest.mark.parametrize("request_first", [False, True], ids=["input first", "request first"])
+    async def test_an_opencode_1_request_without_the_input_does_not_lose_the_card(self, open_chat, request_first):
+        """A request is handled in a task of its own, so the order varies. The
+        end of the call does not repeat the input."""
+        m = await open_chat(argv=CLIENT_REQUEST_AGENT_ARGV, rich_answers=True, card_form=card_forms.OPENCODE)
+        ask = _own_opencode_1_ask(card_lend.server_name(m.session.session_id))
+        [with_input] = ask["updates"]
+        if request_first:
+            ask["updates"] = [ask["params"]["toolCall"]]
+
+        await m.command("prompt", text=orjson.dumps(ask).decode())
+        await m.until(lambda: bool(m.state.get("requests")))
+        if request_first:
+            assert m.state["requests"][0]["title"] == with_input["title"]
+            _agent_sends_to(m, {**with_input, "sessionUpdate": "tool_call_update", "status": "in_progress"})
+            await m.until(lambda: m.state["requests"][0]["title"] == "Show card")
+        [request] = m.state["requests"]
+        assert request["content"] == [{"type": "text", "text": CARD_FORM["text"]}]
+
+        await m.command("respond", request_id=request["id"], option_id="allow")
+        await m.until(_turn_done(m, _ALLOWED))
+        _agent_sends_to(m, {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"})
+        await m.until(lambda: m.items["c1"]["status"] in ("completed", "failed"))
+        assert _without_id(m.items["c1"]) == _fixture_tool("snapshot_card_replayed")
 
     async def test_a_copilot_command_with_the_title_of_the_card_tool_is_asked_as_a_command(self, open_chat):
         m = await open_chat(

@@ -4167,6 +4167,20 @@ class ChatSession:
                     self._drop_request(pending.key)
             if launched is not None and self._subagents.adopt_launch_result(launched, item):
                 self._show_subagent(launched)
+        elif card is not None and known_card is None:
+            self._show_card_in_request(item, card)
+
+    def _show_card_in_request(self, item: dict[str, Any], card: CardCall) -> None:
+        """The request of OpenCode 1 comes before the input that proves the
+        card call: an open request shows the card from then on."""
+        for pending in self._requests.values():
+            if pending.kind == "permission" and pending.tool_call_id == item["id"]:
+                pending.public = {
+                    **pending.public,
+                    "title": item["title"],
+                    "content": card_calls.request_content(card),
+                }
+                self._publish_requests()
 
     def _show_stored_plan(self, update: dict[str, Any]) -> None:
         """In a replayed session, show a Cursor plan as it stood in the live

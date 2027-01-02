@@ -42,7 +42,9 @@ def card_call(
         call.nested = True
         call.owner = form.owner(update) or call.owner
     arguments = form.arguments(update)
-    if arguments is not None:
+    # OpenCode 1 asks with an empty input, and its request can be handled after
+    # the update that has the input: requests run in a task of their own.
+    if arguments or call.arguments is None:
         call.arguments = arguments
     return call
 
