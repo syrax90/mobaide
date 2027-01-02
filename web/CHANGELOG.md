@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.1.49](https://github.com/syrax90/mobaide/compare/web-v0.1.48...web-v0.1.49) (2027-01-02)
+
+
+### Features
+
+* **agent,android,ios,web:** rich answers in Cursor, Antigravity, GitHub Copilot, Pi, OpenCode and Junie chats ([#1331](https://github.com/syrax90/mobaide/issues/1331)) ([a77690c](https://github.com/syrax90/mobaide/commit/a77690c98c96288a9905edaeab507c6509dbf028))
+* **agent,server,android,ios,web:** accept only enrolled devices over the secure channel by default ([#1242](https://github.com/syrax90/mobaide/issues/1242)) ([#1255](https://github.com/syrax90/mobaide/issues/1255)) ([fb0ea57](https://github.com/syrax90/mobaide/commit/fb0ea574a52fbd37cdbeca5bcb19d0db7630b964))
+
+
+### Bug Fixes
+
+* **agent:** clear git locks on Windows too, keep branches with one folder name apart ([#1334](https://github.com/syrax90/mobaide/issues/1334)) ([7ea9f33](https://github.com/syrax90/mobaide/commit/7ea9f334eadef9cd6386fe3a3bc1ff7cfd7387ab))
+* **android,ios,web:** keep the encryption keys of an account over a sign-out ([#1312](https://github.com/syrax90/mobaide/issues/1312)) ([38e4d96](https://github.com/syrax90/mobaide/commit/38e4d969e9b583a5b2b44abd78b81eab31701ea2))
+* **android:** say that the user must cancel a scheduled account deletion ([#1304](https://github.com/syrax90/mobaide/issues/1304)) ([768be64](https://github.com/syrax90/mobaide/commit/768be6451e500f16f8dee9b6460c581b48179de3))
+* **web:** copy on non-Latin keyboards, resume live updates after an outage, and open sessions after a release ([#1297](https://github.com/syrax90/mobaide/issues/1297)) ([8f37b7a](https://github.com/syrax90/mobaide/commit/8f37b7ab3e698541d346a94e6cffb425ed626ac7))
+* **web:** keep chat menus, the newest lines, unsent drafts and the session list in place ([#1285](https://github.com/syrax90/mobaide/issues/1285)) ([5c23920](https://github.com/syrax90/mobaide/commit/5c2392016affe18b12f5e3e2fb054575acc4fe86))
+* **web:** keep the chat at its end when the answer to a card tap comes at once ([#1333](https://github.com/syrax90/mobaide/issues/1333)) ([f8de968](https://github.com/syrax90/mobaide/commit/f8de968588f259365a021e6fc83b845d452879b9))
+* **web:** keep the highlighted base branch in view and clear an old launch error in New Session ([#1301](https://github.com/syrax90/mobaide/issues/1301)) ([0e40132](https://github.com/syrax90/mobaide/commit/0e401323d942708c692f6be930ef64e452349f43))
+
 ## [0.1.48](https://github.com/syrax90/mobaide/compare/web-v0.1.47...web-v0.1.48) (2026-12-31)
 
 

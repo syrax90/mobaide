@@ -1,5 +1,20 @@
 # central_server Changelog
 
+## [0.2.52](https://github.com/syrax90/mobaide/compare/server-v0.2.51...server-v0.2.52) (2027-01-02)
+
+
+### Features
+
+* **agent,server,android,ios,web:** accept only enrolled devices over the secure channel by default ([#1242](https://github.com/syrax90/mobaide/issues/1242)) ([#1255](https://github.com/syrax90/mobaide/issues/1255)) ([fb0ea57](https://github.com/syrax90/mobaide/commit/fb0ea574a52fbd37cdbeca5bcb19d0db7630b964))
+* **server:** replace the hero screenshot of the rich answers page with demo clips ([#1332](https://github.com/syrax90/mobaide/issues/1332)) ([ce433a6](https://github.com/syrax90/mobaide/commit/ce433a64c3df4e90b35e1deb4493f9a97a1a0481))
+
+
+### Bug Fixes
+
+* **android,ios,web:** keep the encryption keys of an account over a sign-out ([#1312](https://github.com/syrax90/mobaide/issues/1312)) ([38e4d96](https://github.com/syrax90/mobaide/commit/38e4d969e9b583a5b2b44abd78b81eab31701ea2))
+* **android:** say that the user must cancel a scheduled account deletion ([#1304](https://github.com/syrax90/mobaide/issues/1304)) ([768be64](https://github.com/syrax90/mobaide/commit/768be6451e500f16f8dee9b6460c581b48179de3))
+* **server:** ignore letter case in sign-in emails, keep a reset code after a repeated password, and update a device's last-seen time ([#1302](https://github.com/syrax90/mobaide/issues/1302)) ([1b14425](https://github.com/syrax90/mobaide/commit/1b1442555e3f7cdb73a837e8c10a700bb3013a8b))
+
 ## [0.2.51](https://github.com/syrax90/mobaide/compare/server-v0.2.50...server-v0.2.51) (2026-12-31)
 
 
