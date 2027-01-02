@@ -38,7 +38,7 @@ from mobaide.core.claude_launcher import (
     is_npm_global_shim,
 )
 from mobaide.core.hook_settings import HOOK_TOKEN_ENV
-from mobaide.core.copilot_launcher import copilot_fusion_args
+from mobaide.core.copilot_launcher import COPILOT_STDIO_MCP_MIN_VERSION, copilot_fusion_args
 from mobaide.core.host_path import which_first
 from mobaide.core.opencode_launcher import DIRECT_MCP_MIN_VERSION, with_direct_mcp_server
 from mobaide.core.pi_launcher import PI_CODE_MODE_ARGS, PI_MCP_MIN_VERSION
@@ -1702,6 +1702,13 @@ class CopilotChatSpec(_ChatSpecBase):
             prepend_path_dir(env, os.path.dirname(copilot_bin))
         return ChatLaunchPlan(argv=self._argv(), env=env, cwd=home, process_cwd=home)
 
+    def _card_start(self, _server: dict[str, Any], env: dict[str, str]) -> CardStart | None:
+        """A version that cannot be read gets the server: an older Copilot
+        only drops it."""
+        version = _cli_version(self._launcher, env, COPILOT_STDIO_MCP_MIN_VERSION)
+        too_old = version is not None and version < COPILOT_STDIO_MCP_MIN_VERSION
+        return None if too_old else CardStart(env)
+
     async def prepare(self, target: LaunchTarget, options: CopilotOptions) -> ChatLaunchPlan:
         # Before the launcher can create a worktree.
         argv = self._argv()
@@ -1745,6 +1752,7 @@ class CopilotChatSpec(_ChatSpecBase):
             wakes_after_turn=True,
             card_form=card_forms.COPILOT,
             card_args=copilot_allow_args if own or fake else None,
+            card_start=self._card_start if own else None,
             error_text_hints=error_text_hints,
         )
 

@@ -3003,8 +3003,9 @@ def _reports_version(path: Path, text: str) -> str:
 
 @skip_if_not_linux
 class TestCardStart:
-    """How one start of an OpenCode or a Pi chat gets the card tool. It depends
-    on the version of the CLI, which an update changes between two starts."""
+    """How one start of an OpenCode, a Pi or a Copilot chat gets the card tool.
+    It depends on the version of the CLI, which an update changes between two
+    starts."""
 
     SERVER = {"name": "mobaide_cards_0a1b2c", "command": "/opt/python", "args": ["-I"], "env": []}
     INLINE = {
@@ -3022,8 +3023,8 @@ class TestCardStart:
         monkeypatch.delenv(agents.OPENCODE_ACP_COMMAND_ENV, raising=False)
 
     @staticmethod
-    async def _plan(spec: OpenCodeChatSpec | PiChatSpec, tmp_path: Path):
-        options = OpenCodeOptions() if isinstance(spec, OpenCodeChatSpec) else PiOptions()
+    async def _plan(spec: OpenCodeChatSpec | PiChatSpec | CopilotChatSpec, tmp_path: Path):
+        options = {"opencode": OpenCodeOptions, "pi": PiOptions, "copilot": CopilotOptions}[spec.kind]()
         plan = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), options)
         assert spec.rich_answers is True
         return plan
@@ -3093,6 +3094,25 @@ class TestCardStart:
         """The bridge takes it from there: Pi's variables stay as they are."""
         cli = _reports_version(tmp_path / "pi", version)
         plan = await self._plan(PiChatSpec(FakePiLauncher(cli)), tmp_path)
+
+        start = plan.card_start(self.SERVER, plan.env)
+
+        assert (start is not None) is lent
+        if start is not None:
+            assert (start.named, start.env) == (True, plan.env)
+
+    @pytest.mark.parametrize(
+        ("version", "lent"),
+        [("1.0.114", False), ("1.0.115", True), ("1.0.129", True), ("no version", True)],
+        ids=["last-too-old", "minimum", "newer", "unreadable"],
+    )
+    async def test_a_copilot_that_drops_a_stdio_server_starts_without_cards(
+        self, tmp_path, version, lent
+    ):
+        """The chat must not say that the agent has the tool."""
+        cli = _reports_version(tmp_path / "copilot", version)
+        launcher = FakeCopilotLauncher(cli, env={"COPILOT_HOME": str(tmp_path)})
+        plan = await self._plan(CopilotChatSpec(launcher), tmp_path)
 
         start = plan.card_start(self.SERVER, plan.env)
 

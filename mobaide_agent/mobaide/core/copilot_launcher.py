@@ -37,6 +37,9 @@ CopilotFusionTier = Literal["standard", "high", "max"]
 # The first Copilot CLI that takes ``--fusion-tier`` with ``--acp``; an older
 # one exits at once.
 COPILOT_FUSION_MIN_VERSION = (1, 0, 124)
+# The first Copilot CLI whose ACP server starts a stdio MCP server that the
+# client names; an older one drops it and goes on.
+COPILOT_STDIO_MCP_MIN_VERSION = (1, 0, 115)
 
 
 class CopilotBinaryNotFoundError(CliBinaryNotFoundError):
