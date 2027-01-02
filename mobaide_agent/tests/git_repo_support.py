@@ -103,7 +103,7 @@ def make_add_stall(repo: str) -> str:
     """Leave an unstaged ``big.stall`` whose ``git add`` never ends: git holds
     ``index.lock`` while it waits for its clean filter. Once the filter has
     seen the lock, it creates the returned file and prints ``locked`` on
-    stderr. Needs ``posix_only``."""
+    stderr."""
     run_git_sync(
         repo, "config", "filter.stall.clean",
         "sleep 60 & test -e .git/index.lock && : > lock-seen && echo locked >&2; wait",

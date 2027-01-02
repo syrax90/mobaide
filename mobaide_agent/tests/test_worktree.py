@@ -104,13 +104,15 @@ class TestCreateStandardWorktree:
         assert branches[0] != branches[1]
 
     @requires_git
-    async def test_long_and_non_latin_branches_open_in_their_own_worktrees(self, tmp_path):
+    async def test_branches_with_one_slug_open_in_their_own_worktrees(self, tmp_path):
         # The slug alone is the same for each pair, and empty for the last one.
         branches = [
             "feature/improve-the-login-page-on-android-and-ios-part-1",
             "feature/improve-the-login-page-on-android-and-ios-part-2",
             "fix/登录",
             "fix/注册",
+            "feature/x",
+            "feature-x",
             "исправить-логин",
         ]
         repo = init_repo(str(tmp_path / "project"))

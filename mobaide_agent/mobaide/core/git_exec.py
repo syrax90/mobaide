@@ -15,8 +15,8 @@ Changes viewer relies on, so it is bounded on every axis:
   tree — on Windows ``shutil.which("git")`` usually resolves to the
   ``cmd\\git.exe`` wrapper, which spawns the real ``git.exe`` and waits, so
   ``Popen.kill()`` alone would orphan a child that keeps the pipes open;
-* a git command first gets ``SIGTERM`` and ``TERM_GRACE`` seconds to remove
-  its lock files (not on Windows, which has no such signal);
+* a git command first gets ``SIGTERM`` (on Windows Ctrl+C) and
+  ``TERM_GRACE`` seconds to remove its lock files;
 * the environment is copied from the agent with every inherited ``GIT_*``
   variable removed;
 * a long-running job can watch stderr as it arrives (``on_stderr``) and be
@@ -28,6 +28,8 @@ Changes viewer relies on, so it is bounded on every axis:
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import functools
 import os
 import re
 import signal
@@ -51,6 +53,7 @@ _STDERR_CAP = 64 * 1024
 _REAP_TIMEOUT = 10.0
 TERM_GRACE = 2.0
 _TERM_POLL = 0.01
+_CONSOLE_INTERRUPT = os.path.join(os.path.dirname(__file__), "console_interrupt.py")
 
 # Every inherited ``GIT_*`` variable is dropped: ``GIT_DIR``/``GIT_WORK_TREE``/
 # ``GIT_COMMON_DIR``/``GIT_OBJECT_DIRECTORY`` redirect the repository,
@@ -160,15 +163,43 @@ def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
         pass
 
 
-def _stop_tree(proc: subprocess.Popen[bytes], term_grace: float) -> None:
-    """Kill the process tree, after up to ``term_grace`` seconds of ``SIGTERM``.
+@functools.cache
+def _accept_ctrl_c() -> None:
+    """Stop ignoring Ctrl+C: a process started in a new process group ignores
+    it, and so does every process that one starts."""
+    if sys.platform == "win32":
+        ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
 
-    git removes ``index.lock`` in its ``SIGTERM`` handler. ``SIGKILL`` leaves
+
+def _interrupt_console(proc: subprocess.Popen[bytes], grace: float) -> bool:
+    """Ctrl+C for the hidden console of ``proc``, which only ``proc`` and its
+    children are on. ``True`` when all of them have ended."""
+    try:
+        return subprocess.run(
+            [sys.executable, "-I", "-S", _CONSOLE_INTERRUPT, str(proc.pid), str(grace)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=_WINDOWS_NO_WINDOW,
+            timeout=grace + _REAP_TIMEOUT,
+        ).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _stop_tree(proc: subprocess.Popen[bytes], term_grace: float) -> None:
+    """Kill the process tree, after up to ``term_grace`` seconds of ``SIGTERM``
+    (on Windows Ctrl+C).
+
+    git removes ``index.lock`` in its handler of these signals. A kill leaves
     the file, and then every later write in that checkout fails. The wait is
     for the whole group, not for ``proc``: under ``git pull`` the lock belongs
     to a child, and ``git pull`` itself exits first.
     """
-    if term_grace > 0 and sys.platform != "win32":
+    if term_grace > 0 and sys.platform == "win32":
+        if _interrupt_console(proc, term_grace):
+            return
+    elif term_grace > 0:
         deadline = time.monotonic() + term_grace
         try:
             os.killpg(proc.pid, signal.SIGTERM)
@@ -233,8 +264,8 @@ def run_capped(
     the ones past the retained cap — progress output easily exceeds it and
     the lines that explain a failure come last. ``handle`` receives the
     process as soon as it exists so a caller can kill it. A process stopped
-    early gets ``SIGTERM`` and up to ``term_grace`` seconds before the kill;
-    0 kills it at once.
+    early gets ``SIGTERM`` (on Windows Ctrl+C) and up to ``term_grace`` seconds
+    before the kill; 0 kills it at once.
 
     Raises ``OSError`` when the process cannot be spawned (missing binary,
     missing cwd) — callers translate that into their own error vocabulary.
@@ -249,6 +280,8 @@ def run_capped(
     }
     if sys.platform != "win32":
         popen_kwargs["start_new_session"] = True
+    elif term_grace > 0:
+        _accept_ctrl_c()
     proc = subprocess.Popen(list(argv), **popen_kwargs)  # type: ignore[call-overload]
     assert proc.stdout is not None and proc.stderr is not None
     if handle is not None:

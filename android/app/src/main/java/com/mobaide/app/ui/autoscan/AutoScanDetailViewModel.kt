@@ -273,7 +273,8 @@ class AutoScanDetailViewModel @Inject constructor(
                     )
                 }
                 appendLog("--- Scan #${p.cycleNumber} completed ---", newSeq)
-                if (idle) {
+                // A failed phase means that there was an issue, e.g. at the session limit.
+                if (idle && _ui.value.phases.values.none { it.status == "failed" }) {
                     appendLog(
                         "no matching issues — skipping remaining stages",
                         newSeq,

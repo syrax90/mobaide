@@ -262,7 +262,6 @@ class TestRunGit:
         assert env["X"] == "1"
 
     @requires_git
-    @posix_only
     async def test_a_cancelled_git_add_leaves_no_index_lock(self, tmp_path):
         # A leftover lock fails every later write in the checkout.
         repo = init_repo(str(tmp_path / "repo"))
