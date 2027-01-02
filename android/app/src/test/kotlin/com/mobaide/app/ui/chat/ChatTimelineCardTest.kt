@@ -1,12 +1,14 @@
 package com.mobaide.app.ui.chat
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -16,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.mobaide.app.data.chat.ChatCard
 import com.mobaide.app.data.chat.ChatCardViewState
@@ -49,8 +52,11 @@ class ChatTimelineCardTest {
     private val listState = LazyListState()
     private var ui by mutableStateOf(ChatUiState(loaded = true, live = true))
 
-    /** Search texts that the test sets one by one, each right after a layout. */
-    private val keys = ArrayDeque<String>()
+    /** The height of the timeline; null: the whole screen. The keyboard makes it smaller, step by step. */
+    private var height by mutableStateOf<Dp?>(null)
+
+    /** Changes that the test makes one by one, each right after a layout. */
+    private val steps = ArrayDeque<() -> Unit>()
 
     private fun setFilter(text: String) = update { it.copy(filters = mapOf("country" to text)) }
 
@@ -69,13 +75,14 @@ class ChatTimelineCardTest {
         )
         composeRule.setContent {
             LaunchedEffect(Unit) {
-                snapshotFlow { listState.layoutInfo }.collect { keys.removeFirstOrNull()?.let(::setFilter) }
+                snapshotFlow { listState.layoutInfo }.collect { steps.removeFirstOrNull()?.invoke() }
             }
             MobaideTheme {
                 ChatTimeline(
                     ui = ui,
                     listState = listState,
                     onRestart = {},
+                    modifier = height?.let { Modifier.requiredHeight(it) } ?: Modifier,
                     cardActions = ChatCardActions(
                         onValue = { _, path, value -> update { it.copy(values = it.values + (path to value)) } },
                         onTab = { _, tabsId, childId -> update { it.copy(shownTabs = it.shownTabs + (tabsId to childId)) } },
@@ -162,12 +169,38 @@ class ChatTimelineCardTest {
 
         assertStays(field, "fast typing") {
             composeRule.runOnUiThread {
-                keys.addAll(listOf("country", "country 1", "country 17", "country 1", "", "country 2", "country 21"))
+                listOf("country", "country 1", "country 17", "country 1", "", "country 2", "country 21")
+                    .mapTo(steps) { { setFilter(it) } }
                 setFilter("c")
             }
         }
-        assertTrue("every key came", keys.isEmpty())
+        assertTrue("every key came", steps.isEmpty())
         assertAnswerIsRightBelow("Choose")
+    }
+
+    @Test
+    fun theFilterFieldStaysInView_whenTheKeyboardOpensWhileTheUserTypes() {
+        show(COUNTRIES, before = 30)
+        runBlocking { listState.scrollToItem(OLDER_ROW, -1_000) }
+        height = FULL_HEIGHT
+        composeRule.waitForIdle()
+        val field = composeRule.onNodeWithTag(CHAT_CARD_FILTER_TAG)
+        val before = field.getUnclippedBoundsInRoot().top
+
+        composeRule.runOnUiThread {
+            // The view gets smaller in the same layout as a new text, and right before one.
+            listOf("co" to 260.dp, "country 1" to 220.dp, "country 17" to 180.dp).forEach { (text, left) ->
+                steps += { height = FULL_HEIGHT - left; setFilter(text) }
+                steps += { height = FULL_HEIGHT - left + 20.dp }
+                steps += { setFilter(text + " ") }
+            }
+            setFilter("c")
+        }
+        composeRule.waitForIdle()
+
+        assertTrue("every step came", steps.isEmpty())
+        field.assertIsDisplayed()
+        assertTrue("the field moves no more than the view", before - field.getUnclippedBoundsInRoot().top in 0.dp..260.dp)
     }
 
     private companion object {
@@ -178,6 +211,8 @@ class ChatTimelineCardTest {
 
         /** From the bottom of the view to the top of the card, in pixels. */
         const val CARD_TOP = 2_000
+
+        val FULL_HEIGHT = 800.dp
 
         val TABS = """
             {"version":"1.0","catalogId":"mobaide.com:cards.v1","title":"Databases","components":[
