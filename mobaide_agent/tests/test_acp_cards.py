@@ -1201,25 +1201,34 @@ class TestServer:
         assert tool["_meta"] == {"anthropic/alwaysLoad": True, "antigravity/alwaysLoad": True}
 
     @pytest.mark.parametrize(
-        ("client", "description"),
+        ("client", "description", "accepted"),
         [
-            ("junie-client", guide.JUNIE_DESCRIPTION),
-            ("claude-code", guide.DESCRIPTION),
-            ("antigravity-client", guide.DESCRIPTION),
-            (None, guide.DESCRIPTION),
+            ("junie-client", guide.JUNIE_DESCRIPTION, server.JUNIE_ACCEPTED_TEXT),
+            ("claude-code", guide.DESCRIPTION, server.ACCEPTED_TEXT),
+            ("antigravity-client", guide.DESCRIPTION, server.ACCEPTED_TEXT),
+            (None, guide.DESCRIPTION, server.ACCEPTED_TEXT),
         ],
         ids=["junie", "claude", "antigravity", "no name"],
     )
-    def test_only_junie_reads_a_description_of_its_own(self, client, description):
-        """A new text for every agent would need a new measurement with each."""
+    def test_only_junie_reads_texts_of_its_own(self, client, description, accepted):
+        """A new text for every agent would need a new measurement with each.
+        Without its own answer to a card, Junie's model repeated the call."""
         params = {**INITIALIZE_PARAMS, "clientInfo": {"name": client}}
         output = io.BytesIO()
 
         server.serve(
-            io.BytesIO(_lines(_request(1, "initialize", params), _request(2, "tools/list"))), output
+            io.BytesIO(
+                _lines(
+                    _request(1, "initialize", params),
+                    _request(2, "tools/list"),
+                    _tool_call(3, _call()),
+                )
+            ),
+            output,
         )
 
-        _, listed = [json.loads(line) for line in output.getvalue().splitlines()]
+        _, listed, called = [json.loads(line) for line in output.getvalue().splitlines()]
+        assert called["result"]["content"] == [{"type": "text", "text": accepted}]
         [tool] = listed["result"]["tools"]
         assert tool["description"] == description
 

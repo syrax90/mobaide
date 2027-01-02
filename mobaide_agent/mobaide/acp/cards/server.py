@@ -62,6 +62,13 @@ ERR_INVALID_PARAMS = -32602
 ERR_INTERNAL = -32603
 
 ACCEPTED_TEXT = "Card accepted. The user sees it in the app."
+# Junie refuses a step without a tool call, also the last one: its model has to
+# end a turn with a tool of Junie. A model that was asked to use no other tools
+# then called show_card again, for as long as the turn ran.
+JUNIE_ACCEPTED_TEXT = (
+    f"{ACCEPTED_TEXT} Do not call {cat.TOOL_NAME} again for it. When nothing else is left to do, end "
+    "your turn with your own `answer` or `submit` tool, also when the user asked you to use no other tools."
+)
 REJECTED_TEXT = "Card rejected. Fix these problems and call show_card again:"
 
 
@@ -100,7 +107,7 @@ def _initialize(params: Any, client: Client) -> dict[str, Any]:
     return result
 
 
-def _call_tool(params: Any) -> dict[str, Any]:
+def _call_tool(params: Any, client: Client) -> dict[str, Any]:
     name = params.get("name") if isinstance(params, dict) else None
     if name != cat.TOOL_NAME:
         raise _RpcError(ERR_INVALID_PARAMS, f"Unknown tool: {str(name)[:80]}")
@@ -111,7 +118,7 @@ def _call_tool(params: Any) -> dict[str, Any]:
     arguments = params.get("arguments")
     check = check_show_card(arguments)
     if check.ok:
-        text = ACCEPTED_TEXT
+        text = JUNIE_ACCEPTED_TEXT if client.name == JUNIE_CLIENT else ACCEPTED_TEXT
     else:
         reasons = [f"- {reason}" for reason in check.errors]
         text = "\n".join([REJECTED_TEXT, *reasons, _format_help(arguments)])
@@ -155,7 +162,7 @@ def handle(message: Any, client: Client | None = None) -> dict[str, Any] | None:
             )
             result = {"tools": [tool]}
         elif method == "tools/call":
-            result = _call_tool(params)
+            result = _call_tool(params, client)
         else:
             raise _RpcError(ERR_METHOD_NOT_FOUND, f"Method not found: {method[:80]}")
     except _RpcError as exc:
