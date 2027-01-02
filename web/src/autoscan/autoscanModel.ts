@@ -267,7 +267,10 @@ function reducePhase(draft: Draft, payload: Extract<ScanPayload, { type: 'phase'
         else if (idle && status === 'pending') draft.phases[key] = 'skipped';
       }
       appendLog(draft, `--- Scan #${String(cycle)} completed ---`);
-      if (idle) appendLog(draft, 'no matching issues — skipping remaining stages');
+      // A failed phase means that there was an issue, e.g. at the session limit.
+      if (idle && !PHASE_ORDER.some((key) => draft.phases[key] === 'failed')) {
+        appendLog(draft, 'no matching issues — skipping remaining stages');
+      }
       break;
     }
     case 'scan_failed':

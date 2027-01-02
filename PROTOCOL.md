@@ -3175,7 +3175,7 @@ Payload: ``{"project_name", "toplevel", "common_dir"}``. All three clients read 
 
 Every git call goes through a dedicated runner:
 
-* ``timeout`` + ``max_bytes`` enforced by killing the whole process tree (``taskkill /T`` on Windows, where PATH usually resolves to the ``cmd\git.exe`` wrapper). On macOS and Linux the tree first gets ``SIGTERM`` and up to 2 s, so that git removes its lock files.
+* ``timeout`` + ``max_bytes`` enforced by killing the whole process tree (``taskkill /T`` on Windows, where PATH usually resolves to the ``cmd\git.exe`` wrapper). The tree first gets ``SIGTERM`` (on Windows Ctrl+C) and up to 2 s, so that git removes its lock files.
 * A scrubbed environment: every inherited ``GIT_*`` variable removed — repository redirection, config injection, external programs and trace files alike — and ``LC_ALL=C``, ``GIT_TERMINAL_PROMPT=0``, ``GIT_OPTIONAL_LOCKS=0`` set.
 * ``--no-optional-locks --literal-pathspecs -c core.quotePath=false``.
 * ``--no-ext-diff --no-textconv`` on every diff call (numstat and patch alike) so a repository's ``.gitattributes`` diff drivers can never execute. The patch call alone also sets ``--submodule=short`` so a user's ``diff.submodule`` setting cannot change the parsed format.

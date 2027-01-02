@@ -5,6 +5,7 @@ import hashlib
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import uuid
@@ -160,19 +161,23 @@ def convert_to_worktree_slug(identifier: str, title: str) -> str:
     return slug
 
 
+def _branch_digest(branch: str) -> str:
+    return hashlib.sha256(branch.encode()).hexdigest()[:8]
+
+
 def _branch_dir_name(branch: str) -> str:
     """The worktree directory name of a user-named branch.
 
-    An existing directory is reused without a look at its branch, so a name
-    that the slug cuts (more than ``_SLUG_MAX_WORDS`` words, or letters
-    outside ASCII) gets a digest of the whole branch name.
+    A name that the slug cuts (more than ``_SLUG_MAX_WORDS`` words, or letters
+    outside ASCII) gets a digest of the whole branch name. Names that differ
+    only in case or punctuation still share a slug; ``create_worktree`` keeps
+    those apart.
     """
     slug = convert_to_worktree_slug("", branch)
     words = re.findall(r"[a-z0-9]+", branch.lower())
     if words and len(words) <= _SLUG_MAX_WORDS and branch.isascii():
         return slug
-    digest = hashlib.sha256(branch.encode()).hexdigest()[:8]
-    return f"{slug or 'branch'}-{digest}"
+    return f"{slug or 'branch'}-{_branch_digest(branch)}"
 
 
 async def create_standard_worktree(
@@ -551,6 +556,21 @@ class WorktreeManager:
             return None
         return path
 
+    @staticmethod
+    async def _has_other_branch(path: str, branch_name: str) -> bool:
+        """True when ``path`` is a checkout of another branch. A detached HEAD
+        does not count: a rebase of ``branch_name`` looks like that."""
+        if not os.path.exists(os.path.join(path, ".git")):
+            return False
+        rc, stdout, _ = await _run_git("symbolic-ref", "--quiet", "HEAD", cwd=path)
+        if rc != 0:
+            return False
+        head, wanted = stdout.strip(), f"refs/heads/{branch_name}"
+        if sys.platform in ("win32", "darwin"):
+            # The file system ignores case there, so both are one branch.
+            head, wanted = head.casefold(), wanted.casefold()
+        return head != wanted
+
     async def _ref_resolves(self, workspace_root: str, ref: str) -> bool:
         rc, _, _ = await _run_git(
             "rev-parse", "--verify", "--quiet", "--end-of-options",
@@ -698,6 +718,11 @@ class WorktreeManager:
         verbatim, with no prefix applied, so the user's entered branch name
         actually becomes the git branch name.
 
+        A worktree at the slug's path is reused. For a given ``branch_name``
+        that holds only while no other branch is checked out there, as
+        ``feature/x`` and ``feature-x`` share a slug; then the new folder gets a
+        digest of the branch name.
+
         A branch already checked out in another linked worktree reopens that
         worktree (``is_new=False``) rather than failing git's one-checkout
         rule.
@@ -724,6 +749,7 @@ class WorktreeManager:
         branch_name: str | None,
         base_branch: str | None = None,
     ) -> WorktreeResult:
+        user_named = branch_name is not None
         if branch_name is None:
             branch_name = (
                 f"{self._branch_prefix}/{slug}" if self._branch_prefix else slug
@@ -745,12 +771,16 @@ class WorktreeManager:
             )
 
         legacy_dir = self._legacy_worktree_dir(workspace_root, slug)
-        if legacy_dir is not None:
+        if legacy_dir is not None and not (
+            user_named and await self._has_other_branch(legacy_dir, branch_name)
+        ):
             logger.info("Reusing worktree %s from the earlier location", legacy_dir)
             return WorktreeResult(path=legacy_dir, is_new=False, branch=branch_name)
 
         workspace_dir = await asyncio.to_thread(self.workspace_worktrees_dir, workspace_root)
         wt_dir = os.path.join(workspace_dir, slug)
+        if user_named and await self._has_other_branch(wt_dir, branch_name):
+            wt_dir = f"{wt_dir}-{_branch_digest(branch_name)}"
 
         if os.path.exists(wt_dir):
             logger.warning("Worktree already exists at %s, reusing it", wt_dir)

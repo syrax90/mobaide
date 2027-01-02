@@ -285,7 +285,8 @@ final class AutoScanDetailModel {
                 return state
             }
             appendLog(AttributedString("--- Scan #\(cycle) completed ---"))
-            if idle {
+            // A failed phase means that there was an issue, e.g. at the session limit.
+            if idle, !phases.values.contains(where: { $0.status == "failed" }) {
                 appendLog(AttributedString("no matching issues — skipping remaining stages"))
             }
         case "scan_failed":
