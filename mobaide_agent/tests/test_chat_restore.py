@@ -22,12 +22,14 @@ import psutil
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from mobaide.acp import agents as agents_mod
 from mobaide.acp import restore as rs
 from mobaide.acp import session as session_mod
 from mobaide.acp.agents import (
     FAKE_SIGNED_OUT_ENV,
     ChatAgentUnavailableError,
     ChatLaunchPlan,
+    build_chat_capabilities,
     claude_sign_in_methods,
     fake_agent_argv,
 )
@@ -1318,3 +1320,22 @@ class TestAgentStart:
             assert app.state.agent_settings.status().continue_interrupted_chats is None
 
         assert not file.exists()
+
+    async def test_the_old_card_folders_of_antigravity_go(self, make_app, tmp_path, monkeypatch):
+        folders = tmp_path / "agy-data" / "mcp"
+        for name in ("mobaide_cards_0a1b2c", "figma"):
+            (folders / name).mkdir(parents=True)
+            os.utime(folders / name, (0, 0))
+        monkeypatch.setattr(agents_mod, "default_app_data_dir", lambda: tmp_path / "agy-data")
+
+        app = make_app(acp_antigravity_command="agy acp")
+        async with app.router.lifespan_context(app):
+            assert [path.name for path in folders.iterdir()] == ["figma"]
+
+    async def test_a_command_that_does_not_parse_costs_that_agent_alone(self, make_app):
+        """An operator's typing mistake must not keep the PC agent from starting."""
+        app = make_app(acp_antigravity_command='agy "acp')
+
+        async with app.router.lifespan_context(app):
+            kinds = build_chat_capabilities(app.state.chat_agents)
+            assert "claude" in kinds and "antigravity" not in kinds

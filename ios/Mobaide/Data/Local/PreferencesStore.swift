@@ -17,6 +17,7 @@ struct PreferencesStore: @unchecked Sendable {
     static let keyLastUsedCursorOptions = "last_used_cursor_options"
     static let keyLastUsedJunieOptions = "last_used_junie_options"
     static let keyLastUsedPiOptions = "last_used_pi_options"
+    static let keyLastUsedRichAnswers = "last_used_rich_answers"
     static let keyTerminalDisplayMode = "terminal_display_mode"
     static let keyTerminalStaticColumns = "terminal_static_columns"
     static let keyVoiceCleanupNoticeSeen = "voice_cleanup_notice_seen"
@@ -144,6 +145,28 @@ struct PreferencesStore: @unchecked Sendable {
 
     func setLastUsedPiOptions(_ prefs: PiLaunchPrefs) {
         encodeBlob(prefs, forKey: Self.keyLastUsedPiOptions)
+    }
+
+    /// The "Rich answers (beta)" choice of each agent kind's chats; a kind
+    /// without an entry is off. Until the map names Claude Code or Codex, the
+    /// choice an older build saved in that agent's own blob counts.
+    func getLastUsedRichAnswers() -> [String: Bool] {
+        struct LegacyBlob: Decodable {
+            let richAnswers: Bool?
+        }
+        var choices: [String: Bool] = [:]
+        for (kind, key) in [("claude", Self.keyLastUsedClaudeOptions), ("codex", Self.keyLastUsedCodexOptions)] {
+            let blob: LegacyBlob? = decodeBlob(forKey: key)
+            choices[kind] = blob?.richAnswers
+        }
+        let saved: [String: Bool]? = decodeBlob(forKey: Self.keyLastUsedRichAnswers)
+        return choices.merging(saved ?? [:]) { _, savedChoice in savedChoice }
+    }
+
+    func setLastUsedRichAnswers(_ on: Bool, kind: String) {
+        var choices = getLastUsedRichAnswers()
+        choices[kind] = on
+        encodeBlob(choices, forKey: Self.keyLastUsedRichAnswers)
     }
 
     func getTerminalDisplayMode() -> TerminalDisplayMode {

@@ -523,6 +523,11 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         # Clear hook settings files orphaned by a prior run (crashed sessions
         # never reach the SessionEnd delete). Scoped to this agent's port.
         sweep_hooks_dir(config.port)
+        for spec in app.state.chat_agents.values():
+            try:
+                await asyncio.to_thread(spec.sweep_leftovers)
+            except Exception:
+                logger.warning("agent.sweep_leftovers_failed", kind=spec.kind, exc_info=True)
         await app.state.session_manager.start_liveness_monitor()
         executor_watchdog = ExecutorWatchdog(pool_size)
         executor_watchdog.start()

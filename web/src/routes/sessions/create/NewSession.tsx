@@ -876,7 +876,7 @@ export function NewSession() {
   });
 
   const offersRichAnswers = (kind: ChatAgentKind | null): boolean =>
-    kind !== null && richAnswersOffered(state, kind, capabilities.data, richAnswersAllowed);
+    kind !== null && richAnswersOffered(kind, capabilities.data, richAnswersAllowed);
 
   const submit = () => {
     if (location.mode === null) return;

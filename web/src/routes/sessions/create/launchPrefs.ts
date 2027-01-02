@@ -14,6 +14,7 @@ import type {
   LaunchPrefs,
   LaunchPrefsSnapshot,
 } from '../../../stores/launchPrefsStore';
+import { chatAgentKind, richAnswersOf } from './buildCreateRequest';
 import {
   effectiveClaudeEffort,
   type ClaudeBucket,
@@ -56,8 +57,6 @@ function restoreClaudeBucket(
     terminalUi: bucketId === 'claude' ? saved.terminalUi : base.terminalUi,
     // Claude Code only, like the Terminal UI toggle it goes with.
     codeMode: bucketId === 'claude' ? saved.codeMode : base.codeMode,
-    // Auto Scan never sends it (PROTOCOL.md "Rich answers").
-    richAnswers: bucketId === 'claude' ? saved.richAnswers : base.richAnswers,
   };
   // Display-only clamp, and the one place web improves on mobile: the effort
   // ladder narrows with the model, and both mobile clients restore the stored
@@ -91,7 +90,6 @@ export function applyLaunchPrefs(base: WizardState, prefs: LaunchPrefs): WizardS
             autoReview: prefs.codex.autoReview,
             reasoningEffort: prefs.codex.reasoningEffort,
             terminalUi: prefs.codex.terminalUi,
-            richAnswers: prefs.codex.richAnswers,
           },
     antigravity:
       antigravity === null
@@ -140,6 +138,7 @@ export function applyLaunchPrefs(base: WizardState, prefs: LaunchPrefs): WizardS
       prefs.pi === null
         ? base.pi
         : { terminalUi: prefs.pi.terminalUi, codeMode: prefs.pi.codeMode },
+    richAnswers: prefs.richAnswers,
   };
 }
 
@@ -160,7 +159,6 @@ function claudePrefsFrom(bucket: ClaudeBucket): ClaudeLaunchPrefs {
     focusMode: bucket.focusMode,
     terminalUi: bucket.terminalUi,
     codeMode: bucket.codeMode,
-    richAnswers: bucket.richAnswers,
   };
 }
 
@@ -180,6 +178,14 @@ export function launchPrefsFromState(
   state: WizardState,
   mode: WizardMode,
 ): LaunchPrefsSnapshot | null {
+  const snapshot = optionsSnapshot(state, mode);
+  const kind = chatAgentKind(mode);
+  return snapshot === null || kind === null
+    ? snapshot
+    : { ...snapshot, richAnswers: richAnswersOf(state, kind) };
+}
+
+function optionsSnapshot(state: WizardState, mode: WizardMode): LaunchPrefsSnapshot | null {
   switch (mode) {
     case 'claude':
       return { kind: 'claude', prefs: claudePrefsFrom(state.claude) };
@@ -199,7 +205,6 @@ export function launchPrefsFromState(
           autoReview: state.codex.autoReview,
           reasoningEffort: state.codex.reasoningEffort,
           terminalUi: state.codex.terminalUi,
-          richAnswers: state.codex.richAnswers,
         },
       };
     case 'antigravity':

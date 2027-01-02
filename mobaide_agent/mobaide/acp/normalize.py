@@ -549,8 +549,8 @@ _SCRIPT_CALLS_SHOWN = 4
 def code_mode_script(update: Mapping[str, Any]) -> str | None:
     """The script of a Code Mode tool call, or None for any other update.
 
-    The tool is known by ``name`` (OpenCode sends it) or by its title (the
-    Pi bridge uses the tool name as the title)."""
+    The tool is known by ``name`` (the Pi bridge and OpenCode from 2.0.25
+    send it) or by its title (an older OpenCode 2)."""
     raw_input = update.get("rawInput")
     code = raw_input.get("code") if isinstance(raw_input, Mapping) else None
     if not isinstance(code, str) or not code.strip():

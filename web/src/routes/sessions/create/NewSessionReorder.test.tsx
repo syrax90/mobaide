@@ -267,6 +267,7 @@ afterEach(() => {
     codex: null,
     antigravity: null,
     opencode: null,
+    richAnswers: {},
     lastWorkspaceName: null,
   });
   useSessionStore.setState({ session: null });

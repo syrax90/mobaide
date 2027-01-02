@@ -62,6 +62,7 @@ from .authenticate import (
 )
 from .cards import calls as card_calls
 from .cards import lend as card_lend
+from .cards.forms import CardCall
 from .install import INSTALL_POOL, PROBE_POOL, AdapterInstallError
 from .presence import PresenceHold
 from .rpc import (
@@ -297,8 +298,10 @@ class ChatSession:
         # the card tool (``ChatLaunchPlan.rich_answers``) to a session that
         # starts, restarts or loads from then on.
         self._cards_allowed = cards_allowed or (lambda: True)
-        # The card server lent to the agent's current process, or None.
+        # The name of the card server lent to the agent's current process, or None.
         self._card_server: str | None = None
+        # Whether ``mcpServers`` names it (``CardStart.named``).
+        self._card_server_named = True
         self._records = records
         self._continue_allowed = continue_allowed
         self._attention_dedupe = attention_dedupe
@@ -446,9 +449,12 @@ class ChatSession:
         self._scripts: dict[str, str] = {}
         # Card calls still running, by tool call id: later updates name
         # neither the tool nor its server.
-        self._card_calls: dict[str, card_calls.CardCall] = {}
+        self._card_calls: dict[str, CardCall] = {}
         # Card calls that ended: their items keep what they show.
         self._shown_cards: set[str] = set()
+        # Tool calls that only a permission request reported so far, with the
+        # status that the user's answer gives them at the end of the turn.
+        self._asked_tools: dict[str, str] = {}
         # Running commands whose latest output waits for its next frame.
         self._output_touches: dict[str, asyncio.TimerHandle] = {}
         self._presence_hold: PresenceHold | None = None
@@ -842,9 +848,12 @@ class ChatSession:
         """Spawn the agent; the ACP handshake continues in the background.
 
         An adapter that is not installed yet is installed and spawned in the
-        background too, so its errors show in the chat with Restart.
+        background too, so its errors show in the chat with Restart. So is an
+        agent whose version must be read for the card tool: this runs under the
+        lock of the session manager.
         """
-        if self._plan.ensure_argv is None:
+        reads_version = self._plan.rich_answers and self._plan.card_start is not None
+        if self._plan.ensure_argv is None and not reads_version:
             await self._spawn()
         self._state = SessionState.RUNNING
         self._put_event(SessionEvent("started", self.session_id))
@@ -971,6 +980,12 @@ class ChatSession:
                 except Exception:
                     pass
             await conn.close(grace=0.5 if quick else CLOSE_TIMEOUT, force=kill)
+        if self._plan.rich_answers and self._plan.card_cleanup is not None:
+            # Also when this process lent nothing (the kill switch is on now):
+            # an earlier one in this chat may have.
+            await asyncio.to_thread(
+                self._plan.card_cleanup, card_lend.server_name(self.session_id)
+            )
         self._release_presence()
         self._drop_consoles()
         self._timeline.patch_state(status="stopped", urgent=True)
@@ -1107,15 +1122,35 @@ class ChatSession:
             if current():
                 self._on_exit(returncode)
 
+        # Decided once for the process: an agent can need a start argument or a
+        # variable for the card tool, and that must go with the tool itself.
+        plan = self._plan
+        self._card_server = None
+        argv = plan.argv
+        env = self._process_env()
+        if plan.rich_answers and self._cards_allowed():
+            start: card_lend.CardStart | None = card_lend.CardStart(env)
+            if plan.card_start is not None:
+                start = await asyncio.get_running_loop().run_in_executor(
+                    PROBE_POOL, plan.card_start, card_lend.stdio_server(self.session_id), env
+                )
+            if start is None:
+                logger.info("chat.cards_unavailable session=%s", self.session_id)
+            else:
+                env = start.env
+                self._card_server = card_lend.server_name(self.session_id)
+                self._card_server_named = start.named
+                if plan.card_args is not None:
+                    argv = [*argv, *plan.card_args(self._card_server)]
         conn = AcpConnection(
-            self._plan.argv,
-            cwd=self._plan.process_cwd or os.path.expanduser("~"),
-            env=self._process_env(),
+            argv,
+            cwd=plan.process_cwd or os.path.expanduser("~"),
+            env=env,
             on_notification=on_notification,
             on_request=on_request,
             on_exit=on_exit,
             name=f"acp-{self.session_id}",
-            min_grace=self._plan.min_close_grace,
+            min_grace=plan.min_close_grace,
         )
         holder.append(conn)
         await conn.start()
@@ -1198,6 +1233,7 @@ class ChatSession:
         self._scripts.clear()
         self._card_calls.clear()
         self._shown_cards.clear()
+        self._asked_tools.clear()
         try:
             init = await self._initialize(conn)
             if isinstance(init, dict):
@@ -1252,6 +1288,8 @@ class ChatSession:
                     raise AcpProcessError("This agent cannot open earlier sessions")
                 tl.patch_state(status="loading")
                 self._acp_session_id = load_id
+                if self._plan.stored_cards is not None:
+                    self._card_calls = await asyncio.to_thread(self._plan.stored_cards, load_id)
                 self._replaying = True
                 try:
                     result = await conn.request(
@@ -1369,12 +1407,14 @@ class ChatSession:
             # ``claude auth status`` checks as a process argument, which every
             # local user can read: no secret may be in them.
             sdk_options["settings"] = settings
-        self._card_server = None
-        if plan.rich_answers and self._cards_allowed():
+        if not self._cards_allowed():
+            # Turned off since the process started.
+            self._card_server = None
+        if self._card_server is not None:
             # The agent starts the tool server itself, for this session only.
             server = card_lend.stdio_server(self.session_id)
-            self._card_server = server["name"]
-            params["mcpServers"] = [server]
+            if self._card_server_named:
+                params["mcpServers"] = [server]
             if plan.sdk_allowed_tools:
                 sdk_options["allowedTools"] = [
                     *sdk_options.get("allowedTools", ()),
@@ -2176,6 +2216,7 @@ class ChatSession:
             self._auth_retry.clear()
         if stop_reason == "cancelled":
             self._mark_running_tools("cancelled", subagents=False)
+        self._close_asked_tools()
         if stop_reason and stop_reason != "end_turn":
             tl.upsert(
                 {
@@ -4053,7 +4094,12 @@ class ChatSession:
         is_new = item is None
         if item is None:
             item = nz.new_tool_item(tool_id)
-        card = card_calls.card_call(update, self._card_calls.get(tool_id))
+        known_card = self._card_calls.get(tool_id)
+        card = card_calls.card_call(self._plan.card_form, update, known_card)
+        if card is not None and known_card is None and self._unmarked_subagent_works():
+            card.nested = True
+            # Such an agent does not report the end of the call either.
+            self._asked_tools.setdefault(tool_id, "completed")
         script = None
         if card is None:
             script = nz.code_mode_script(update) or self._scripts.get(tool_id)
@@ -4069,7 +4115,7 @@ class ChatSession:
                 card_calls.show_result(item, card, as_card=as_card)
             else:
                 self._card_calls[tool_id] = card
-                card_calls.show_running(item)
+                card_calls.show_running(item, card)
         elif script is not None:
             nz.show_script(item, script)
             if item["status"] in nz.TERMINAL_TOOL_STATUSES:
@@ -4121,6 +4167,20 @@ class ChatSession:
                     self._drop_request(pending.key)
             if launched is not None and self._subagents.adopt_launch_result(launched, item):
                 self._show_subagent(launched)
+        elif card is not None and known_card is None:
+            self._show_card_in_request(item, card)
+
+    def _show_card_in_request(self, item: dict[str, Any], card: CardCall) -> None:
+        """The request of OpenCode 1 comes before the input that proves the
+        card call: an open request shows the card from then on."""
+        for pending in self._requests.values():
+            if pending.kind == "permission" and pending.tool_call_id == item["id"]:
+                pending.public = {
+                    **pending.public,
+                    "title": item["title"],
+                    "content": card_calls.request_content(card),
+                }
+                self._publish_requests()
 
     def _show_stored_plan(self, update: dict[str, Any]) -> None:
         """In a replayed session, show a Cursor plan as it stood in the live
@@ -4289,6 +4349,14 @@ class ChatSession:
         if not keep_named or self._last_thought_message_id is None:
             self._current_thought_item = self._last_thought_message_id = None
 
+    def _unmarked_subagent_works(self) -> bool:
+        form = self._plan.card_form
+        return form is not None and form.subagent_works(
+            item
+            for item in self._timeline.items()
+            if item.get("type") == "tool" and item.get("status") in ("pending", "in_progress")
+        )
+
     def _mark_running_tools(self, status: str, *, subagents: bool = True) -> None:
         """``subagents=False`` spares the subagents' tool calls: a subagent
         reports its own end (``_end_subagent_work``)."""
@@ -4402,15 +4470,21 @@ class ChatSession:
         if tool_id and subagent is not None:
             tool_id = sa.child_tool_id(subagent, tool_id)
             tool_call = {**tool_call, "toolCallId": tool_id}
+        known_card = self._card_calls.get(tool_id) if tool_id else None
         if tool_id and not decision_tool:
+            if subagent is None and (
+                self._timeline.get(tool_id) is None or tool_id in self._asked_tools
+            ):
+                self._asked_tools[tool_id] = "failed"
             self._apply_tool_update(dict(tool_call), create=False, subagent=subagent)
         if not options:
             return {"outcome": {"outcome": "cancelled"}}
         if (self._plan.auto_approve and not decision) or self._asks_for_own_card(
-            params, tool_id, subagent=subagent, decision=decision or decision_tool
+            params, known_card, subagent=subagent, decision=decision or decision_tool
         ):
             allow = next((o for o in options if o["kind"] == "allow_once"), None)
             if allow is not None:
+                self._note_tool_allowed(tool_id)
                 return {"outcome": {"outcome": "selected", "optionId": allow["id"]}}
         item = self._timeline.get(tool_id) if tool_id else None
         if item is None:
@@ -4421,6 +4495,10 @@ class ChatSession:
                 nz.show_script(item, script)
             if subagent is not None:
                 sa.label_tool(item, subagent)
+        content = item["content"][:3]
+        card = self._card_calls.get(tool_id) if tool_id else None
+        if card is not None:
+            content = card_calls.request_content(card)
         public = {
             "kind": "permission",
             "tool_call_id": tool_id,
@@ -4429,7 +4507,7 @@ class ChatSession:
             "subtitle": item.get("subtitle"),
             # A decision has its text in the conversation; the tool call
             # holds only the agent's progress notes.
-            "content": [] if decision else item["content"][:3],
+            "content": [] if decision else content,
             "options": options,
         }
         # Only a plain tool permission: not the user's own decision (a plan,
@@ -4437,27 +4515,51 @@ class ChatSession:
         # with no tool call (the folder trust).
         plain = not (decision or decision_tool or not tool_id or item["kind"] == "switch_mode")
         quick = nz.quick_choices(params.get("options")) if plain else None
-        return await self._await_request(
+        answer = await self._await_request(
             "permission", public, tool_id, subagent=subagent, quick=quick
         )
+        picked = answer["outcome"].get("optionId")
+        if any(o["id"] == picked and o["kind"].startswith("allow") for o in options):
+            self._note_tool_allowed(tool_id)
+        return answer
+
+    def _note_tool_allowed(self, tool_id: str | None) -> None:
+        if tool_id in self._asked_tools:
+            self._asked_tools[tool_id] = "completed"
+
+    def _close_asked_tools(self) -> None:
+        """At the end of a turn. Cursor reports a subagent's tool call by its
+        permission request alone, and its turn waits for its subagents: without
+        this the row would stay "pending" for good. Junie leaves a subagent's
+        card call "in_progress"."""
+        for tool_id, status in self._asked_tools.items():
+            item = self._timeline.get(tool_id)
+            if item is None:
+                continue
+            if item["status"] == "pending" or (
+                item["status"] == "in_progress" and tool_id in self._card_calls
+            ):
+                item["status"] = status
+                self._show_ended_card(item)
+                self._timeline.touch(tool_id)
+        self._asked_tools.clear()
 
     def _asks_for_own_card(
         self,
         params: dict[str, Any],
-        tool_id: str | None,
+        known: CardCall | None,
         *,
         subagent: sa.Subagent | None,
         decision: bool,
     ) -> bool:
-        """A permission request for the card tool that this session lent,
-        from the conversation's own session: it is answered "allow once"
-        without asking. A card changes nothing, and the user's own settings
-        can still ask for the tool (an ask rule wins over ``allowedTools``,
-        and Codex follows its own approval rules for MCP tools)."""
-        if self._card_server is None or subagent is not None or decision:
+        """A permission request for the card tool that this session lent, from
+        the conversation's own session: it is answered "allow once" without
+        asking, as a card changes nothing. ``known``: the card call reported
+        under the request's tool call id."""
+        form = self._plan.card_form
+        if form is None or self._card_server is None or subagent is not None or decision:
             return False
-        known = self._card_calls.get(tool_id) if tool_id else None
-        return card_calls.asks_for_card(params, self._card_server, known)
+        return form.allows(params, self._card_server, known)
 
     async def _elicitation_request(
         self, params: dict[str, Any], *, subagent: sa.Subagent | None = None

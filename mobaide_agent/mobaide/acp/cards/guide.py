@@ -14,7 +14,8 @@ it:
   larger one;
 * no property whose name starts with ``@``. The Anthropic API refuses a tool
   whose schema names one, so ``@path`` and ``@accessibility`` are described
-  in words and the component objects stay open.
+  in words and the component objects stay open. Antigravity takes an object
+  as open only when its schema says so (``open_components``).
 
 The checker, not the schema, decides what a card may hold.
 """
@@ -115,6 +116,19 @@ Example card:
 {EXAMPLE_TEXT}"""
 
 
+_LEAD, _, _RULES = DESCRIPTION.partition("\n\n")
+# Junie tells its model about subagents and skills next to the tools. Asked for
+# "a card", the model then looked for a card feature of Junie: it gave the task
+# to a subagent or wrote a Markdown table. Junie puts no limit on a description,
+# and its tool filter sees only the start of it.
+JUNIE_DESCRIPTION = f"""\
+{_LEAD}
+
+When the user asks for a card, or for something "in a card" or "with a card", they mean this tool. Call it yourself, as your first step. Do not hand the card to a subagent, do not look for documentation, skills or files about cards, and do not write the card as Markdown text: the schema below is all you need.
+
+{_RULES}"""
+
+
 def _string(description: str, **extra: Any) -> dict[str, Any]:
     return {"type": "string", "description": description, **extra}
 
@@ -124,9 +138,9 @@ def _values(*names: Any) -> list[str]:
     return [value for name in names for value in get_args(name)]
 
 
-def input_schema() -> dict[str, Any]:
+def input_schema(*, open_components: bool = False) -> dict[str, Any]:
     """The JSON Schema of the tool input (see the module text for its shape)."""
-    component = {
+    component: dict[str, Any] = {
         "type": "object",
         "properties": {
             "id": _string(f'Unique. Letters, digits and _. One component has the id "{cat.ROOT_ID}".'),
@@ -234,6 +248,8 @@ def input_schema() -> dict[str, Any]:
         },
         "required": ["id", "component"],
     }
+    if open_components:
+        component["additionalProperties"] = True
     return {
         "type": "object",
         "properties": {
@@ -266,13 +282,15 @@ def input_schema() -> dict[str, Any]:
     }
 
 
-def tool_definition() -> dict[str, Any]:
+def tool_definition(
+    description: str = DESCRIPTION, *, open_components: bool = False
+) -> dict[str, Any]:
     """The ``tools/list`` entry of ``show_card``."""
     return {
         "name": cat.TOOL_NAME,
         "title": "Show a card",
-        "description": DESCRIPTION,
-        "inputSchema": input_schema(),
+        "description": description,
+        "inputSchema": input_schema(open_components=open_components),
         # The call changes nothing anywhere: in its default mode Codex then
         # runs it without asking.
         "annotations": {
@@ -284,5 +302,7 @@ def tool_definition() -> dict[str, Any]:
         },
         # Claude Code defers MCP tools to its tool search unless the tool
         # says this; a deferred tool is one the model rarely thinks to use.
-        "_meta": {"anthropic/alwaysLoad": True},
+        # Without its own key, Antigravity's model first reads the description
+        # from a file: one more step in the chat.
+        "_meta": {"anthropic/alwaysLoad": True, "antigravity/alwaysLoad": True},
     }

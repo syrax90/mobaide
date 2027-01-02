@@ -42,8 +42,10 @@ from .models import (
     without_format_marks,
 )
 
-_INPUT_FIELDS = ("title", "card", "text")
 _CARD_FIELDS = ("components", "dataModel")
+_ACCESSIBILITY = "@accessibility"
+# Gemini models often write the quotes of this key as a part of its name.
+_QUOTED_ACCESSIBILITY = f'"{_ACCESSIBILITY}"'
 # A2UI function calls: ``{"@call": ...}`` in v1.0 (``{"call": ...}`` before
 # it), and ``functionCall`` in a Button action.
 _FUNCTION_KEYS = frozenset({"@call", "call", "functionCall"})
@@ -125,7 +127,7 @@ def check_show_card(arguments: Any) -> CardCheck:
         return CardCheck((f"input: is larger than {limit} KB of JSON. Make the card smaller",))
     errors = _Errors()
     for key in arguments:
-        if key not in _INPUT_FIELDS:
+        if key not in cat.INPUT_FIELDS:
             errors.add("input", f'unknown field "{_shown(key)}"')
     title = _top_text(arguments, "title", cat.MAX_TITLE, errors, one_line=True)
     text = _top_text(arguments, "text", cat.MAX_TEXT_VERSION, errors, one_line=False)
@@ -263,6 +265,11 @@ def _check_component(item: Any, index: int, errors: _Errors) -> Block | None:
     if not isinstance(item, dict):
         errors.add(where, "must be an object")
         return None
+    if _QUOTED_ACCESSIBILITY in item and _ACCESSIBILITY not in item:
+        item = {
+            _ACCESSIBILITY if key == _QUOTED_ACCESSIBILITY else key: value
+            for key, value in item.items()
+        }
     valid = True
     ident = item.get("id")
     if isinstance(ident, str) and is_name(ident):
@@ -425,6 +432,10 @@ def _check_inputs(blocks: dict[str, Block], raw: Any, errors: _Errors) -> dict[s
         if target is None:
             errors.add("dataModel", f'"{_shown(key)}" is not the path of an input')
             continue
+        if isinstance(target, ChoicePicker) and isinstance(value, str):
+            # Some models leave out the brackets around one chosen option. The
+            # clients read a list only, so the card must not go on with this.
+            value = [value]
         reason = _start_value_reason(target, value)
         if reason is not None:
             errors.add(target.id, f"its start value in dataModel {reason}")
