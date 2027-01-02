@@ -370,6 +370,20 @@ def _resolve_keep_releases() -> int:
     return max(value, MIN_KEEP_RELEASES)
 
 
+def _delete_release(release_dir: Path) -> None:
+    """Rename the interpreter away, then delete the release.
+
+    Windows cannot delete a file in use, so a part of the release can stay.
+    Every selector needs the interpreter, so that part is never kept as a
+    rollback target or started. The rename works while a program runs on it.
+    Keep in sync with mobaide.agent.updater._remove_rolled_back_release; this
+    module is import-isolated.
+    """
+    python = _resolve_python(release_dir)
+    os.replace(python, python.with_name(python.name + ".removed"))
+    shutil.rmtree(release_dir)
+
+
 def _prune_old_releases(
     prefix: Path, current_version: str, keep: int | None = None
 ) -> tuple[list[str], list[str]]:
@@ -385,9 +399,9 @@ def _prune_old_releases(
     swapped into place but not yet pip-installed) is never a deletion
     candidate.
 
-    Best-effort: a failed ``rmtree`` (e.g. a Windows file lock on a stale
-    interpreter) is logged and retried on the next boot. Cleanup must never
-    block startup, so this never raises.
+    Best-effort: a failed delete (e.g. a Windows file lock) is logged. What is
+    left no longer counts as a release (``_delete_release``), and the updater
+    reclaims it later. Cleanup must never block startup, so this never raises.
     """
     if keep is None:
         keep = _resolve_keep_releases()
@@ -423,7 +437,7 @@ def _prune_old_releases(
             kept.append(version)
             continue
         try:
-            shutil.rmtree(releases_dir / version)
+            _delete_release(releases_dir / version)
         except OSError as exc:
             _log(f"could not prune release {version}: {exc}")
             kept.append(version)

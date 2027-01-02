@@ -777,8 +777,9 @@ It then execs
    [Managed Python updates](#managed-python-updates)). On Windows it first
    points `svc/runtime` at the Python of the release it starts and updates the
    supervisor file (see [Windows supervisor updates](#windows-supervisor-updates)). Cleanup is
-   best-effort — a failed deletion is logged and retried on the next boot, and
-   never blocks startup.
+   best-effort — a failed deletion is logged and never blocks startup. It first
+   renames the interpreter away, so what stays (Windows, a file in use) no longer
+   counts as a release; the updater deletes it later.
 5. `os.execv`s into `<prefix>/releases/<version>/venv/bin/python -m mobaide run`.
    On Windows it starts the agent as a child process, waits for it, and
    restarts it after a crash (see **Supervisor restart** below).
@@ -918,7 +919,10 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
   * The install of a higher version also deletes `releases/<X>/`. Otherwise
     the prune at the next start would keep `<X>` as the rollback target,
     because it is the highest previous version, and delete the release that
-    works.
+    works. The delete first renames the interpreter away, so a part that stays
+    because a file is in use (Windows) is never kept or started. If that rename
+    fails, the folder and the record stay: the prune deletes the recorded
+    release first, and the launcher never rolls back to it.
   * **Override:** operator "Install now" (the apps' banner or
     `POST /api/agent/update/force_now`) and `mobaide-agent update` install
     `<X>` anyway. It starts a new trial. If it fails 3 starts again, the
