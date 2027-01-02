@@ -1488,7 +1488,8 @@ class TestAntigravityFolders:
     @staticmethod
     def _age(path: Path, days: float) -> None:
         changed = time.time() - days * 24 * 3600
-        os.utime(path, (changed, changed), follow_symlinks=False)
+        # Windows cannot set the time of a link; no test there makes one.
+        os.utime(path, (changed, changed), follow_symlinks=os.utime not in os.supports_follow_symlinks)
 
     def test_the_end_of_a_chat_removes_its_own_folder_alone(self, tmp_path):
         own = self._folder(tmp_path, self.OWN)
