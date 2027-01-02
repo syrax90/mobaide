@@ -1223,7 +1223,10 @@ class TestServer:
         [tool] = listed["result"]["tools"]
         assert tool["description"] == description
 
-    @pytest.mark.parametrize(("name", "opened"), [("antigravity-client", True), ("claude-code", False)])
+    @pytest.mark.parametrize(
+        ("name", "opened"),
+        [("antigravity-client", True), ("junie-client", False), ("claude-code", False)],
+    )
     def test_antigravity_is_told_that_a_component_takes_more_fields(self, name, opened):
         """It checks the input by the schema, which cannot name ``@accessibility``,
         and would refuse each card that has one."""
