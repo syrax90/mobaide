@@ -432,6 +432,10 @@ def _check_inputs(blocks: dict[str, Block], raw: Any, errors: _Errors) -> dict[s
         if target is None:
             errors.add("dataModel", f'"{_shown(key)}" is not the path of an input')
             continue
+        if isinstance(target, ChoicePicker) and isinstance(value, str):
+            # Some models leave out the brackets around one chosen option. The
+            # clients read a list only, so the card must not go on with this.
+            value = [value]
         reason = _start_value_reason(target, value)
         if reason is not None:
             errors.add(target.id, f"its start value in dataModel {reason}")

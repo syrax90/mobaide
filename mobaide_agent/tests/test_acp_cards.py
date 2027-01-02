@@ -845,7 +845,7 @@ class TestInputs:
             ({"branch": 5}, "branch"),
             ({"branch": ["main"]}, "branch"),
             ({"branch": "two\nlines"}, "branch"),
-            ({"next": "fix"}, "pick"),
+            ({"next": True}, "pick"),
             ({"next": ["later"]}, "pick"),
             ({"next": ["fix", "ship"]}, "pick"),
             ({"next": ["fix", "fix"]}, "pick"),
@@ -934,6 +934,19 @@ class TestInputs:
 
         assert check.errors == ()
         assert check.card is not None and check.card["dataModel"] == {"next": ["fix", "ship"]}
+
+    @pytest.mark.parametrize("variant", ["mutuallyExclusive", "multipleSelection"])
+    def test_one_start_value_of_a_picker_without_a_list_becomes_a_list(self, variant):
+        """As Copilot's models often write it. The clients read a list only, and
+        would show a picker with nothing chosen."""
+        components = _changed("pick", variant=variant)
+
+        check = check_show_card(_call(components, data_model={"next": "fix"}))
+
+        assert check.errors == ()
+        assert check.card is not None and check.card["dataModel"] == {"next": ["fix"]}
+        for value in ("Fix", "fix, ship", ""):
+            assert "is not an option value" in _one_reason(_call(components, data_model={"next": value}), "pick")
 
 
 class TestRejectedCall:
