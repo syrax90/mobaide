@@ -1,5 +1,27 @@
 # mobaide_agent Changelog
 
+## [0.3.54](https://github.com/syrax90/mobaide/compare/agent-v0.3.53...agent-v0.3.54) (2027-01-02)
+
+
+### Features
+
+* **agent,android,ios,web:** rich answers in Cursor, Antigravity, GitHub Copilot, Pi, OpenCode and Junie chats ([#1331](https://github.com/syrax90/mobaide/issues/1331)) ([a77690c](https://github.com/syrax90/mobaide/commit/a77690c98c96288a9905edaeab507c6509dbf028))
+* **agent,server,android,ios,web:** accept only enrolled devices over the secure channel by default ([#1242](https://github.com/syrax90/mobaide/issues/1242)) ([#1255](https://github.com/syrax90/mobaide/issues/1255)) ([fb0ea57](https://github.com/syrax90/mobaide/commit/fb0ea574a52fbd37cdbeca5bcb19d0db7630b964))
+
+
+### Bug Fixes
+
+* **agent:** clear git locks on Windows too, keep branches with one folder name apart ([#1334](https://github.com/syrax90/mobaide/issues/1334)) ([7ea9f33](https://github.com/syrax90/mobaide/commit/7ea9f334eadef9cd6386fe3a3bc1ff7cfd7387ab))
+* **agent:** fix conda "base", Auto Scan issue text and trust, and a leftover key file on Windows ([#1320](https://github.com/syrax90/mobaide/issues/1320)) ([96a985d](https://github.com/syrax90/mobaide/commit/96a985d2321ccf921b9e9db2d68366bcbbea0925))
+* **agent:** keep a project's .mcp.json, find conda environments by name, and keep multi-line system prompts on Windows ([#1294](https://github.com/syrax90/mobaide/issues/1294)) ([8b6b265](https://github.com/syrax90/mobaide/commit/8b6b265ced1253a0d204caa7bdd24f1ffde61244))
+* **agent:** keep an erased progress line blank when a color code stands before the erase ([#1324](https://github.com/syrax90/mobaide/issues/1324)) ([9d53f51](https://github.com/syrax90/mobaide/commit/9d53f5114f22dcfaabafa52dff8b6a97dcaaf226))
+* **agent:** keep Auto Scan issues at the session limit, clear git locks, separate worktrees for long or non-Latin branch names ([#1296](https://github.com/syrax90/mobaide/issues/1296)) ([6af994b](https://github.com/syrax90/mobaide/commit/6af994b258a1ae4530387dd80288206971f01fea))
+* **agent:** keep sessions responsive during git requests, pair without a CA store, and show the latest command output ([#1295](https://github.com/syrax90/mobaide/issues/1295)) ([2a5d3ce](https://github.com/syrax90/mobaide/commit/2a5d3cea9d6d16a14cb08a68e702a90723d779e4))
+* **agent:** restart the Windows agent after a crash and roll back a bad release ([#1305](https://github.com/syrax90/mobaide/issues/1305)) ([#1311](https://github.com/syrax90/mobaide/issues/1311)) ([2b3a57f](https://github.com/syrax90/mobaide/commit/2b3a57f28efad1cce4a0e9ee8278ce751e4686db))
+* **agent:** roll back a release after 3 failed starts, not after 3 boots in 60 s ([#1308](https://github.com/syrax90/mobaide/issues/1308)) ([#1325](https://github.com/syrax90/mobaide/issues/1325)) ([3ae1151](https://github.com/syrax90/mobaide/commit/3ae11517cdc5bc0860dea312f9168caf3084a8db))
+* **agent:** stop a root install before the download, and keep the working release after a rollback ([#1299](https://github.com/syrax90/mobaide/issues/1299)) ([4a9f215](https://github.com/syrax90/mobaide/commit/4a9f215e7a0833e8a5180be57dfbf59dbc90fc29))
+* **android:** say that the user must cancel a scheduled account deletion ([#1304](https://github.com/syrax90/mobaide/issues/1304)) ([768be64](https://github.com/syrax90/mobaide/commit/768be6451e500f16f8dee9b6460c581b48179de3))
+
 ## [0.3.53](https://github.com/syrax90/mobaide/compare/agent-v0.3.52...agent-v0.3.53) (2026-12-31)
 
 

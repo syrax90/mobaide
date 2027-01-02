@@ -1,5 +1,30 @@
 # Android Changelog
 
+## [3.7.28](https://github.com/syrax90/mobaide/compare/android-v3.7.27...android-v3.7.28) (2027-01-02)
+
+
+### Features
+
+* **agent,android,ios,web:** rich answers in Cursor, Antigravity, GitHub Copilot, Pi, OpenCode and Junie chats ([#1331](https://github.com/syrax90/mobaide/issues/1331)) ([a77690c](https://github.com/syrax90/mobaide/commit/a77690c98c96288a9905edaeab507c6509dbf028))
+* **agent,server,android,ios,web:** accept only enrolled devices over the secure channel by default ([#1242](https://github.com/syrax90/mobaide/issues/1242)) ([#1255](https://github.com/syrax90/mobaide/issues/1255)) ([fb0ea57](https://github.com/syrax90/mobaide/commit/fb0ea574a52fbd37cdbeca5bcb19d0db7630b964))
+
+
+### Bug Fixes
+
+* **agent:** clear git locks on Windows too, keep branches with one folder name apart ([#1334](https://github.com/syrax90/mobaide/issues/1334)) ([7ea9f33](https://github.com/syrax90/mobaide/commit/7ea9f334eadef9cd6386fe3a3bc1ff7cfd7387ab))
+* **android,ios,web:** keep the encryption keys of an account over a sign-out ([#1312](https://github.com/syrax90/mobaide/issues/1312)) ([38e4d96](https://github.com/syrax90/mobaide/commit/38e4d969e9b583a5b2b44abd78b81eab31701ea2))
+* **android:** keep every terminal frame, connect once per open, and free closed terminals ([#1293](https://github.com/syrax90/mobaide/issues/1293)) ([9c14f86](https://github.com/syrax90/mobaide/commit/9c14f86233117e4b8c33c5913dc2dfaf5db5b3f4))
+* **android:** repair in-app updates and refresh Auto Scan labels and countdown ([#1291](https://github.com/syrax90/mobaide/issues/1291)) ([b254ce4](https://github.com/syrax90/mobaide/commit/b254ce401cbe9caffb22ca8c27235a59bbb9a011))
+* **android:** say that the user must cancel a scheduled account deletion ([#1304](https://github.com/syrax90/mobaide/issues/1304)) ([768be64](https://github.com/syrax90/mobaide/commit/768be6451e500f16f8dee9b6460c581b48179de3))
+* **android:** say why the session ended, let the sign-in forms scroll, and keep the resend countdown on time ([#1303](https://github.com/syrax90/mobaide/issues/1303)) ([933ac65](https://github.com/syrax90/mobaide/commit/933ac65e4e22df37109e15618dbd34a52c79442a))
+* **android:** show the text selection handles and keep them on the text ([#1327](https://github.com/syrax90/mobaide/issues/1327)) ([1cda870](https://github.com/syrax90/mobaide/commit/1cda870c2d5f7d99c9f060fbc2a35420bbb96731))
+* **android:** stop the git sheets from crashing on rotation, jumping on submit and cutting off content ([#1292](https://github.com/syrax90/mobaide/issues/1292)) ([fe081de](https://github.com/syrax90/mobaide/commit/fe081de4cc3fe8cde04029a428ec015c9cbcf939))
+
+
+### Performance Improvements
+
+* **android:** remove unused resources from release builds ([#1319](https://github.com/syrax90/mobaide/issues/1319)) ([4b285ad](https://github.com/syrax90/mobaide/commit/4b285ad9f37266c71b5be5d92df619fd42b58194))
+
 ## [3.7.27](https://github.com/syrax90/mobaide/compare/android-v3.7.26...android-v3.7.27) (2026-12-31)
 
 

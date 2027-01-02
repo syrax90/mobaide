@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.1.27](https://github.com/syrax90/mobaide/compare/ios-v1.1.26...ios-v1.1.27) (2027-01-02)
+
+
+### Features
+
+* **agent,android,ios,web:** rich answers in Cursor, Antigravity, GitHub Copilot, Pi, OpenCode and Junie chats ([#1331](https://github.com/syrax90/mobaide/issues/1331)) ([a77690c](https://github.com/syrax90/mobaide/commit/a77690c98c96288a9905edaeab507c6509dbf028))
+* **agent,server,android,ios,web:** accept only enrolled devices over the secure channel by default ([#1242](https://github.com/syrax90/mobaide/issues/1242)) ([#1255](https://github.com/syrax90/mobaide/issues/1255)) ([fb0ea57](https://github.com/syrax90/mobaide/commit/fb0ea574a52fbd37cdbeca5bcb19d0db7630b964))
+
+
+### Bug Fixes
+
+* **agent:** clear git locks on Windows too, keep branches with one folder name apart ([#1334](https://github.com/syrax90/mobaide/issues/1334)) ([7ea9f33](https://github.com/syrax90/mobaide/commit/7ea9f334eadef9cd6386fe3a3bc1ff7cfd7387ab))
+* **android,ios,web:** keep the encryption keys of an account over a sign-out ([#1312](https://github.com/syrax90/mobaide/issues/1312)) ([38e4d96](https://github.com/syrax90/mobaide/commit/38e4d969e9b583a5b2b44abd78b81eab31701ea2))
+* **android:** say that the user must cancel a scheduled account deletion ([#1304](https://github.com/syrax90/mobaide/issues/1304)) ([768be64](https://github.com/syrax90/mobaide/commit/768be6451e500f16f8dee9b6460c581b48179de3))
+* **ios:** get alerts after leaving the app, keep running actions on a short switch, and fix the panel swipe ([#1298](https://github.com/syrax90/mobaide/issues/1298)) ([2240c53](https://github.com/syrax90/mobaide/commit/2240c53347e402c17ff0d5799b72fce6fb8a2d59))
+* **ios:** show correct notices, readable network errors and a true resend countdown on the sign-in screens ([#1300](https://github.com/syrax90/mobaide/issues/1300)) ([0c3d514](https://github.com/syrax90/mobaide/commit/0c3d514b4eb52202ac775f8711c85d6c201b7a37))
+
 ## [1.1.26](https://github.com/syrax90/mobaide/compare/ios-v1.1.25...ios-v1.1.26) (2026-12-31)
 
 
