@@ -37,6 +37,7 @@ from mobaide.core import (
     CursorOptions,
     GitHubScanFilter,
     JunieOptions,
+    MaxSessionsError,
     OpenCodeOptions,
     PiOptions,
     WorkspaceConfig,
@@ -48,6 +49,7 @@ from mobaide.core import (
 )
 from mobaide.acp.agents import ChatAgentUnavailableError
 from mobaide.acp.install import PROBE_POOL
+from mobaide.core.claude_launcher import claude_executable
 from mobaide.core.cli_launcher import CliLauncher, append_path_dir, probe_cli_available
 from mobaide.core.host_path import refresh_login_path
 from mobaide.core.opencode_launcher import INITIAL_PROMPT_MAX
@@ -218,9 +220,11 @@ def _through_cmd_shim(launcher: CliLauncher) -> bool:
     if sys.platform != "win32":
         return False
     try:
-        return launcher.resolve_binary().lower().endswith((".cmd", ".bat"))
+        binary = launcher.resolve_binary()
     except CliBinaryNotFoundError:
         return False
+    # Claude Code runs the executable behind npm's shim when there is one.
+    return (claude_executable(binary) or binary).lower().endswith((".cmd", ".bat"))
 
 
 # Characters ``cmd.exe`` acts on even inside a quoted argument (``%``, ``!``),
@@ -609,6 +613,13 @@ class AutoScanInstance:
                     )
                     self._emit_error(f"Aborting scan cycle: {exc}")
                     break
+                except MaxSessionsError as exc:
+                    logger.warning(
+                        "autoscan.aborting_cycle reason=session_limit workspace=%s",
+                        self._workspace_name,
+                    )
+                    self._emit_error(f"Aborting scan cycle: {exc}")
+                    break
                 processed_count += 1
                 self._issues_processed += 1
         else:
@@ -652,7 +663,8 @@ class AutoScanInstance:
 
         launcher = self._launchers.get(self._cli, self._launcher)
         # Before the claim: a claimed issue no longer matches the filter, so
-        # with no agent able to run it, it would never be picked up again.
+        # with no agent or free session to run it, it would never be picked
+        # up again.
         try:
             launcher.resolve_binary()
             ensure_auth = getattr(launcher, "ensure_auth", None)
@@ -660,7 +672,8 @@ class AutoScanInstance:
                 await ensure_auth(self._launch_workspace())
             if self._ui == "chat":
                 await _check_chat_ready(self._session_manager, self._cli)
-        except ChatAgentUnavailableError as exc:
+            self._session_manager.check_session_limit()
+        except (ChatAgentUnavailableError, MaxSessionsError) as exc:
             self._emit_issue(issue, "session_spawn", "failed", error=str(exc))
             raise
         except CliBinaryNotFoundError:

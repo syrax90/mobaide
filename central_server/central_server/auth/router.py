@@ -228,12 +228,13 @@ async def login(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
         )
+    user = await request.app.state.db.get_user_by_id(user_id)
     return await _apply_refreshable_session(
         request,
         AuthTokenResponse(
             access_token=token,
             user_id=user_id,
-            email=body.email,
+            email=user["email"],
             role=role,
             scheduled_deletion_at=scheduled_deletion_at,
         ),
@@ -450,12 +451,13 @@ async def verify_email(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={"error": "verification_code_invalid"},
         )
+    user = await request.app.state.db.get_user_by_id(user_id)
     return await _apply_refreshable_session(
         request,
         AuthTokenResponse(
             access_token=token,
             user_id=user_id,
-            email=body.email,
+            email=user["email"],
             role=role,
             scheduled_deletion_at=scheduled_deletion_at,
         ),

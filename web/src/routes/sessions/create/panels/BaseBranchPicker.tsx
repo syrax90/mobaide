@@ -100,10 +100,20 @@ export function BaseBranchPicker({
   const overflow = Math.max(0, filtered.length - MAX_ROWS);
   const activeIndex =
     rows.length === 0 ? -1 : Math.min(active, rows.length - 1);
+  const activeKey = rows[activeIndex]?.key;
 
   useEffect(() => {
     if (isOpen) filterRef.current?.focus();
   }, [isOpen]);
+
+  // Focus stays in the filter, so the browser does not scroll the list.
+  // `activeKey`: a refresh can put another branch at the same index.
+  useEffect(() => {
+    if (!isOpen || activeIndex < 0) return;
+    document
+      .getElementById(`${listId}-${activeIndex}`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [isOpen, activeIndex, activeKey, query, listId]);
 
   const openPicker = (): void => {
     if (!ready) return;

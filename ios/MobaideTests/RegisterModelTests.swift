@@ -79,6 +79,18 @@ final class RegisterModelTests: XCTestCase {
         XCTAssertEqual(model.error, "An account with this email already exists")
     }
 
+    func testNetworkFailureShowsTheSystemTextAfterThePrefix() async {
+        StubURLProtocol.enqueueFailure(.offline)
+        let model = makeModel()
+        model.email = "new@example.com"
+        model.password = "password-1"
+        model.confirmPassword = "password-1"
+
+        await model.register()
+
+        XCTAssertEqual(model.error, "Registration failed: The Internet connection appears to be offline.")
+    }
+
     func testVerificationRequiredRoutesToVerifyEmail() async throws {
         StubURLProtocol.enqueue(status: 200, body: """
         {"user_id":"u1","email":"new@example.com","role":"user","status":"verification_required"}

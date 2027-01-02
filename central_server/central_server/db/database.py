@@ -1059,12 +1059,25 @@ class Database:
         return user_id
 
     async def get_user_by_email(self, email: str) -> dict | None:
+        """Find the account of a mailbox, whatever case the email is typed in.
+
+        An exact match wins. Older accounts can differ only in case, so a
+        spelling that matches two of them without an exact match is a miss.
+        """
         cursor = await self.conn.execute(
             f"SELECT {self._USER_COLUMNS} FROM users WHERE email = ?",
             (email,),
         )
         row = await cursor.fetchone()
-        return dict(row) if row else None
+        if row is not None:
+            return dict(row)
+        cursor = await self.conn.execute(
+            f"SELECT {self._USER_COLUMNS} FROM users "
+            "WHERE email = ? COLLATE NOCASE LIMIT 2",
+            (email,),
+        )
+        rows = await cursor.fetchall()
+        return dict(rows[0]) if len(rows) == 1 else None
 
     async def get_user_by_google_sub(self, google_sub: str) -> dict | None:
         cursor = await self.conn.execute(
@@ -3037,8 +3050,12 @@ class Database:
         user_id: str,
         code_hash: str,
         max_attempts: int,
+        spend: bool = True,
     ) -> str:
         """Spend one attempt on the user's live code and consume it on a match.
+
+        With ``spend=False`` a matching code stays live; the attempt still
+        counts.
 
         Returns ``"ok"``, ``"invalid"``, ``"expired"`` or ``"exhausted"``.
 
@@ -3056,6 +3073,7 @@ class Database:
             user_id,
             code_hash,
             max_attempts,
+            spend,
         )
 
     @staticmethod
@@ -3065,6 +3083,7 @@ class Database:
         user_id: str,
         code_hash: str,
         max_attempts: int,
+        spend: bool,
     ) -> str:
         """Count the attempt and match the code in ONE statement, then commit.
 
@@ -3075,11 +3094,11 @@ class Database:
         spent = conn.execute(
             f"UPDATE {table} "
             "SET attempts = attempts + 1, "
-            "    consumed_at = CASE WHEN token_hash = ? THEN ? END "
+            "    consumed_at = CASE WHEN token_hash = ? AND ? THEN ? END "
             "WHERE user_id = ? AND consumed_at IS NULL "
             "  AND expires_at > ? AND attempts < ? "
-            "RETURNING consumed_at IS NOT NULL AS matched",
-            (code_hash, now, user_id, now, max_attempts),
+            "RETURNING token_hash = ? AS matched",
+            (code_hash, spend, now, user_id, now, max_attempts, code_hash),
         ).fetchall()
         conn.commit()
         if any(row["matched"] for row in spent):
@@ -3188,14 +3207,17 @@ class Database:
         user_id: str,
         code_hash: str,
         max_attempts: int,
+        *,
+        spend: bool = True,
     ) -> str:
         """Atomically check a password-reset code for ``user_id``.
 
         Same outcomes and attempt accounting as
-        ``consume_verification_token``.
+        ``consume_verification_token``. With ``spend=False`` the attempt
+        counts but a matching code stays live.
         """
         return await self._consume_code_token(
-            "password_reset_tokens", user_id, code_hash, max_attempts
+            "password_reset_tokens", user_id, code_hash, max_attempts, spend
         )
 
     async def take_over_unverified_signup(

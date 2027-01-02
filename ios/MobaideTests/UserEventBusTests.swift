@@ -319,6 +319,51 @@ final class UserEventBusTests: XCTestCase {
         XCTAssertTrue(noNew)
     }
 
+    /// The relay sends no push to a device that holds this socket, so a socket
+    /// that a suspended app still holds swallows its alerts.
+    func testSuspendClosesTheSocketAndResumeOpensOneNewSocket() async throws {
+        let harness = BusHarness(session: SessionHarness(userLoggedIn: true))
+        let states = StreamCollector(harness.bus.connectionStates())
+        await harness.bus.start()
+        let first = try await harness.transportFactory.connection(1)
+        first.emit(.opened)
+        _ = try await states.next(where: { $0 == .connected })
+
+        await harness.bus.suspend()
+        XCTAssertEqual(first.closeCalls.count, 1)
+        first.emit(.closed(code: 1000, reason: ""))
+        await harness.session.sessionManager.markAgentConnected()
+        let noReconnect = await harness.transportFactory.assertNoConnection(beyond: 1)
+        XCTAssertTrue(noReconnect)
+
+        await harness.bus.resume()
+        let second = try await harness.transportFactory.connection(2)
+        second.emit(.opened)
+        _ = try await states.next(where: { $0 == .connected })
+
+        await harness.bus.resume()
+        let noThird = await harness.transportFactory.assertNoConnection(beyond: 2)
+        XCTAssertTrue(noThird)
+        XCTAssertTrue(second.closeCalls.isEmpty)
+    }
+
+    func testResumeKeepsABusStoppedThatAnIncompatibleServerStopped() async throws {
+        let harness = BusHarness(session: SessionHarness(userLoggedIn: true))
+        let states = StreamCollector(harness.bus.connectionStates())
+        await harness.bus.start()
+        let connection = try await harness.transportFactory.connection(1)
+        connection.emit(.opened)
+        _ = try await states.next(where: { $0 == .connected })
+        connection.emit(.closed(code: 4002, reason: "protocol v9 required"))
+        _ = try await states.next(where: { $0 == .disconnected })
+
+        await harness.bus.suspend()
+        await harness.bus.resume()
+
+        let noNew = await harness.transportFactory.assertNoConnection(beyond: 1)
+        XCTAssertTrue(noNew)
+    }
+
     func testRelayModeUsesRelayBaseWithoutPathRewrite() async throws {
         let session = SessionHarness(userLoggedIn: true)
         session.tokenStore.saveRelayCredentials(

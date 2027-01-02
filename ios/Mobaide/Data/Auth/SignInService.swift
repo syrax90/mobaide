@@ -115,7 +115,7 @@ final class SignInService {
         } catch let error as APIError {
             return .failed(message: "\(provider.rawValue) Sign-In failed: \(error.description)")
         } catch {
-            return .failed(message: "\(provider.rawValue) Sign-In failed: \(String(describing: error))")
+            return .failed(message: "\(provider.rawValue) Sign-In failed: \(ErrorText.message(for: error))")
         }
     }
 }

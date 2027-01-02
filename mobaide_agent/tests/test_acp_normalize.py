@@ -1529,6 +1529,34 @@ class TestConsoleText:
 
     def test_a_carriage_return_overwrites_its_line(self):
         assert nz.console_text("10%\r50%\r100%\r\nnext\r\n") == "100%\nnext\n"
+        # Nothing has overwritten the last text yet: ffmpeg and git end each
+        # progress with the carriage return.
+        assert nz.console_text("10%\r50%\r") == "50%"
+        assert nz.console_text("done\r\r\nnext") == "done\nnext"
+
+    @pytest.mark.parametrize(
+        "erase",
+        [
+            "\r\x1b[K",
+            "\x1b[2K\r",
+            "\r\x1b[J",
+            "\r        \r",
+            "\r\x1b[0m\x1b[?25h\x1b[K",
+            "\r\x1b[32m        \x1b[0m\r",
+        ],
+        ids=[
+            "to-line-end",
+            "whole-line",
+            "to-screen-end",
+            "spaces",
+            "to-line-end-after-style",
+            "styled-spaces",
+        ],
+    )
+    def test_a_line_the_program_erased_stays_blank(self, erase):
+        assert nz.console_text(f"50%{erase}") == ""
+        assert nz.console_text(f"50%{erase}\nnext") == "\nnext"
+        assert nz.console_text(f"50%{erase}100%") == "100%"
 
 
 class TestConsolePart:
@@ -1560,9 +1588,10 @@ class TestConsolePart:
         [
             ("", None, None),
             ("\n\n", 0, None),
+            ("\r50%\r        \r", 0, None),
             ("", 1, {"type": "text", "text": "Exit code 1"}),
         ],
-        ids=["nothing-yet", "silent-success", "silent-failure"],
+        ids=["nothing-yet", "silent-success", "progress-bar-cleared", "silent-failure"],
     )
     def test_no_output(self, output, exit_code, expected):
         assert nz.console_part(output, live=False, exit_code=exit_code) == expected

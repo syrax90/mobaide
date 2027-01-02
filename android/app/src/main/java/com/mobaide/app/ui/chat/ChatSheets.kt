@@ -342,7 +342,7 @@ fun ChatUsageIndicator(
                             tone = when {
                                 fraction >= 0.95f -> MaterialTheme.pixel.danger
                                 fraction >= 0.8f -> MaterialTheme.pixel.warning
-                                else -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.pixel.ok
                             },
                             modifier = Modifier.width(26.dp),
                         )
@@ -447,7 +447,7 @@ private fun UsageBar(fraction: Float, tone: Color, modifier: Modifier = Modifier
 
 @Composable
 private fun planTone(level: ChatPlanLevel): Color = when (level) {
-    ChatPlanLevel.Ok -> MaterialTheme.colorScheme.primary
+    ChatPlanLevel.Ok -> MaterialTheme.pixel.ok
     ChatPlanLevel.Warning -> MaterialTheme.pixel.warning
     ChatPlanLevel.Danger -> MaterialTheme.pixel.danger
 }

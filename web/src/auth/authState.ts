@@ -39,7 +39,7 @@ export const INVALIDATION_MESSAGES: Record<InvalidationReason, string | null> = 
   accountRemoved:
     'Your account was removed by an administrator. Sign up to start again or contact support.',
   deletionScheduled:
-    'Your account is scheduled for deletion. Sign in again within the grace window to cancel it.',
+    'Your account is scheduled for deletion. To cancel it, sign in again within the grace window and use the banner.',
   manual: null,
 };
 

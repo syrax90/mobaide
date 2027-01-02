@@ -224,8 +224,8 @@ export class SecureChannelKeyStore {
   /**
    * Pins an agent key for the device key that proved itself to that agent, in
    * one transaction. Rejects with `KeyStoreError` when the account no longer
-   * holds that device key (a sign-out deleted it meanwhile), so a pin never
-   * outlives the key that it belongs to and no key comes back. Without
+   * holds that device key (an account deletion took it meanwhile), so a pin
+   * never outlives the key that it belongs to and no key comes back. Without
    * `replace` it also rejects when a different key is pinned.
    */
   async pinAgentKeyForDevice(
@@ -376,7 +376,7 @@ export class SecureChannelKeyStore {
   /**
    * The agents that the prompt of a device without a key named for one
    * account (PROTOCOL.md "Secure channel client rules"). Kept with the keys,
-   * so the sign-out that deletes them deletes this set too.
+   * so the account deletion that deletes them deletes this set too.
    */
   async askedAgents(userId: string): Promise<Set<string>> {
     const stored: unknown = await this.run('readonly', (store) =>

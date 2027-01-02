@@ -902,9 +902,11 @@ private struct CreateSessionContent: View {
         sessionViewSection(
             $model.terminalUI,
             usesChat: model.claudeUsesChat,
-            unavailableReason: model.chatUnavailableReason,
-            richAnswers: model.claudeOffersRichAnswers ? $model.claudeRichAnswers : nil
+            unavailableReason: model.chatUnavailableReason
         )
+        if model.claudeOffersRichAnswers {
+            RichAnswersSection(isOn: $model.claudeRichAnswers)
+        }
         Section(header: PixelSectionHeader("Claude")) {
             claudeModelAndEffortPickers(
                 claudeModel: $model.claudeModel,
@@ -971,27 +973,17 @@ private struct CreateSessionContent: View {
     }
 
     /// "Open sessions in" for a normal agent session: Chat is `terminalUI`
-    /// off. Placed first, so choosing a view never moves the rows below it.
-    /// `richAnswers` is set only where the chat session can offer them.
+    /// off. Placed first, so choosing a view never moves the chooser itself.
     private func sessionViewSection(
         _ terminalUI: Binding<Bool>,
         usesChat: Bool,
-        unavailableReason: String?,
-        richAnswers: Binding<Bool>? = nil
+        unavailableReason: String?
     ) -> some View {
         SessionViewChooserSection(
             chatSelected: usesChat,
             chatUnavailableReason: unavailableReason,
             onChoose: { terminalUI.wrappedValue = !$0 }
-        ) {
-            if let richAnswers {
-                Toggle("Rich answers (beta)", isOn: richAnswers)
-                    .accessibilityIdentifier("rich_answers_toggle")
-                Text("The agent can add cards with figures, choices and buttons to its answers.")
-                    .font(.footnote)
-                    .foregroundStyle(colors.textMuted)
-            }
-        }
+        )
     }
 
     /// "Code Mode": the agent writes JavaScript that makes several tool calls in one step.
@@ -1094,9 +1086,11 @@ private struct CreateSessionContent: View {
         sessionViewSection(
             $model.codexTerminalUI,
             usesChat: model.codexUsesChat,
-            unavailableReason: model.codexChatUnavailableReason,
-            richAnswers: model.codexOffersRichAnswers ? $model.codexRichAnswers : nil
+            unavailableReason: model.codexChatUnavailableReason
         )
+        if model.codexOffersRichAnswers {
+            RichAnswersSection(isOn: $model.codexRichAnswers)
+        }
         // Sandbox and approval live under Advanced, so the preset rows show
         // which one the current pair matches (none for a hand-picked pair).
         Section {

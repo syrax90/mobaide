@@ -88,6 +88,10 @@
       return;
     }
 
+    // What the block holds, for the announcements: `data-copy="prompt"` on
+    // the button, or a command.
+    var noun = button.getAttribute("data-copy") || "command";
+
     var timer = null;
     // Bumped per activation so a write that settles after a newer click is
     // recognised as stale. Without it two in-flight writes both repaint the
@@ -124,7 +128,7 @@
         }
         if (ok) {
           button.setAttribute("data-copied", "");
-          announce("Command copied");
+          announce(noun.charAt(0).toUpperCase() + noun.slice(1) + " copied");
         } else {
           button.setAttribute("data-copy-failed", "");
           // Naming both chords beats guessing the platform: macOS is one of
@@ -132,9 +136,9 @@
           // would send half those visitors a shortcut that does nothing.
           announce(
             selectContents(code)
-              ? "Could not copy — the command is selected, press Ctrl+C " +
-                  "(Command+C on macOS)"
-              : "Could not copy — select the command and copy it manually"
+              ? "Could not copy — the " + noun + " is selected, press " +
+                  "Ctrl+C (Command+C on macOS)"
+              : "Could not copy — select the " + noun + " and copy it manually"
           );
         }
         timer = window.setTimeout(reset, COPIED_MS);

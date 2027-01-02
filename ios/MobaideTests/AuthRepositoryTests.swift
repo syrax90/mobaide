@@ -326,6 +326,67 @@ final class AuthRepositoryTests: XCTestCase {
         XCTAssertEqual(idempotent, .notScheduled)
     }
 
+    // MARK: - The 4010 close of the user's own account deletion
+
+    func testOwnDeletionStaysSilentWhenTheCloseCodeComesBeforeTheAnswer() async throws {
+        let harness = RepositoryHarness(session: SessionHarness(userLoggedIn: true, agentConnected: true))
+        let sessionManager = harness.session.sessionManager
+        StubURLProtocol.enqueue(status: 204, body: "")
+        duringRequest { await sessionManager.invalidateUserSession(.accountRemoved) }
+
+        let result = try await harness.repository.deleteAccountWithPassword(password: "pw", mode: .immediate)
+
+        XCTAssertEqual(result, .submitted(.immediate))
+        let state = await sessionManager.currentAuthState
+        XCTAssertEqual(state, .unauthenticated)
+        XCTAssertFalse(harness.session.userIdentityStore.isUserLoggedIn())
+        XCTAssertNil(harness.session.tokenStore.getAccessToken())
+        // The sign-in screen subscribes only now and would get the replay.
+        let events = StreamCollector(sessionManager.sessionEvents())
+        let silent = await events.expectNoElement()
+        XCTAssertTrue(silent, "the user deleted the account, not an administrator")
+    }
+
+    func testARemovalAfterAFailedOwnDeletionIsAnnounced() async throws {
+        let answers: [(name: String, enqueue: () -> Void)] = [
+            ("400", { StubURLProtocol.enqueue(status: 400, body: "") }),
+            ("403", { StubURLProtocol.enqueue(status: 403, body: "") }),
+            ("500", { StubURLProtocol.enqueue(status: 500, body: "") }),
+            ("offline", { StubURLProtocol.enqueueFailure(.offline) }),
+        ]
+        for answer in answers {
+            let harness = RepositoryHarness(session: SessionHarness(userLoggedIn: true))
+            let sessionManager = harness.session.sessionManager
+            let events = StreamCollector(sessionManager.sessionEvents())
+            answer.enqueue()
+
+            let result = try? await harness.repository.deleteAccountWithPassword(password: "pw", mode: .scheduled)
+            XCTAssertNotEqual(result, .submitted(.scheduled), answer.name)
+            await sessionManager.invalidateUserSession(.accountRemoved)
+
+            let event = try? await events.next()
+            XCTAssertEqual(event, .accountRemoved, answer.name)
+        }
+    }
+
+    func testARemovalAfterOwnDeletionAndANewSignInIsAnnounced() async throws {
+        let harness = RepositoryHarness(session: SessionHarness(userLoggedIn: true))
+        let sessionManager = harness.session.sessionManager
+        StubURLProtocol.enqueue(status: 204, body: "")
+        _ = try await harness.repository.deleteAccountWithPassword(password: "pw", mode: .immediate)
+        await harness.repository.userLogout()
+        StubURLProtocol.enqueue(status: 200, body: """
+        {"access_token":"jwt-2","user_id":"u2","email":"b@example.com","role":"user"}
+        """)
+        _ = try await harness.repository.loginWithPassword(email: "b@example.com", password: "pw")
+
+        await sessionManager.invalidateUserSession(.accountRemoved)
+
+        let events = StreamCollector(sessionManager.sessionEvents())
+        let event = try await events.next()
+        XCTAssertEqual(event, .accountRemoved)
+    }
+
     func testConnectAgentViaRelayUpdatesExistingProfileInPlace() async throws {
         let harness = RepositoryHarness(session: SessionHarness(userLoggedIn: true))
         let existing = ConnectionStore.ConnectionProfile(
@@ -377,9 +438,9 @@ final class AuthRepositoryTests: XCTestCase {
         }
     }
 
-    /// Runs `transition` against the session while the relay mint is in
+    /// Runs `transition` against the session while the next request is in
     /// flight: the request is issued, its response not yet applied.
-    private func duringMint(_ transition: @escaping @Sendable () async -> Void) {
+    private func duringRequest(_ transition: @escaping @Sendable () async -> Void) {
         let released = DispatchSemaphore(value: 0)
         StubURLProtocol.onRequest = { _ in
             StubURLProtocol.onRequest = nil
@@ -387,7 +448,7 @@ final class AuthRepositoryTests: XCTestCase {
                 await transition()
                 released.signal()
             }
-            XCTAssertEqual(released.wait(timeout: .now() + 2), .success, "the mid-mint transition never landed")
+            XCTAssertEqual(released.wait(timeout: .now() + 2), .success, "the mid-request transition never landed")
         }
     }
 
@@ -410,7 +471,7 @@ final class AuthRepositoryTests: XCTestCase {
         StubURLProtocol.enqueue(status: 200, body: """
         {"access_token":"fresh-at","refresh_token":"fresh-rt","token_type":"bearer"}
         """)
-        duringMint { await sessionManager.invalidateUserSession(.manual) }
+        duringRequest { await sessionManager.invalidateUserSession(.manual) }
 
         await assertConnectRefused(harness)
 
@@ -431,7 +492,7 @@ final class AuthRepositoryTests: XCTestCase {
         StubURLProtocol.enqueue(status: 200, body: """
         {"access_token":"fresh-at","refresh_token":"fresh-rt","token_type":"bearer"}
         """)
-        duringMint {
+        duringRequest {
             await sessionManager.markUserLoggedIn(userId: "u2") {
                 identity.saveUserSession(
                     accessToken: "jwt-b", email: "b@example.com", userId: "u2", role: "user"

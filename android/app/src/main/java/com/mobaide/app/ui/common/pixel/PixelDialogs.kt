@@ -1,5 +1,9 @@
 package com.mobaide.app.ui.common.pixel
 
+import android.os.Build
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
@@ -15,11 +19,14 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetDefaults
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -27,6 +34,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -109,6 +117,54 @@ fun PixelBottomSheet(
         properties = properties,
         content = content,
     )
+}
+
+/**
+ * A fully expanded [PixelBottomSheet] that nothing can close while [busy].
+ *
+ * M3 hides the sheet before it calls `onDismissRequest`, so `confirmValueChange`
+ * has to veto the scrim and the swipe. That lambda is a key of the sheet state:
+ * one that captured [busy] would recreate the sheet on each change and slide it
+ * in again. Back skips the veto, so the content gates it twice.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PixelFormSheet(
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val currentBusy = rememberUpdatedState(busy)
+    PixelBottomSheet(
+        onDismissRequest = { if (!currentBusy.value) onDismiss() },
+        modifier = modifier,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden || !currentBusy.value },
+        ),
+    ) {
+        // Not `shouldDismissOnBackPress`: an open M3 sheet ignores a change of it.
+        BackHandler(enabled = busy) {}
+        if (busy) SwallowSystemBack()
+        content()
+    }
+}
+
+/**
+ * With predictive back, M3's own callback outranks [BackHandler], so a
+ * callback above it has to take the gesture.
+ */
+@Composable
+private fun SwallowSystemBack() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val dispatcher = view.findOnBackInvokedDispatcher()
+        val callback = OnBackInvokedCallback {}
+        dispatcher?.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback)
+        onDispose { dispatcher?.unregisterOnBackInvokedCallback(callback) }
+    }
 }
 
 /** [pixelFrame] of a sheet: M3 moves the sheet to its offset inside this modifier, so the frame moves too. */

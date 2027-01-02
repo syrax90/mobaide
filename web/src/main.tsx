@@ -9,6 +9,7 @@ import { bootstrapSession } from './auth/sessionStore';
 import { ToastViewport } from './components/toast/ToastViewport';
 import { queryClient } from './lib/queryClient';
 import { setAttentionNavigator } from './notifications/notificationService';
+import { startDevEnrolment } from './securechannel/devEnrol';
 import { installSecureChannel } from './securechannel/install';
 import { RealtimeProvider } from './realtime';
 import { router } from './app/router';
@@ -30,6 +31,7 @@ installAuthProviders();
 // Before the session loads: the first agent connection must already know
 // whether this device has a pinned key for that agent.
 installSecureChannel();
+if (import.meta.env.DEV) startDevEnrolment();
 // Same seam shape, for the same reason: the notification module is reached from
 // the realtime layer, which the route tree imports, so importing `router` there
 // would close a cycle. Binding it here keeps the arrow pointing one way.

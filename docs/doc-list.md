@@ -68,7 +68,7 @@ Every documentation file in this repository, grouped by topic. Read this first, 
 
 | File | What it covers |
 |---|---|
-| [website.md](website.md) | The mobaide.com site and the shared "modern pixel" design system: where files live, the copy-accuracy gate, CSP and headers, assets, consent-gated Google Ads tag, static-page styling, the per-agent pages with their demo clips, the Auto Scan page, the localhost preview page. |
+| [website.md](website.md) | The mobaide.com site and the shared "modern pixel" design system: where files live, the copy-accuracy gate, CSP and headers, assets, consent-gated Google Ads tag, static-page styling, the per-agent pages with their demo clips, the Auto Scan page, the localhost preview page, the rich answers page. |
 | [agent-paired-conversion.md](agent-paired-conversion.md) | Umbrella doc for the "Agent paired" Google Ads rollout: stages, history, traps, configuration inventory, monitoring, pause / change / remove runbook. Read this first for that topic. |
 | [app-conversion-measurement.md](app-conversion-measurement.md) | The Firebase lane of that rollout: client rules, consent defaults, per-platform integration, DebugView, store privacy answers. |
 
@@ -76,5 +76,5 @@ Every documentation file in this repository, grouped by topic. Read this first, 
 
 | File | What it covers |
 |---|---|
-| [e2e-harness.md](e2e-harness.md) | Python E2E harness in `tests/e2e/`: real server + agent subprocesses and a mock mobile client over the real protocol, QR pairing with a `MOBA2` code, secure channel and hostile-relay tests, dev-server preview tests through the relay (Vite, Next.js). |
-| [manual-e2e-testing.md](manual-e2e-testing.md) | `tests/e2e/manual_stack.py`: a LAN-reachable stack for real devices, emulators and the web client, with end-to-end encrypted (strict mode) agents by default, connectivity modes, an optional second agent inside WSL on Windows (`up --wsl`), fake or real cloud voice (`up --fake-cloud-voice`, `up --cloud-voice`), dev-server previews (`up --preview`), secure channel enrolment codes (`devices add`), iOS ATS traps and troubleshooting. |
+| [e2e-harness.md](e2e-harness.md) | Python E2E harness in `tests/e2e/`: real server + agent subprocesses and a mock mobile client over the real protocol, QR pairing with a `MOBA2` code, secure channel and hostile-relay tests, dev-server preview tests through the relay (Vite, Next.js), the Windows supervisor test. |
+| [manual-e2e-testing.md](manual-e2e-testing.md) | `tests/e2e/manual_stack.py`: a LAN-reachable stack for real devices, emulators and the web client, with end-to-end encrypted (strict mode) agents by default and clients that enrol by themselves, connectivity modes, an optional second agent inside WSL on Windows (`up --wsl`), fake or real cloud voice (`up --fake-cloud-voice`, `up --cloud-voice`), dev-server previews (`up --preview`), secure channel enrolment codes (`devices add`), iOS ATS traps and troubleshooting. |

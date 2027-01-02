@@ -36,6 +36,7 @@ _TEMPLATE_NAME = "marketing_landing.html"
 _VOICE_TEMPLATE_NAME = "marketing_voice_input.html"
 _AUTO_SCAN_TEMPLATE_NAME = "marketing_auto_scan.html"
 _LOCALHOST_PREVIEW_TEMPLATE_NAME = "marketing_localhost_preview.html"
+_RICH_ANSWERS_TEMPLATE_NAME = "marketing_rich_answers.html"
 _FAVICON_RELATIVE_PATH = ("site", "img", "favicon.ico")
 
 _SITE_ASSET_DIR = "site"
@@ -140,6 +141,24 @@ def render_localhost_preview(
         slug=LOCALHOST_PREVIEW_SLUG,
         clips=LOCALHOST_PREVIEW_CLIPS,
         demo_upload_date=LOCALHOST_PREVIEW_UPLOAD_DATE,
+    )
+
+
+def render_rich_answers(
+    site_origin: str,
+    app_origin: str,
+    asset_version: str,
+    *,
+    templates_dir: Path | None = None,
+) -> str:
+    """Render the ``/rich-answers`` feature page; same contract as
+    :func:`render_landing`."""
+    return _render_page(
+        _RICH_ANSWERS_TEMPLATE_NAME,
+        site_origin,
+        app_origin,
+        asset_version,
+        templates_dir,
     )
 
 
@@ -257,6 +276,7 @@ SITEMAP_PAGES = (
     ("/voice-input", "monthly", "0.8"),
     ("/auto-scan", "monthly", "0.8"),
     ("/localhost-preview", "monthly", "0.8"),
+    ("/rich-answers", "monthly", "0.8"),
     *((page.path, "monthly", "0.8") for page in AGENT_PAGES),
     ("/privacy.html", "monthly", "0.3"),
 )

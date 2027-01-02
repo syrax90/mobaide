@@ -342,6 +342,42 @@
         </div>
       </article>
 
+      {# The short mention; /rich-answers has the examples, the block list
+         and the limits. Claude Code and Codex CLI only, opt-in per chat. #}
+      <article class="card card-feature card-wide notch">
+        <div class="card-wide-text">
+          <div class="card-head">
+            <span class="card-ico">
+              <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M2 3h20v18H2zM4 5v14h16V5z"/><rect x="6" y="7" width="5" height="4"/><rect x="13" y="7" width="5" height="2"/><rect x="6" y="13" width="12" height="2"/><rect x="13" y="16" width="5" height="2"/></svg>
+            </span>
+            <span class="chip chip-brand chip-sm">Beta</span>
+          </div>
+          <h3>Answers you can tap</h3>
+          <p>
+            Claude Code and Codex CLI can add a card to an answer: figures,
+            tables, progress bars, choices and small forms, drawn with the
+            native controls of your phone. One tap sends your choice to the
+            agent.
+          </p>
+          <p>
+            You ask in plain words, and the agent picks the blocks. You turn
+            it on for each chat.
+          </p>
+          <p><a class="card-link" href="/rich-answers">See rich answers and example prompts <span aria-hidden="true">→</span></a></p>
+        </div>
+        <div class="card-wide-shots">
+          <img src="/static/site/img/shot-ios-rich-date.webp?v={{ asset_version }}"
+               width="540" height="1075" loading="lazy"
+               alt="The date picker of iOS, opened from a date field of a card in a chat.">
+          <img src="/static/site/img/shot-ios-rich-figures.webp?v={{ asset_version }}"
+               width="540" height="1075" loading="lazy"
+               alt="A Claude Code answer on an iPhone with a card: 7 tests passed, 0 failed, and a table of the test files.">
+          <img src="/static/site/img/shot-ios-rich-form.webp?v={{ asset_version }}"
+               width="540" height="1075" loading="lazy"
+               alt="A card with a form on an iPhone: a date and time, a version name and check boxes.">
+        </div>
+      </article>
+
       <article class="card notch">
         <div class="card-head">
           <span class="card-ico">

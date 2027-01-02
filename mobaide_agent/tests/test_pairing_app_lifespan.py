@@ -1,7 +1,7 @@
 """Tests for the pairing-pending lifespan branch of ``create_app``.
 
 The plan for offline-after-pairing first replaced ``sudo systemctl
-restart`` with ``sys.exit(EXIT_RESTART_REQUESTED)``; a follow-up plan
+restart`` with exit code 75; a follow-up plan
 then replaced the supervisor-restart dependency entirely with an
 in-process state transition. The current ``_on_paired`` is an ``async``
 callback that receives the validated ``PairingClaim``, builds a new
@@ -9,7 +9,7 @@ callback that receives the validated ``PairingClaim``, builds a new
 NOT from ``claim.relay_url`` — pinned by
 ``test_on_paired_preserves_boot_server_url``), and calls
 ``_start_relay_in_process`` so the running process becomes the
-operational process within ~1-2s. The exit-75 path is now a fallback
+operational process within ~1-2s. A requested restart is now a fallback
 that fires ONLY if in-process startup raises.
 
 The test surface here pins:
@@ -18,13 +18,13 @@ The test surface here pins:
   callback (not ``None``).
 * That callback is an async callable that takes a ``PairingClaim`` and,
   on the happy path, calls ``_start_relay_in_process`` rather than
-  scheduling ``sys.exit``.
-* On the happy path, no shell-out and no ``sys.exit`` — pins the
+  scheduling a restart.
+* On the happy path, no shell-out and no restart — pins the
   in-process transition.
 * On the failure path (``_start_relay_in_process`` raises), the
-  fallback schedules ``sys.exit(EXIT_RESTART_REQUESTED)`` via
-  ``loop.call_later``. This is the documented backup path so the
-  operator does not have to wait for a manual restart.
+  fallback schedules ``request_restart`` via ``loop.call_later``.
+  This is the documented backup path so the operator does not have to
+  wait for a manual restart.
 
 The full ``run_pairing_monitor`` body is exercised by
 ``test_pairing_monitor.py``; here we only care about the ``app.py`` <->
@@ -43,7 +43,6 @@ import mobaide.agent.app as _agent_app
 from mobaide.agent.app import create_app
 from mobaide.agent.config import AgentConfig
 from mobaide.agent.pairing_ws import PairingClaim
-from mobaide.agent.updater import EXIT_RESTART_REQUESTED
 from mobaide.relay.config import RelayConfig
 
 _TEST_JWT_SECRET = "test-secret-key-for-jwt-signing-do-not-use-in-prod"
@@ -198,11 +197,11 @@ class TestOnPairedHappyPath:
 
 
 class TestOnPairedFailureFallback:
-    """When ``_start_relay_in_process`` raises, fall back to exit-75.
+    """When ``_start_relay_in_process`` raises, fall back to a restart.
 
     The whole point of the in-process transition is to AVOID the
     supervisor-restart dependency, but the plan explicitly preserves
-    ``sys.exit(75)`` as a BACKUP: if in-process startup fails (e.g.
+    the restart as a BACKUP: if in-process startup fails (e.g.
     central_server unreachable when the running process tries to dial
     it), ``.env`` is already correct, so the supervisor's next restart
     of the service will see the new credentials and start the relay
@@ -211,15 +210,15 @@ class TestOnPairedFailureFallback:
     """
 
     @pytest.mark.asyncio
-    async def test_failure_schedules_sys_exit_with_restart_code(
+    async def test_failure_requests_a_restart(
         self, tmp_path: Path, captured_on_paired, monkeypatch,
     ):
-        # In-process startup raises -> fallback schedules
-        # ``sys.exit(EXIT_RESTART_REQUESTED)`` via ``loop.call_later``.
-        exit_calls: list[int] = []
+        # Through ``request_restart``, not a bare ``sys.exit(75)``: on Linux
+        # and macOS the launcher counts that as a failed start, and three of
+        # them roll a new release back.
+        restart_calls: list[tuple] = []
         monkeypatch.setattr(
-            _agent_app.sys, "exit",
-            lambda code=0: exit_calls.append(code),
+            _agent_app, "request_restart", lambda *args: restart_calls.append(args),
         )
 
         async def _exploding_start(_app, _relay_cfg):
@@ -240,9 +239,9 @@ class TestOnPairedFailureFallback:
             # lifespan tears down.
             await asyncio.sleep(0.6)
 
-        assert exit_calls == [EXIT_RESTART_REQUESTED], (
-            f"expected exactly one sys.exit({EXIT_RESTART_REQUESTED}) "
-            f"on the in-process-startup-failure path; got {exit_calls!r}"
+        assert restart_calls == [()], (
+            f"expected exactly one restart request on the "
+            f"in-process-startup-failure path; got {restart_calls!r}"
         )
 
 

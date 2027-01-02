@@ -44,8 +44,9 @@ In Git Bash, prefix `adb shell` commands with `MSYS_NO_PATHCONV=1` or `/sdcard/.
 
 Login shown in the READY banner: `dev@test.local` / `Qwe>1234`.
 
-The stack's agents accept only end-to-end encrypted devices (strict mode). A signed-in app or browser
-must be enrolled once: run `manual_stack.py devices add` (WSL agent: `devices --wsl add`), then paste
+The stack's agents accept only end-to-end encrypted devices (strict mode). The emulator, the simulator
+and the browser that `up` launches enrol by themselves (`up --no-enrol` turns that off). Any other app
+or browser must be enrolled once: run `manual_stack.py devices add` (WSL agent: `devices --wsl add`), then paste
 the `MOBA2` code line into the Android app, open the printed link in the browser, or run
 `ios --pairing-code CODE` for the simulator. Pass `up --compatible` only to test connections that are
 not encrypted.

@@ -3,8 +3,8 @@
 ``_run_git`` goes through ``mobaide.core.git_exec.run_capped`` so a git
 command that stalls (a fetch waiting on the network or a sign-in prompt) is
 killed instead of holding the repo lock and the session create forever. These
-tests run real git against temp repos; only the command meant to stall is
-swapped for a timed-out result, so nothing sleeps.
+tests run real git against temp repos; the command meant to stall is swapped
+for a timed-out result, except in the one test of what a real timeout leaves.
 """
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ from .git_repo_support import (
     clone_repo,
     commit_all,
     init_repo,
+    make_add_stall,
+    posix_only,
     requires_git,
     run_git_sync,
     seed_remote,
@@ -133,6 +135,17 @@ class TestRunGit:
         assert rc == 128
         assert stdout == ""
         assert isinstance(stderr, str) and "not a git repository" in stderr
+
+    @posix_only
+    async def test_a_timed_out_command_leaves_no_index_lock(self, tmp_path):
+        repo = init_repo(str(tmp_path / "project"))
+        lock_seen = make_add_stall(repo)
+
+        rc, _, stderr = await _run_git("add", "--", "big.stall", cwd=repo, timeout=2.0)
+
+        assert (rc, stderr) == (_wt._TIMEOUT_RC, "git add timed out after 2 s")
+        assert os.path.exists(lock_seen)
+        assert not os.path.exists(os.path.join(repo, ".git", "index.lock"))
 
     async def test_a_missing_cwd_runs_no_git(self, tmp_path, monkeypatch):
         stalling = _StallingGit("status")

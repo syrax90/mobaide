@@ -17,14 +17,19 @@ struct SideDrawer<Panel: View>: View {
     static var defaultWidth: CGFloat { 300 }
 
     @Environment(\.mobaideColors) private var colors
-    @State private var closeDrag: CGFloat = 0
+    /// The drag on the open panel. Its first move decides `closing`, so a
+    /// scroll of the panel's list never moves the panel.
+    @GestureState private var closeDrag: (closing: Bool, width: CGFloat)?
+    /// The same decision for `onEnded`, which runs after `closeDrag` is reset.
+    /// Keyed by the drag's start: a cancelled drag never reaches `onEnded`.
+    @State private var firstMove: (start: CGPoint, leftward: Bool)?
 
     /// Horizontal offset of the panel: 0 fully open, `-width` fully hidden.
     private var offset: CGFloat {
         if let dragTranslation {
             return min(0, -width + max(0, dragTranslation))
         }
-        return isOpen ? min(0, closeDrag) : -width
+        return isOpen ? closeDrag?.width ?? 0 : -width
     }
 
     private var progress: CGFloat { (width + offset) / width }
@@ -39,6 +44,8 @@ struct SideDrawer<Panel: View>: View {
                     .accessibilityHidden(true)
             }
             panel()
+                // Cancels the row under the finger: it would fire on release.
+                .disabled(closeDrag?.closing == true)
                 .frame(width: width)
                 .frame(maxHeight: .infinity)
                 .background(colors.bg)
@@ -46,7 +53,9 @@ struct SideDrawer<Panel: View>: View {
                     Rectangle().fill(colors.surface2).frame(width: PixelMetrics.ring)
                 }
                 .offset(x: offset)
-                .gesture(closeGesture, isEnabled: swipeToClose)
+                // Simultaneous: a plain gesture loses to the rows' buttons, and
+                // a high-priority one stops the list from scrolling.
+                .simultaneousGesture(closeGesture, isEnabled: swipeToClose)
                 .accessibilityHidden(progress == 0)
                 // The hidden panel stays built: its rows must not animate.
                 .environment(\.pixelMotionPaused, progress == 0)
@@ -61,17 +70,26 @@ struct SideDrawer<Panel: View>: View {
 
     private var closeGesture: some Gesture {
         DragGesture(minimumDistance: 10)
+            .updating($closeDrag) { value, drag, _ in
+                let closing = drag?.closing ?? Self.isLeftward(value.translation)
+                drag = (closing, closing ? min(0, value.translation.width) : 0)
+            }
             .onChanged { value in
-                guard isOpen else { return }
-                closeDrag = min(0, value.translation.width)
+                guard firstMove?.start != value.startLocation else { return }
+                firstMove = (value.startLocation, Self.isLeftward(value.translation))
             }
             .onEnded { value in
-                guard isOpen else { return }
+                let closing = firstMove?.start == value.startLocation && firstMove?.leftward == true
+                firstMove = nil
+                guard isOpen, closing else { return }
                 let shouldClose = value.translation.width < -width / 3
                     || value.predictedEndTranslation.width < -width / 2
-                closeDrag = 0
                 if shouldClose { isOpen = false }
             }
+    }
+
+    private static func isLeftward(_ translation: CGSize) -> Bool {
+        -translation.width > abs(translation.height)
     }
 
     /// Whether an edge pan that ended at `translation` with `velocity` opens

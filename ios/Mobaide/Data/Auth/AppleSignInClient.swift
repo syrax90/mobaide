@@ -46,7 +46,7 @@ final class AppleSignInClient {
 
     private func mapError(_ error: any Error) -> SignInResult {
         guard let authError = error as? ASAuthorizationError else {
-            return .failed(message: String(describing: error))
+            return .failed(message: ErrorText.message(for: error))
         }
         switch authError.code {
         case .canceled:

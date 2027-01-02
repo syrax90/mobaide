@@ -192,8 +192,10 @@ public class TextSelectionHandleView extends View {
                 terminalView.getLocationInWindow(coords);
                 int x1 = coords[0] + mPointX;
                 int y1 = coords[1] + mPointY;
+                // -1 keeps the popup's own size. This can run before the handle's first layout, when
+                // getWidth() and getHeight() are 0 and would fix the popup at 0 x 0.
                 if (mHandle != null)
-                    mHandle.update(x1, y1, getWidth(), getHeight());
+                    mHandle.update(x1, y1, -1, -1);
             } else {
                 show();
             }

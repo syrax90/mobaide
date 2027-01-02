@@ -1,17 +1,21 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SecureChannelKeyStore } from '../../securechannel/keyStore';
 import { stubWebStorage } from '../../test/localStorageStub';
 
 // Before importing anything that captures either global.
 stubWebStorage('sessionStorage');
 stubWebStorage('localStorage');
 
-const deleted = vi.hoisted(() => ({ modes: [] as string[] }));
+const deleted = vi.hoisted(() => ({
+  modes: [] as string[],
+  answer: (): Promise<void> => Promise.resolve(),
+}));
 
 vi.mock('../../api/authRepository', () => ({
   deleteAccount: (request: { mode: string }) => {
     deleted.modes.push(request.mode);
-    return Promise.resolve();
+    return deleted.answer();
   },
   deleteAccountMessage: () => 'failed',
 }));
@@ -24,6 +28,7 @@ vi.mock('../../api/useServerInfo', () => ({
 }));
 
 const { useSessionStore } = await import('../../auth/sessionStore');
+const { installSecureChannelRuntime } = await import('../../securechannel/runtime');
 const { DeleteAccountPanel } = await import('./DeleteAccountPanel');
 
 const EMAIL = 'dev@example.com';
@@ -48,8 +53,24 @@ function reachConfirmStep(): void {
   });
 }
 
+/** The accounts whose encryption keys this browser deleted. */
+let deletedKeys: string[] = [];
+
 beforeEach(() => {
   deleted.modes = [];
+  deleted.answer = () => Promise.resolve();
+  deletedKeys = [];
+  installSecureChannelRuntime({
+    keyStore: {
+      deleteAccount: (userId: string) => {
+        deletedKeys.push(userId);
+        return Promise.resolve();
+      },
+      hasAccountKeys: () => Promise.resolve(false),
+    } as unknown as SecureChannelKeyStore,
+    userId: () => useSessionStore.getState().session?.userId ?? null,
+    x25519Supported: () => Promise.resolve(false),
+  });
   vi.stubGlobal(
     'fetch',
     vi.fn(
@@ -65,7 +86,10 @@ beforeEach(() => {
   render(<DeleteAccountPanel email={EMAIL} onClose={() => undefined} />);
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  installSecureChannelRuntime(null);
+});
 
 describe('DeleteAccountPanel sign-out reason', () => {
   it('tells the login screen about the grace window after a scheduled deletion', async () => {
@@ -94,5 +118,50 @@ describe('DeleteAccountPanel sign-out reason', () => {
       expect(useSessionStore.getState().lastInvalidation).toBe('manual');
     });
     expect(deleted.modes).toEqual(['immediate']);
+  });
+});
+
+describe('the encryption keys of a deleted account', () => {
+  it.each([
+    ['scheduled', 'Schedule deletion'],
+    ['immediate', 'Delete immediately'],
+  ])('leave this browser after the server accepted the %s deletion', async (mode, button) => {
+    if (mode === 'immediate') {
+      fireEvent.click(screen.getByRole('radio', { name: /Delete immediately/ }));
+    }
+    reachConfirmStep();
+
+    fireEvent.click(screen.getByRole('button', { name: button }));
+
+    await waitFor(() => {
+      expect(deletedKeys).toEqual(['user-1']);
+    });
+  });
+
+  it('leave it also when the 4010 close ended the session before the answer', async () => {
+    deleted.answer = () => {
+      useSessionStore.getState().invalidateUserSession('accountRemoved');
+      // The close code alone deletes nothing.
+      expect(deletedKeys).toEqual([]);
+      return Promise.resolve();
+    };
+    reachConfirmStep();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Schedule deletion' }));
+
+    await waitFor(() => {
+      expect(deletedKeys).toEqual(['user-1']);
+    });
+  });
+
+  it('stay when the server refused the deletion', async () => {
+    deleted.answer = () => Promise.reject(new Error('wrong password'));
+    reachConfirmStep();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Schedule deletion' }));
+
+    await screen.findByText('failed');
+    expect(deletedKeys).toEqual([]);
+    expect(useSessionStore.getState().session).not.toBeNull();
   });
 });

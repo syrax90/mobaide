@@ -23,6 +23,7 @@ import { CopilotOptionsPanel } from './panels/CopilotOptionsPanel';
 import { CursorOptionsPanel } from './panels/CursorOptionsPanel';
 import { JunieOptionsPanel } from './panels/JunieOptionsPanel';
 import { PiOptionsPanel } from './panels/PiOptionsPanel';
+import { RichAnswersIcon } from './panels/RichAnswersIcon';
 import { SessionViewField } from './panels/SessionViewField';
 import { CheckboxField } from '../../../components/form/CheckboxField';
 import type { BaseBranchStatus } from './panels/BaseBranchPicker';
@@ -292,6 +293,7 @@ export function ConfigStep({
         <div className="option-group">
           <CheckboxField
             label="Rich answers (beta)"
+            icon={<RichAnswersIcon />}
             checked={richAnswers}
             hint="The agent can add cards with figures, choices and buttons to its answers."
             onChange={(value) => {

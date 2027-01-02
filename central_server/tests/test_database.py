@@ -1049,6 +1049,16 @@ class TestUserCRUD:
         with pytest.raises(Exception):  # aiosqlite raises IntegrityError
             await db.create_user(email="dup@example.com")
 
+    async def test_accounts_that_differ_only_in_email_case_stay_apart(
+        self, db: Database
+    ):
+        mixed = await db.create_user(email="John.Doe@example.com")
+        lower = await db.create_user(email="john.doe@example.com")
+
+        assert (await db.get_user_by_email("John.Doe@example.com"))["id"] == mixed
+        assert (await db.get_user_by_email("john.doe@example.com"))["id"] == lower
+        assert await db.get_user_by_email("JOHN.DOE@example.com") is None
+
 
 class TestUnverifiedSignupGuards:
     async def test_consumed_code_within_ttl_blocks_takeover(self, db: Database):

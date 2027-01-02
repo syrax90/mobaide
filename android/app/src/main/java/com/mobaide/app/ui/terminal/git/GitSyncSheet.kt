@@ -3,16 +3,16 @@ package com.mobaide.app.ui.terminal.git
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,9 +24,9 @@ import com.mobaide.app.data.network.dto.GitJobResponse
 import com.mobaide.app.data.network.dto.GitRepoInfo
 import com.mobaide.app.data.repository.GitCapabilities
 import com.mobaide.app.ui.common.pixel.PixelAlertDialog
-import com.mobaide.app.ui.common.pixel.PixelBottomSheet
 import com.mobaide.app.ui.common.pixel.PixelButton
 import com.mobaide.app.ui.common.pixel.PixelButtonStyle
+import com.mobaide.app.ui.common.pixel.PixelFormSheet
 import com.mobaide.app.ui.common.pixel.PixelProgressBar
 import com.mobaide.app.ui.common.pixel.PixelTextButton
 import com.mobaide.app.ui.theme.ChromeFontFamily
@@ -51,7 +51,6 @@ fun gitSyncFollowUpTag(followUp: SyncFollowUp): String = "git_sync_follow_up_${f
  * The sheet may be closed while a job runs (the list's banner carries on), so
  * only the start request itself blocks dismissal.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GitSyncSheet(
     state: SyncSheetState,
@@ -63,12 +62,9 @@ internal fun GitSyncSheet(
     onCancelJob: () -> Unit,
     onFollowUp: (SyncFollowUp) -> Unit,
 ) {
-    PixelBottomSheet(
-        onDismissRequest = { if (!state.starting) onDismiss() },
-        sheetState = rememberModalBottomSheetState(
-            skipPartiallyExpanded = true,
-            confirmValueChange = { !state.starting },
-        ),
+    PixelFormSheet(
+        busy = state.starting,
+        onDismiss = onDismiss,
         modifier = Modifier.testTag(GIT_SYNC_SHEET_TAG),
     ) {
         GitSyncForm(
@@ -85,6 +81,7 @@ internal fun GitSyncSheet(
 }
 
 /** `internal` so a test can compose the form without a sheet window. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GitSyncForm(
     state: SyncSheetState,
@@ -111,19 +108,20 @@ internal fun GitSyncForm(
             style = MaterialTheme.typography.titleLarge.copy(fontFamily = ChromeFontFamily),
             color = MaterialTheme.colorScheme.primary,
         )
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = repo?.let(::headLabel) ?: "—",
                 style = MaterialTheme.typography.titleMedium.copy(fontFamily = ChromeFontFamily),
+                modifier = Modifier.align(Alignment.CenterVertically),
             )
             Text(
                 text = upstreamLabel(repo?.upstream) ?: "No upstream",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.CenterVertically),
             )
         }
         syncRows(repo, capabilities).forEach { row ->
@@ -212,6 +210,7 @@ private fun JobProgress(banner: GitJobBanner, onCancelJob: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun JobResult(
     banner: GitJobBanner,
@@ -258,14 +257,17 @@ private fun JobResult(
                         text = job.message.orEmpty(),
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.heightIn(max = 160.dp),
+                        modifier = Modifier
+                            .heightIn(max = 160.dp)
+                            .verticalScroll(rememberScrollState()),
                     )
                 }
                 val followUps = jobFollowUps(job, repo)
                 if (followUps.isNotEmpty()) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         followUps.forEach { followUp ->
                             PixelButton(

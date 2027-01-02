@@ -87,15 +87,13 @@ object SecureChannelCopy {
     const val TRY_AGAIN = "Try again"
 
     const val LOGOUT_TITLE = "Log out?"
-    const val LOGOUT_TEXT = "This device loses its encrypted access to your computers. To get it back, " +
-        "approve this device from another phone, or run mobaide-agent devices add on the computer " +
-        "(on Windows, as administrator)."
     const val LOGOUT_CONFIRM = "Log out"
 
     fun logoutOrders(count: Int) = if (count == 1) {
-        "1 order has not reached your computers. It is lost when you log out."
+        "1 order has not reached your computers. This device sends it only after you log in to this account here again."
     } else {
-        "$count orders have not reached your computers. They are lost when you log out."
+        "$count orders have not reached your computers. This device sends them only after you log in to this account " +
+            "here again."
     }
 
     const val LOGOUT_OTHER_WAY = "To remove a device another way, open the devices of that computer on another " +

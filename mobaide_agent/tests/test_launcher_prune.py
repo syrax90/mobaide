@@ -71,6 +71,21 @@ def test_prune_keeps_current_when_not_highest(tmp_path):
     assert release_names(tmp_path) == {"0.1.5", "0.2.0"}
 
 
+@pytest.mark.parametrize(
+    ("on_disk", "current", "pruned"),
+    [(["0.1.0", "0.2.0", "0.3.0"], "0.3.0", ["0.2.0"]), (["0.1.0", "0.2.0"], "0.1.0", [])],
+    ids=["after-a-newer-install", "right-after-the-rollback"],
+)
+def test_prune_removes_the_rolled_back_release_first(tmp_path, on_disk, current, pruned):
+    """The launcher never rolls back to it. If it took the place of the working
+    release, a newer release that fails too would have no rollback target."""
+    for version in on_disk:
+        make_release(tmp_path, version)
+    launcher._write_rolled_back_from(tmp_path, "0.2.0")
+
+    assert launcher._prune_old_releases(tmp_path, current, keep=2)[1] == pruned
+
+
 def test_prune_orders_versions_numerically_not_lexically(tmp_path):
     """Retention ranks releases by numeric version, not string order.
 

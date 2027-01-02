@@ -76,6 +76,46 @@ class TestMobileAuth:
         # New refresh should work
         assert await auth.refresh_mobile_tokens(new_refresh) is not None
 
+    async def test_refresh_updates_the_device_last_seen(
+        self, auth: AuthService, db: Database
+    ):
+        owner = await db.create_user(email="owner@test.local", password_hash="h")
+        agent_id, _ = await db.register_agent("test", owner)
+        for device_id in ("device-1", "device-2"):
+            await db.upsert_mobile_device(
+                device_id=device_id, user_id=owner, name="Pixel 8"
+            )
+        _, refresh = await auth.create_mobile_tokens("device-1", agent_id, owner)
+        old = "2020-01-01T00:00:00+00:00"
+        await db.conn.execute("UPDATE mobile_devices SET last_seen_at = ?", (old,))
+        await db.conn.commit()
+
+        assert await auth.refresh_mobile_tokens(refresh) is not None
+
+        seen = {
+            d["device_id"]: d["last_seen_at"] for d in await db.list_user_devices(owner)
+        }
+        assert seen["device-1"] > old
+        assert seen["device-2"] == old
+
+    async def test_refresh_returns_the_new_pair_when_the_last_seen_write_fails(
+        self, auth: AuthService, db: Database, monkeypatch
+    ):
+        owner = await db.create_user(email="owner@test.local", password_hash="h")
+        agent_id, _ = await db.register_agent("test", owner)
+        _, refresh = await auth.create_mobile_tokens("device-1", agent_id, owner)
+
+        async def _boom(device_id: str) -> None:
+            raise RuntimeError("disk full")
+
+        monkeypatch.setattr(db, "touch_mobile_device_last_seen", _boom)
+        result = await auth.refresh_mobile_tokens(refresh)
+
+        # The old token is spent by now: without the new pair the phone
+        # would lose its session.
+        assert result is not None
+        assert await auth.refresh_mobile_tokens(result[1]) is not None
+
 
 class TestUserRegistration:
     async def test_register_and_login(self, auth: AuthService):
@@ -92,6 +132,20 @@ class TestUserRegistration:
         assert role == "viewer"
         assert len(login_token) > 20
 
+    async def test_other_email_case_finds_the_same_account(
+        self, auth: AuthService, monkeypatch
+    ):
+        registered = await auth.register_user("John.Doe@example.com", "pass123")
+
+        login_id, *_ = await auth.login_user("john.doe@example.com", "pass123")
+        assert login_id == registered.user_id
+
+        with pytest.raises(ValueError, match="Email already registered"):
+            await auth.register_user("john.doe@example.com", "other456")
+
+        _patch_google(monkeypatch, sub="g-john", email="john.doe@example.com")
+        google_id, _role, _token, is_new = await auth.google_authenticate("tok")
+        assert (google_id, is_new) == (registered.user_id, False)
 
     async def test_login_google_only_user(self, auth: AuthService, db: Database):
         """Google-only users (no password) cannot login with email+password."""

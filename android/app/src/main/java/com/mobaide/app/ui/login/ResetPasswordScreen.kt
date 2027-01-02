@@ -83,7 +83,12 @@ fun ResetPasswordScreen(
     }
 
     PixelScaffold(
-        snackbarHost = { PixelSnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            PixelSnackbarHost(
+                snackbarHostState,
+                modifier = Modifier.windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.systemBars)),
+            )
+        },
     ) { padding ->
         Column(
             modifier = Modifier

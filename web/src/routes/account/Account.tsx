@@ -5,8 +5,6 @@ import { useSessionStore } from '../../auth/sessionStore';
 import { signOutAllBrowsers } from '../../api/authRepository';
 import { GraceBanner } from '../../components/account/GraceBanner';
 import { Modal } from '../../components/Modal';
-import { SIGN_OUT_COPY } from '../../securechannel/encryptionCopy';
-import { useSecureChannelStore } from '../../securechannel/runtime';
 import { useToastStore } from '../../stores/toastStore';
 import { DeleteAccountPanel } from './DeleteAccountPanel';
 import { SignOutOrdersNote, useSignOut } from './useSignOut';
@@ -20,7 +18,6 @@ export function Account() {
   const [confirmingSignOutAll, setConfirmingSignOutAll] = useState(false);
   const signOutAllCancelRef = useRef<HTMLButtonElement>(null);
   const signOut = useSignOut();
-  const hasPins = useSecureChannelStore((state) => state.pinned.size > 0);
 
   const signOutAll = useMutation({
     mutationFn: signOutAllBrowsers,
@@ -94,7 +91,6 @@ export function Account() {
             this one. Other browsers stop working within 15 minutes. Your phones
             and tablets stay signed in.
           </p>
-          {hasPins && <p>{SIGN_OUT_COPY.body}</p>}
           <SignOutOrdersNote />
           <div className="button-row">
             <button

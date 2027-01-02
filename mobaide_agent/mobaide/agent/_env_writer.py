@@ -175,6 +175,8 @@ def atomic_write(
         retry_while_in_use(lambda: os.replace(tmp_name, path))
     except Exception:
         try:
+            # ``mode`` can make it read-only, and Windows deletes no such file.
+            os.chmod(tmp_name, 0o600)
             os.unlink(tmp_name)
         except OSError:
             pass

@@ -105,12 +105,14 @@ are deferred (CLA-120).
   checks that `CentralAPI.listAgents` still lists it, then mints a token with
   `CentralAPI.getMobileTokens` and uses it once.
 
-iOS has no foreground-service equivalent. The events socket lives while the app
-runs, plus a ~30 s `beginBackgroundTask` grace (`AppLifecycleController`). Events
-missed while suspended are re-derived on foregrounding from a
-`GET /api/sessions` snapshot, whose `attention` field is stamped for this
-recovery. The reconcile posts instances this device has not shown and removes
-alerts whose attention is gone.
+iOS has no foreground-service equivalent. The events sockets live while the app
+runs, plus a ~25 s `beginBackgroundTask` grace (`AppLifecycleController`). At the
+end of the grace the app closes the user-events socket
+(`UserEventBus.suspend()`), so the relay sends the next alerts as APNs pushes at
+once; `resume()` opens it again on foregrounding. Events missed while suspended
+are re-derived on foregrounding from a `GET /api/sessions` snapshot, whose
+`attention` field is stamped for this recovery. The reconcile posts instances
+this device has not shown and removes alerts whose attention is gone.
 
 ### Which attention instance was already shown
 
@@ -672,7 +674,7 @@ The client half of the secure channel. The app reads the full alert text from th
 
 | File | Role |
 |---|---|
-| `Data/SecureChannel/SecureChannelKeyStore.swift` | One device key per account and the pinned agent keys, in the keychain (`afterFirstUnlockThisDeviceOnly`). |
+| `Data/SecureChannel/SecureChannelKeyStore.swift` | One device key per account and the pinned agent keys, in the keychain (`afterFirstUnlockThisDeviceOnly`). A sign-out keeps them; only `SessionManager.logoutDeletedAccount` deletes them. |
 | `Data/SecureChannel/SecureChannelKeyring.swift` | Decides for each agent: plaintext, secure only, or blocked. |
 | `Data/SecureChannel/NoiseIK.swift`, `SecureChannel.swift` | The Noise handshake and the records. |
 | `Data/SecureChannel/SecureTransportFactory.swift`, `SecureWebSocketConnection.swift` | The one place that opens an agent WebSocket; the secure route for a pinned agent. |

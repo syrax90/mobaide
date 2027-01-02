@@ -23,10 +23,18 @@ function devLogin(command: string): { email: string; password: string } | null {
   return { email, password };
 }
 
+// One enrolment code of the stack's computer, for the browser that `up --web`
+// opens (src/securechannel/devEnrol.ts). Never in a build, like the login.
+function devEnrolCode(command: string): string | null {
+  const code = process.env.MOBAIDE_WEB_DEV_ENROL_CODE ?? '';
+  return command === 'serve' && code !== '' ? code : null;
+}
+
 export default defineConfig(({ command }) => ({
   plugins: [react()],
   define: {
     __MOBAIDE_DEV_LOGIN__: JSON.stringify(devLogin(command)),
+    __MOBAIDE_DEV_ENROL_CODE__: JSON.stringify(devEnrolCode(command)),
   },
   server: {
     proxy: {

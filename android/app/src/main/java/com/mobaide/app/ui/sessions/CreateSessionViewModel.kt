@@ -66,11 +66,11 @@ import com.mobaide.app.data.repository.ComputerCustomTypesRepository
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.GitRepository
 import com.mobaide.app.data.repository.LinearMetadataRepository
-import com.mobaide.app.data.repository.MetadataResult
 import com.mobaide.app.data.repository.PathSuggestionRepository
 import com.mobaide.app.data.repository.WorkspaceConflictException
 import com.mobaide.app.data.repository.WorkspacesRepository
 import com.mobaide.app.data.repository.apiErrorDetail
+import com.mobaide.app.data.repository.loadMetadata
 import com.mobaide.app.data.repository.SessionRepository
 import com.mobaide.app.data.repository.VersionGateRepository
 import com.mobaide.app.ui.autoscan.autoScanAgentName
@@ -81,9 +81,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -2037,29 +2035,17 @@ class CreateSessionViewModel @Inject constructor(
             it.copy(linearMetadataLoading = true, linearMetadataError = null, linearMetadataFor = name)
         }
         linearMetadataJob = viewModelScope.launch {
-            val (labels, states) = coroutineScope {
-                val labels = async { linearMetadataRepository.getLabels(name, force) }
-                val states = async { linearMetadataRepository.getStates(name, force) }
-                labels.await() to states.await()
-            }
-            updateAutoScanFor(name) {
-                it.copy(
-                    linearLabels = labels.itemsOrCached(),
-                    linearStates = states.itemsOrCached(),
-                    linearMetadataLoading = false,
-                    linearMetadataError = listOfNotNull(
-                        (labels as? MetadataResult.Error)?.message,
-                        (states as? MetadataResult.Error)?.message,
-                    ).firstOrNull(),
-                )
+            linearMetadataRepository.loadMetadata(name, force).collect { metadata ->
+                updateAutoScanFor(name) {
+                    it.copy(
+                        linearLabels = metadata.labels,
+                        linearStates = metadata.states,
+                        linearMetadataLoading = metadata.refreshing,
+                        linearMetadataError = metadata.error,
+                    )
+                }
             }
         }
-    }
-
-    private fun <T> MetadataResult<T>.itemsOrCached(): List<T> = when (this) {
-        is MetadataResult.Cached -> items
-        is MetadataResult.Fresh -> items
-        is MetadataResult.Error -> cached
     }
 
     /**

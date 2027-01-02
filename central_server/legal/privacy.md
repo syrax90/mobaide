@@ -1,7 +1,7 @@
 # Privacy Policy for Mobaide
 
 **Effective date:** 22 May 2026
-**Last updated:** 23 December 2026
+**Last updated:** 31 December 2026
 
 This Privacy Policy describes how the Mobaide mobile application ("**Mobaide**", "**the app**", "**we**", "**our**") collects, uses, stores, and discloses information about you ("**you**", "**user**") when you install and use the app on an Android or iOS device, when you use the browser client at `app.mobaide.com`, and when you use the supporting Mobaide central server hosted at `api.mobaide.com`.
 
@@ -97,6 +97,7 @@ The central server acts as a **transit relay** for this traffic. It forwards byt
 The following is held locally on the device or browser you use Mobaide from. Except where a row in Section 3.2 says otherwise, none of it is stored on our servers:
 
 - Auth tokens (Android: EncryptedSharedPreferences under an AES-256-GCM Android Keystore master key. iOS: the system Keychain).
+- End-to-end encryption keys, for each account that signed in on this device: the private key of the device, the public keys of the computers it uses with encryption, and approvals and device changes that still wait for a computer (Android: EncryptedSharedPreferences, left out of backups. iOS: the system Keychain, "this device only"). They deliberately survive signing out, so that your computers are still encrypted when you sign in again. The app deletes them when you delete your account in the app on this device.
 - Your "last-used workspace" / "last-used session" UI state.
 - Terminal display preferences (display mode, column count).
 - Up to 5 recently used custom launch directories per agent — the directory paths you type into the New Session wizard — so the app can offer them again next time. These are paths on **your own workstation**, kept unencrypted in the app's private preferences. The remembered list itself is never sent to our servers — though, like the app's other non-credential preferences, it is included in your device's own platform backup. The path you actually launch does travel through the relay to your own agent as part of that launch, exactly like the rest of the traffic in Section 3.4. You can delete individual entries in-app, and the app deletes **all** of them, for every agent, when you sign out or delete your account.
@@ -109,7 +110,8 @@ In the **web application** the equivalents live in your browser's own storage fo
 
 - Per-agent access **and refresh** tokens, in `localStorage`. These authenticate you to one agent, are always re-mintable from your account session, and — as on mobile — expire on their own: an access token after 1 hour, a refresh token 30 days after it is issued (each use replaces it with a new one). Signing out deletes them from the browser.
 - The same "up to 5 recently used custom launch directories per agent" described above — paths on **your own workstation** — in `localStorage`. As on mobile, the remembered list is never sent to our servers, and the browser deletes **all** of them, for every agent, when you sign out or delete your account.
-- A random device identifier (UUID) for this browser profile, so the browser stays one row on your Devices screen instead of adding one per sign-in. Unlike everything else here it deliberately survives signing out; clearing site data removes it, and the browser is then registered as a new device.
+- A random device identifier (UUID) for this browser profile, so the browser stays one row on your Devices screen instead of adding one per sign-in. It deliberately survives signing out; clearing site data removes it, and the browser is then registered as a new device.
+- The same end-to-end encryption keys described above, for each account that signed in with this browser. The private key is in `IndexedDB` in a form that page JavaScript can use but not copy. As on mobile, they survive signing out; the browser deletes them when you delete your account in it.
 - The relay signing-key fingerprint this browser pinned the first time you paired an agent, used to refuse a later pairing against a different key.
 - Your theme choice, selected agent, and the other non-credential UI preferences the screens remember between visits.
 

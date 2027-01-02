@@ -1143,12 +1143,21 @@ def coerce_form_values(
 _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]+[0-~]|[@-Z\\-_])")
 
 
+# What leaves a line empty: erase the whole line, erase to its end from its
+# start, or overwrite it with spaces. Programs reset the color or show the
+# cursor in between.
+_STYLE = r"(?:\x1b\[[0-?]*[hlm])*"
+_ERASE_LINE = re.compile(rf"\x1b\[2K|\r{_STYLE}\x1b\[0?[JK]|\r{_STYLE} +{_STYLE}(?=\r)")
+
+
 def console_text(raw: str) -> str:
-    """Terminal output as plain text: no escape sequences, and a carriage
-    return overwrites its line, as on screen (progress bars)."""
-    text = _ANSI.sub("", raw).replace("\r\n", "\n")
+    """Terminal output as plain text: no escape sequences, and the text after
+    a carriage return overwrites its line, as on screen (progress bars). A
+    line that ends with one keeps its text until then: ffmpeg ends each
+    progress so."""
+    text = _ANSI.sub("", "\n".join(_ERASE_LINE.split(line)[-1] for line in raw.split("\n")))
     if "\r" in text:
-        text = "\n".join(line.rsplit("\r", 1)[-1] for line in text.split("\n"))
+        text = "\n".join(line.rstrip("\r").rsplit("\r", 1)[-1] for line in text.split("\n"))
     return text
 
 

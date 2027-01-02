@@ -17,7 +17,7 @@ data class PromptComputer(val agentId: String, val name: String, val strict: Boo
  * The computers that the prompt "Encrypt this device" names ("Secure channel
  * client rules" in PROTOCOL.md): no pin under any account, no ticket and no
  * approval on the way, and able to use the secure channel or in strict mode.
- * Each is named once per sign-in; the asked set is deleted with the keys.
+ * Each is named once per account; the asked set is deleted with the keys.
  */
 class EnrolmentPrompt(
     private val manager: SecureChannelManager,

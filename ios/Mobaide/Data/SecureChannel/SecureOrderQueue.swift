@@ -20,8 +20,8 @@ struct SecureQueuedOrder: Codable, Equatable, Sendable {
 /// queue, the agents whose approval is on the way (agent ID to the name of
 /// the approving device), and the agents that refused an approval ticket
 /// (agent ID to the reason code). All live in the keychain items of the secure
-/// channel, next to the pins, and an explicit sign-out deletes them with the
-/// keys (`SecureChannelKeyStore.deleteAccount`).
+/// channel, next to the pins, and an account deletion deletes them with the
+/// keys (`SecureChannelKeyStore.deleteAccount`). A sign-out keeps both.
 ///
 /// A read that fails throws `unreadable`, as for the keys: no order goes out
 /// and no approval is made while the store cannot be read.

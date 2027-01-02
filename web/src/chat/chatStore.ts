@@ -3,7 +3,7 @@
  * counterpart of `terminalStore`, bounded the same two ways: a session the
  * agent reports gone is evicted (unless it is on screen, where it stays
  * readable and goes when the screen leaves), and only `MAX_RETAINED` stay
- * resident.
+ * resident, plus those with an unsent draft, which lives only in the model.
  */
 import { create } from 'zustand';
 import { chatChannelName } from '../realtime/channels';
@@ -47,10 +47,18 @@ export function acquireChat(agentId: string, sessionId: string): ChatSessionMode
     },
   });
   const nextOrder = touch(key, order);
-  const evicted = nextOrder.slice(0, Math.max(0, nextOrder.length - MAX_RETAINED));
+  // The chat on screen can be the oldest without a draft: the sessions panel
+  // acquires the next chat while this one is still mounted.
+  const onScreen = mountedTerminal();
+  const evicted = nextOrder
+    .filter((entry) => entry !== key && entry !== onScreen && models[entry]?.hasDraft() !== true)
+    .slice(0, Math.max(0, nextOrder.length - MAX_RETAINED));
   const nextModels: Record<string, ChatSessionModel> = { ...models, [key]: model };
   for (const staleKey of evicted) delete nextModels[staleKey];
-  useChatStore.setState({ models: nextModels, order: nextOrder.slice(evicted.length) });
+  useChatStore.setState({
+    models: nextModels,
+    order: nextOrder.filter((entry) => !evicted.includes(entry)),
+  });
   for (const staleKey of evicted) models[staleKey]?.dispose();
   return model;
 }
