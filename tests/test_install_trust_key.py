@@ -154,8 +154,8 @@ def _run_main_until_staging(
     no_ops = (
         "cleanup_on_exit detect_platform check_macos_version "
         "require_root_when_writing_system_dir "
-        "check_command resolve_python "
-        "resolve_verifier_python"
+        "check_command resolve_run_as_user resolve_run_as_user_macos "
+        "resolve_python resolve_verifier_python"
     )
     harness = (
         "set -euo pipefail\n"

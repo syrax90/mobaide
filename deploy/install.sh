@@ -123,8 +123,8 @@ require_root_when_writing_system_dir() {
     fi
 
     fail "Installing to $MOBAIDE_AGENT_PREFIX requires root, and sudo is not available.
-Re-run as root, or set MOBAIDE_AGENT_PREFIX to a user-writable directory:
-    MOBAIDE_AGENT_PREFIX=\$HOME/.mobaide curl -fsSL $MOBAIDE_AGENT_INSTALL_URL | bash"
+Log in as root and run:
+    curl -fsSL $MOBAIDE_AGENT_INSTALL_URL | MOBAIDE_RUN_AS_USER=$(id -un) bash"
 }
 
 check_command() {
@@ -1249,11 +1249,12 @@ resolve_run_as_user() {
 The agent manages developer code under /home/<user> and must run as a real
 user — not 'root' and not a system account.
 
-Re-run with sudo (so SUDO_USER is set):
-    sudo curl -fsSL $MOBAIDE_AGENT_INSTALL_URL | bash
+As root, name that user (if there is none yet, create one first, for example
+with 'adduser alice'):
+    curl -fsSL $MOBAIDE_AGENT_INSTALL_URL | MOBAIDE_RUN_AS_USER=alice bash
 
-Or pin the user explicitly (e.g. for CI / non-interactive provisioning):
-    MOBAIDE_RUN_AS_USER=alice curl -fsSL $MOBAIDE_AGENT_INSTALL_URL | sudo -E bash"
+Or log in as that user (it needs sudo rights) and run:
+    curl -fsSL $MOBAIDE_AGENT_INSTALL_URL | bash"
     fi
 
     if ! id "$RUN_USER" >/dev/null 2>&1; then
@@ -1277,7 +1278,9 @@ Pick a regular user account: MOBAIDE_RUN_AS_USER=<user>."
     fi
 
     info "Agent will run as $RUN_USER ($RUN_GROUP), HOME=$RUN_HOME"
+}
 
+remove_legacy_system_user() {
     # Best-effort cleanup of the legacy 'mobaide' system user from older
     # installs. Skip if it doesn't exist or is in use; never fail the install.
     if id mobaide >/dev/null 2>&1 && [ "$RUN_USER" != "mobaide" ]; then
@@ -1821,6 +1824,9 @@ main() {
     info "Installing mobaide_agent into $MOBAIDE_AGENT_PREFIX"
     check_command curl
     check_command tar
+    # Before the downloads: a root login that names no user stops here.
+    resolve_run_as_user
+    resolve_run_as_user_macos
     resolve_python
     resolve_verifier_python
 
@@ -1850,10 +1856,9 @@ main() {
     # process; until uvicorn binds, the central server can't push the
     # signed claim). Mirrors the install.ps1 reorder.
     if [ "$PLATFORM" = "linux" ]; then
-        resolve_run_as_user
+        remove_legacy_system_user
         install_systemd_unit
     else
-        resolve_run_as_user_macos
         install_launchd_plist
     fi
     install_cli_shim

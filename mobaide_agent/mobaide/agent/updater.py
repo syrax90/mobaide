@@ -46,7 +46,8 @@ State machine
 * Rolled-back release: after a crash-loop rollback the launcher writes the
   failing version to ``<prefix>/rolled_back_from``. The automatic paths do not
   stage that exact version again, so the rollback holds while the manifest
-  still names it; a higher version installs as usual and deletes the record.
+  still names it; a higher version installs as usual and deletes that release
+  and the record (the record stays when that release cannot be disabled).
 * Dependencies install only at the versions and hashes of the lock file
   that the signed manifest names.
 * Managed Python: an agent that runs on the CPython that ``deploy/install.sh``
@@ -743,6 +744,15 @@ class StagedBinaryUpdater:
                     self._note_stage_failure(signature_b64)
                     return "signature_failed"
                 self._built_for = signature_b64
+            rolled_back_release_gone = True
+            if (
+                rolled_back_from is not None
+                and rolled_back_from != self._current_version
+                and _is_version_newer(target_version, rolled_back_from)
+            ):
+                rolled_back_release_gone = await asyncio.to_thread(
+                    self._remove_rolled_back_release, rolled_back_from
+                )
             if not force and not self._is_idle():
                 # The install took a minute or more, and an idle chat was open:
                 # the user went on in it meanwhile.
@@ -770,8 +780,10 @@ class StagedBinaryUpdater:
             )
             self._staged_version = target_version
             self._pending = None
-            if rolled_back_from is not None and version_at_least(
-                target_version, rolled_back_from
+            if (
+                rolled_back_from is not None
+                and rolled_back_release_gone
+                and version_at_least(target_version, rolled_back_from)
             ):
                 self._clear_rolled_back_from()
             if exit_after_stage:
@@ -804,6 +816,43 @@ class StagedBinaryUpdater:
         except OSError:
             return None
         return text.strip() or None
+
+    def _remove_rolled_back_release(self, version: str) -> bool:
+        """Delete the release that the launcher rolled back from.
+
+        The launcher keeps the highest previous version as the rollback target.
+        Once the record is gone it would keep this broken release and prune the
+        working one.
+
+        The interpreter is renamed away first. Windows cannot delete a file in
+        use, and the launcher that rolled back still runs on this release, so a
+        part of it stays. Every selector needs the interpreter, so that part is
+        never kept or started. Returns False when the rename fails: then the
+        record must stay, because the launcher never rolls back to the release
+        it names.
+        """
+        try:
+            _assert_safe_version(version)
+        except ValueError:
+            return True
+        release_dir = self._layout.releases_dir / version
+        if not release_dir.is_dir():
+            return True
+        python = _release_venv_python(release_dir)
+        try:
+            os.replace(python, python.with_name(python.name + ".removed"))
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logger.warning(
+                "updater.rolled_back_release_in_use version=%s: %s "
+                "(the release and the rollback record stay)",
+                version, exc,
+            )
+            return False
+        shutil.rmtree(release_dir, ignore_errors=True)
+        logger.info("updater.rolled_back_release_removed version=%s", version)
+        return True
 
     def _clear_rolled_back_from(self) -> None:
         try:
@@ -1100,9 +1149,11 @@ class StagedBinaryUpdater:
         post-swap window leaves a version-named dir every selector already
         ignores (it is not :func:`is_release_complete`), but whose name is not a
         ``.staging-*`` / ``.old-*`` scratch pattern, so ``_sweep_scratch_dirs``
-        won't reclaim it. Reclaim it here — but ONLY when it is stale (a release
-        another process just swapped in and is mid-finalize on has a fresh mtime
-        and is spared) and never the current version.
+        won't reclaim it. Neither does it reclaim what stayed of a deleted
+        release that had a file in use on Windows (it has no interpreter).
+        Reclaim both here — but ONLY when stale (a release another process just
+        swapped in and is mid-finalize on has a fresh mtime and is spared) and
+        never the current version.
         """
         releases_dir = self._layout.releases_dir
         now = time.time()
@@ -1115,7 +1166,9 @@ class StagedBinaryUpdater:
                 continue
             if _version_tuple(entry.name) == ():
                 continue  # scratch/foreign name — handled by _sweep_scratch_dirs
-            if is_release_complete(entry):
+            if is_release_complete(entry) and os.path.lexists(
+                _release_venv_python(entry)
+            ):
                 continue
             if not _is_stale_scratch(entry, now):
                 continue  # fresh — may be a concurrent finalize in progress
