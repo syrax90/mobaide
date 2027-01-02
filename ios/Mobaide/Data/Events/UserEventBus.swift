@@ -26,7 +26,7 @@ actor UserEventBus {
     private let agentStatusApplier: any AgentStatusApplying
     private let templateSync: any TemplateSyncApplying
     private let shortcutSync: any ShortcutSyncApplying
-    private let customTypeSync: any CustomTypeSyncApplying
+    private let modeOrderSync: any ModeOrderSyncApplying
     private let cloudVoiceSync: any CloudVoiceSyncApplying
     private let conversion: any FirstAgentPairedApplying
 
@@ -48,7 +48,7 @@ actor UserEventBus {
         agentStatusApplier: any AgentStatusApplying = NoOpAgentStatusApplier(),
         templateSync: any TemplateSyncApplying = NoOpTemplateSyncApplier(),
         shortcutSync: any ShortcutSyncApplying = NoOpShortcutSyncApplier(),
-        customTypeSync: any CustomTypeSyncApplying = NoOpCustomTypeSyncApplier(),
+        modeOrderSync: any ModeOrderSyncApplying = NoOpModeOrderSyncApplier(),
         cloudVoiceSync: any CloudVoiceSyncApplying = NoOpCloudVoiceSyncApplier(),
         conversion: any FirstAgentPairedApplying = NoOpFirstAgentPairedApplier()
     ) {
@@ -60,7 +60,7 @@ actor UserEventBus {
         self.agentStatusApplier = agentStatusApplier
         self.templateSync = templateSync
         self.shortcutSync = shortcutSync
-        self.customTypeSync = customTypeSync
+        self.modeOrderSync = modeOrderSync
         self.cloudVoiceSync = cloudVoiceSync
         self.conversion = conversion
         connectionBroadcaster.emit(.disconnected)
@@ -119,7 +119,7 @@ actor UserEventBus {
                     await self.agentStatusApplier.clear()
                     await self.templateSync.clear()
                     await self.shortcutSync.clear()
-                    await self.customTypeSync.clear()
+                    await self.modeOrderSync.clear()
                     await self.cloudVoiceSync.clear()
                 case .incompatibleServer:
                     await self.stopConnection()
@@ -196,8 +196,7 @@ actor UserEventBus {
         try? await agentStatusApplier.refreshAgents()
         try? await templateSync.refreshTemplates()
         try? await shortcutSync.refreshShortcuts()
-        try? await customTypeSync.refreshCustomTypes()
-        try? await customTypeSync.refreshModeOrder()
+        try? await modeOrderSync.refreshModeOrder()
         await conversion.reconcileAfterConnect()
         // Off the stream: this answer can wait on the speech service, and the
         // events behind it must not.
@@ -220,15 +219,8 @@ actor UserEventBus {
             await shortcutSync.applyUpserted(shortcut)
         case .shortcutDeleted(let shortcutId):
             await shortcutSync.applyDeleted(shortcutId: shortcutId)
-        case .customTypeUpserted(let type):
-            await customTypeSync.applyUpserted(type)
-        case .customTypeDeleted(let typeId):
-            await customTypeSync.applyDeleted(typeId: typeId)
-            // The server cascades the type's saved shortcuts in the same
-            // transaction without per-shortcut events — mirror it locally.
-            await shortcutSync.purgeKind("custom_\(typeId)")
         case .sessionModeOrderUpdated(let order):
-            await customTypeSync.applyModeOrder(order)
+            await modeOrderSync.applyModeOrder(order)
         case .cloudVoiceChanged(let payload):
             await cloudVoiceSync.applyEnginesChanged(payload)
         case .firstAgentPaired(let agentId):
@@ -285,8 +277,6 @@ enum UserEnvelopeDemux {
         case templateDeleted(templateId: String)
         case shortcutUpserted(ShortcutDto)
         case shortcutDeleted(shortcutId: String)
-        case customTypeUpserted(CustomAgentTypeDto)
-        case customTypeDeleted(typeId: String)
         case sessionModeOrderUpdated(SessionModeOrderDto)
         case cloudVoiceChanged(CloudVoiceChangedPayload)
         case firstAgentPaired(agentId: String)
@@ -335,16 +325,6 @@ enum UserEnvelopeDemux {
                 return .none
             }
             return .shortcutDeleted(shortcutId: payload.shortcut_id)
-        case "custom_type.created", "custom_type.updated":
-            guard let type = try? WireJSON.decoder().decode(CustomAgentTypeDto.self, from: data) else {
-                return .none
-            }
-            return .customTypeUpserted(type)
-        case "custom_type.deleted":
-            guard let payload = try? WireJSON.decoder().decode(CustomTypeDeletedPayload.self, from: data) else {
-                return .none
-            }
-            return .customTypeDeleted(typeId: payload.id)
         case "session_mode_order.updated":
             guard let order = try? WireJSON.decoder().decode(SessionModeOrderDto.self, from: data) else {
                 return .none

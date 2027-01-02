@@ -10,13 +10,18 @@ enum CloudVoiceCopy {
 
     static let cloudSummary = "Works right away. Nothing to install on your computer."
 
+    /// Shown wherever Mobaide Cloud can be chosen, so before the first cloud recording.
+    static let cloudEncryptionNote = "Mobaide Cloud audio is not end-to-end encrypted: "
+        + "Mobaide's speech service receives it and turns it into text."
+    static let localEncryptionNote = "Audio for voice input on this computer is end-to-end encrypted."
+    static let cloudRetention = "The audio is not kept. The text is kept for a short time to prevent abuse."
+
     static func cloudDetails(_ cloud: CloudVoiceStatus) -> String {
         let perDay = hasDailyLimit(cloud)
             ? " and \(formatAllowance(seconds: cloud.usage.limit_seconds)) per day"
             : ""
-        return "Your recording goes over an encrypted connection to Mobaide's speech service, which "
-            + "turns it into text. The audio is not kept. The text is kept for a short time to "
-            + "prevent abuse. Up to \(formatAllowance(seconds: cloud.limits.max_seconds)) per recording\(perDay)."
+        return "\(cloudEncryptionNote) \(cloudRetention) "
+            + "Up to \(formatAllowance(seconds: cloud.limits.max_seconds)) per recording\(perDay)."
     }
 
     /// A `limit_seconds` of 0 means the server sets no daily limit.
@@ -28,11 +33,11 @@ enum CloudVoiceCopy {
         "Private: \(agent) turns your speech into text itself."
     }
 
-    static let reviewNote = "The text appears for you to review and is never sent on its own."
+    static func localAudioNote(agent: String) -> String {
+        "The audio goes to \(agent) end-to-end encrypted and is never stored."
+    }
 
-    static let settingsPrivacyNote =
-        "Recordings go to Mobaide's speech service over an encrypted connection and are not kept. "
-            + "The text is kept for a short time to prevent abuse."
+    static let reviewNote = "The text appears for you to review and is never sent on its own."
 
     static let choiceSaveFailed = "Couldn't save your choice. Check the connection and try again."
     static let settingSaveFailed = "Couldn't save this setting. Check the connection and try again."
@@ -65,7 +70,7 @@ enum CloudVoiceCopy {
                 + "then about \(VoiceStatusView.formatBytes(status.model.disk_bytes)) of disk and about "
                 + "\(VoiceStatusView.formatBytes(status.model.ram_bytes)) of memory while you dictate. "
         }
-        text += "The audio travels through the Mobaide relay to \(agent) and is never stored."
+        text += localAudioNote(agent: agent)
         if status.host.recommendation == VoiceStatusResponse.recommendationLowResources {
             text += " This computer may struggle with it."
         }

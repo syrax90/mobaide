@@ -170,7 +170,7 @@ final class SecureEnrolmentTests: XCTestCase {
 
         XCTAssertEqual(result, .failed(.computerOffline))
         XCTAssertNil(try keyring.pinnedAgentKey(userId: user, agentId: agent))
-        guard case .plaintext = keyring.access(agentId: agent) else {
+        guard case .blocked(.notEnrolled) = keyring.access(agentId: agent) else {
             return XCTFail("the enrolment hold must end with the enrolment")
         }
         XCTAssertEqual(plain.connections.count, 1)

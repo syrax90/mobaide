@@ -120,9 +120,7 @@ class CreateSessionViewModelReorderTest {
         val modeOrderFlow = MutableStateFlow(modeOrder)
         val customTypesRepo = mockk<CustomAgentTypesRepository>()
         every { customTypesRepo.observeTypes() } returns customTypesFlow
-        every { customTypesRepo.observeAccountTypes() } returns MutableStateFlow(emptyList())
         every { customTypesRepo.observeModeOrder() } returns modeOrderFlow
-        coEvery { customTypesRepo.refreshTypes() } just Runs
         coEvery { customTypesRepo.refreshModeOrder() } just Runs
         coEvery { customTypesRepo.saveModeOrder(any()) } coAnswers {
             val ids = firstArg<List<String>>()
@@ -138,7 +136,7 @@ class CreateSessionViewModelReorderTest {
                 every { changed } returns MutableSharedFlow()
             },
             mockk<LinearMetadataRepository>(relaxed = true),
-            accountListOnly(),
+            noOwnTypes(),
             noAgents(),
             VersionGateRepository(mockk<CentralApi>()),
         )
@@ -367,8 +365,8 @@ class CreateSessionViewModelReorderTest {
     }
 }
 
-/** A computer without its own custom agent types: the account list applies. */
-private fun accountListOnly(): ComputerCustomTypesRepository = mockk(relaxed = true) {
+/** A computer without its own custom agent types. */
+private fun noOwnTypes(): ComputerCustomTypesRepository = mockk(relaxed = true) {
     every { state } returns MutableStateFlow(null)
 }
 

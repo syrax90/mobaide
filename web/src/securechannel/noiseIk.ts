@@ -50,7 +50,7 @@ export function concatBytes(...parts: Uint8Array[]): Bytes {
   return out;
 }
 
-async function dh(privateKey: CryptoKey, publicKey: Bytes): Promise<Bytes> {
+export async function dh(privateKey: CryptoKey, publicKey: Bytes): Promise<Bytes> {
   if (publicKey.length !== DH_LEN) {
     throw new NoiseError('public key has a wrong length');
   }

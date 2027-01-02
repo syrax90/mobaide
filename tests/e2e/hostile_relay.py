@@ -422,16 +422,11 @@ async def plaintext_refusals(
         "proxy": await proxy_refusal(tap, "POST", "/api/sessions", {}),
         "proxy_custom": await proxy_refusal(tap, "POST", "/api/sessions", launch),
     }
-    create_id = injected_id("create")
-    await tap.asend_control({"type": "create_session", "session_id": create_id, **launch})
-    created = await tap.await_control(type="session_create_failed", session_id=create_id)
-    refusals["create"] = created["error"]
-    since = tap.mark()
-    await tap.asend_control({"type": "stop_session", "session_id": session_id})
-    stopped = await tap.await_control(
-        since=since, type="session_stop_failed", session_id=session_id
+    # Messages of agents before version 9. The agent knows them no more.
+    await tap.asend_control(
+        {"type": "create_session", "session_id": injected_id("create"), **launch}
     )
-    refusals["stop"] = stopped["error"]
+    await tap.asend_control({"type": "stop_session", "session_id": session_id})
     subscription_id = injected_id("autoscan")
     await tap.asend_control({"type": "open_autoscan", "subscription_id": subscription_id})
     autoscan = await tap.await_control(type="close_autoscan", subscription_id=subscription_id)

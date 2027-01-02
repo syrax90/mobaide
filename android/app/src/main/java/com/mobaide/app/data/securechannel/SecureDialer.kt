@@ -4,9 +4,8 @@ import com.mobaide.app.data.auth.DeviceIdentityStore
 import kotlinx.coroutines.runBlocking
 
 /**
- * Decides, for one connection to an agent, between the secure channel and the
- * proto-v7 plaintext paths. The pinned key alone decides: nothing that the
- * relay sends is an input here.
+ * Gives the values of one secure connection to an agent. The pinned key alone
+ * decides whether it opens: nothing that the relay sends is an input here.
  */
 class SecureDialer(
     private val manager: SecureChannelManager,
@@ -16,16 +15,13 @@ class SecureDialer(
     private var deviceId: String? = null
 
     /**
-     * The handshake values of a secure connection, or null when no account on
-     * this device has a pinned key for the agent. Throws
-     * [SecureChannelBlockedException] in every other case (the keys cannot be
-     * read, no valid account, an agent ID that is not valid, a pin of another
-     * account): the caller then opens no connection at all. Blocks on disk at
-     * the first call.
+     * The handshake values of a secure connection. Throws
+     * [SecureChannelBlockedException] when the signed-in account has no usable
+     * pinned key for the agent: the caller then opens no connection at all.
+     * Blocks on disk at the first call.
      */
-    fun paramsFor(agentId: String, purpose: Purpose, sessionId: String = ""): SecureConnectionParams? =
+    fun paramsFor(agentId: String, purpose: Purpose, sessionId: String = ""): SecureConnectionParams =
         when (val keys = manager.lookup(agentId)) {
-            AgentKeyLookup.NotPinned -> null
             is AgentKeyLookup.Blocked -> throw SecureChannelBlockedException(keys.reason)
             // While the account holds an approval ticket for the agent, each requests connection brings it.
             is AgentKeyLookup.Pinned -> build(

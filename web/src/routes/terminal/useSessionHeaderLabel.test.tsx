@@ -10,7 +10,7 @@ vi.mock('../../api/sessionRepository', () => ({
 }));
 
 vi.mock('../../api/customAgentTypeRepository', () => ({
-  listCustomAgentTypes: () => Promise.resolve([]),
+  listAgentCustomAgentTypes: () => Promise.resolve({ types: [] }),
 }));
 
 const { sessionResponseSchema } = await import('../../protocol/dto/session');

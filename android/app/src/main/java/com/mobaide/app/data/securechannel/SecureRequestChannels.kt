@@ -208,7 +208,7 @@ class SecureRequestChannels(
 
         override fun onMessage(message: ByteArray) {
             val response = try {
-                Json.parseToJsonElement(message.toString(Charsets.UTF_8)) as? JsonObject
+                Json.parseToJsonElement(message.decodeToString(throwOnInvalidSequence = true)) as? JsonObject
             } catch (e: Exception) {
                 null
             }

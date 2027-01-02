@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.local.TERMINAL_STATIC_COLUMNS_DEFAULT
 import com.mobaide.app.data.local.TerminalDisplayMode
+import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.WebSocketConnection
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
 import com.mobaide.app.data.network.dto.SessionResponse
@@ -95,6 +96,24 @@ class TerminalViewModelGitCommitAvailableTest {
         runCurrent()
 
         assertFalse(vm.gitCommitAvailable.value)
+    }
+
+    @Test
+    fun gitCommitAvailable_isReadAgain_whenTheComputerAcceptsThisDevice() = runTest(testDispatcher) {
+        var accepted = false
+        val vm = newViewModel {
+            if (!accepted) throw ApiException(503, """{"detail":"This computer accepts only encrypted devices."}""")
+            version("""{"git":{"commit":true}}""")
+        }
+        backgroundScope.launch { vm.gitCommitAvailable.collect { } }
+        runCurrent()
+        assertFalse(vm.gitCommitAvailable.value)
+
+        accepted = true
+        vm.onAccessRestored()
+        runCurrent()
+
+        assertTrue(vm.gitCommitAvailable.value)
     }
 }
 

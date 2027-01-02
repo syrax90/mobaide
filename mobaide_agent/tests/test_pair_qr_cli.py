@@ -1,4 +1,5 @@
-"""Tests for the new ``mobaide-agent`` QR-pairing CLI verbs.
+"""Tests for the ``mobaide-agent`` pairing CLI verbs, the removed ``pair``
+included.
 
 The full ``--wait`` happy path (HTTP initiate + WebSocket claim
 delivery) is integration-shaped and out of scope here; these tests
@@ -24,11 +25,11 @@ from mobaide.__main__ import (
     _run_pair_qr,
     _run_re_pair,
     _run_show_qr,
+    _run_show_trust_fp,
     main,
 )
 from mobaide.agent._env_writer import env_path_for_prefix
 from mobaide.agent.pairing_qr import (
-    PAIRING_QR_VERSION_ENV,
     PAIRING_WEB_ORIGIN_ENV,
     PendingPairing,
     compute_trust_key_fp,
@@ -40,7 +41,16 @@ from mobaide.agent.pairing_qr import (
 )
 from mobaide.agent.pairing_ws import PairingWsError
 from mobaide.agent.trust_store import record_manifest_trust
+from mobaide.agent.unlink import erase_link, is_unlinked
 from mobaide.agent.updater import InstallLayout
+from mobaide.secure_channel.store import (
+    AGENT_KEY_FILE,
+    DeviceList,
+    SecureSettings,
+    consume_pairing_secret,
+    load_agent_key,
+    secure_channel_dir,
+)
 
 _REAL_LOCAL_AGENT_HEALTH = _main._local_agent_health
 
@@ -49,11 +59,6 @@ _REAL_LOCAL_AGENT_HEALTH = _main._local_agent_health
 def _no_local_agent(monkeypatch):
     """No test may reach whatever agent really listens on this host's PORT."""
     monkeypatch.setattr(_main, "_local_agent_health", lambda _env_kv: None)
-
-
-@pytest.fixture(autouse=True)
-def _no_qr_version_from_the_host(monkeypatch):
-    monkeypatch.delenv(PAIRING_QR_VERSION_ENV, raising=False)
 
 
 def _shown_code(lines: list[str], payload: str) -> str:
@@ -360,8 +365,179 @@ class TestRunShowQr:
         assert rc == 0
         out = capsys.readouterr().out
         assert "Already paired" in out
+        # What the user wants is most often one more device.
+        assert "mobaide-agent devices add" in out
+        assert "mobaide-agent re-pair --fresh" in out
         assert "/pair#" not in out
-        assert "MOBA1|" not in out
+        assert "MOBA" not in out
+
+    def test_the_link_alone_carries_all_that_enrols_a_device(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        # A computer whose screen no camera can see: the user copies the link.
+        monkeypatch.delenv(PAIRING_WEB_ORIGIN_ENV, raising=False)
+        _seed_env(tmp_path, RELAY_SERVER_URL="wss://relay.test")
+        _seed_pending(tmp_path)
+
+        rc = _run_show_qr(_ns(prefix=str(tmp_path)))
+
+        assert rc == 0
+        lines = capsys.readouterr().out.split("\n")
+        link = next(line for line in lines if "/pair#" in line)
+        fragment = link.split("#", 1)[1]
+        code = parse_qr_payload_v2(
+            base64.urlsafe_b64decode(fragment + "=" * (-len(fragment) % 4)).decode()
+        )
+        directory = secure_channel_dir(tmp_path)
+        assert code.nonce == "show-qr-nonce"
+        assert code.agent_key == load_agent_key(directory).public_key.hex()
+        assert consume_pairing_secret(directory, code.pairing_secret) is True
+
+
+class TestBrowsersRefused:
+    """The printed link opens in a browser, which this computer would refuse."""
+
+    @pytest.mark.parametrize("refused", [True, False])
+    @pytest.mark.parametrize("command", ["show-qr", "pair-qr"])
+    def test_the_code_says_who_can_use_it(
+        self, tmp_path, capsys, monkeypatch, command, refused
+    ):
+        _seed_env(tmp_path, RELAY_SERVER_URL="wss://relay.test")
+        pub_b64 = _seed_trust_key(tmp_path)
+        _seed_pairing_key(tmp_path, monkeypatch)
+        monkeypatch.delenv("MOBAIDE_AGENT_TRUST_KEY", raising=False)
+        _seed_pending(tmp_path, trust_key_fp=compute_trust_key_fp(pub_b64))
+        SecureSettings(secure_channel_dir(tmp_path)).set_refuse_browsers(refused)
+
+        if command == "show-qr":
+            rc = _run_show_qr(_ns(prefix=str(tmp_path)))
+        else:
+            rc = _run_pair_qr(_ns(prefix=str(tmp_path), print=True))
+
+        assert rc == 0
+        assert ("Browsers are refused" in capsys.readouterr().out) is refused
+
+
+def _damage_agent_key(prefix: Path) -> None:
+    directory = secure_channel_dir(prefix)
+    directory.mkdir(parents=True)
+    (directory / AGENT_KEY_FILE).write_text("{not json", encoding="utf-8")
+
+
+class TestUnusableAgentKey:
+    """A code without the agent key would pair the computer with the account
+    but enrol no device, so no code is shown."""
+
+    def test_show_qr_shows_no_code_and_returns_8(self, tmp_path, capsys):
+        _seed_env(tmp_path, RELAY_SERVER_URL="wss://relay.test")
+        _seed_pending(tmp_path)
+        _damage_agent_key(tmp_path)
+
+        assert _run_show_qr(_ns(prefix=str(tmp_path))) == 8
+
+        shown = capsys.readouterr()
+        assert "MOBA" not in shown.out
+        assert "mobaide-agent key replace" in shown.err
+
+    def test_pair_qr_shows_no_code_and_returns_8(self, tmp_path, capsys, monkeypatch):
+        _seed_env(tmp_path, RELAY_SERVER_URL="wss://relay.test")
+        pub_b64 = _seed_trust_key(tmp_path)
+        _seed_pairing_key(tmp_path, monkeypatch)
+        monkeypatch.delenv("MOBAIDE_AGENT_TRUST_KEY", raising=False)
+        _seed_pending(tmp_path, trust_key_fp=compute_trust_key_fp(pub_b64))
+        _damage_agent_key(tmp_path)
+
+        assert _run_pair_qr(_ns(prefix=str(tmp_path), print=True)) == 8
+
+        shown = capsys.readouterr()
+        assert "MOBA" not in shown.out
+        assert "mobaide-agent key replace" in shown.err
+
+
+class TestUnlinkedAgent:
+    """The relay removed this agent from its account. The agent waits until a
+    person at the computer runs one of the commands that pair."""
+
+    @pytest.fixture
+    def unlinked(self, tmp_path) -> Path:
+        _seed_env(
+            tmp_path,
+            RELAY_SERVER_URL="wss://relay.test",
+            RELAY_AGENT_ID="agent-1",
+            RELAY_AGENT_TOKEN="token-1",
+        )
+        assert erase_link(tmp_path, "agent-1")
+        return tmp_path
+
+    def test_show_qr_lets_the_running_agent_pair_and_shows_its_code(
+        self, unlinked, capsys, monkeypatch
+    ):
+        _agent_reports(monkeypatch, {"status": "ok", "pairing_pending": True})
+
+        def agent_publishes(_seconds: float) -> None:
+            assert not is_unlinked(unlinked), "the agent still waits"
+            _seed_pending(unlinked)
+
+        monkeypatch.setattr(_main.time, "sleep", agent_publishes)
+
+        with _forbid_initiate():
+            rc = _run_show_qr(_ns(prefix=str(unlinked)))
+
+        assert rc == 0
+        assert "MOBA2|" in capsys.readouterr().out
+
+    def test_pair_qr_and_re_pair_end_the_wait_too(self, unlinked):
+        # No trust key: pair-qr stops before it asks the relay for anything.
+        assert _run_pair_qr(_ns(prefix=str(unlinked), print=True)) == 4
+        assert not is_unlinked(unlinked)
+
+        (unlinked / "run" / "unlinked").touch()
+        assert _run_re_pair(_ns(prefix=str(unlinked), no_restart=True)) == 0
+        assert not is_unlinked(unlinked)
+
+
+class TestRemovedPair:
+    """``mobaide-agent pair <CODE>``: the current apps still show it, so the
+    user must get a clear answer."""
+
+    @pytest.mark.parametrize("strict", [True, False], ids=["strict", "compatible"])
+    @pytest.mark.parametrize(
+        "arguments",
+        [["WDJB-MJHT"], ["WDJB-MJHT", "--yes", "--force", "--no-restart"], []],
+        ids=["code", "old options", "no code"],
+    )
+    def test_it_pairs_nothing_and_names_show_qr(
+        self, tmp_path, capsys, strict, arguments
+    ):
+        env_file = _seed_env(tmp_path, RELAY_SERVER_URL="wss://relay.test")
+        SecureSettings(secure_channel_dir(tmp_path)).set_strict_mode(strict)
+        env_before = env_file.read_bytes()
+        files_before = {path for path in tmp_path.rglob("*")}
+
+        with patch(
+            "socket.socket", side_effect=AssertionError("nothing goes to the relay")
+        ), pytest.raises(SystemExit) as exit_info:
+            main(["pair", *arguments, "--prefix", str(tmp_path)])
+
+        assert exit_info.value.code == 2
+        shown = capsys.readouterr()
+        assert "removed" in shown.err
+        assert "mobaide-agent show-qr" in shown.err
+        assert env_file.read_bytes() == env_before
+        assert {path for path in tmp_path.rglob("*")} == files_before
+
+
+class TestRunShowTrustFp:
+    def test_prints_the_pinned_fingerprint(self, tmp_path, capsys):
+        pub_b64 = _seed_trust_key(tmp_path)
+
+        rc = _run_show_trust_fp(argparse.Namespace(prefix=str(tmp_path)))
+
+        assert rc == 0
+        out = capsys.readouterr().out
+        # The whole point of the verb is comparing this against the app,
+        # so the digest has to be on its own first line.
+        assert out.splitlines()[0] == compute_trust_key_fp(pub_b64)
 
 
 class TestRunShowQrRequirePending:
@@ -477,7 +653,7 @@ class TestRunShowQrAsksTheRunningAgent:
 
         assert rc == 9
         captured = capsys.readouterr()
-        assert "MOBA1|" not in captured.out
+        assert "MOBA" not in captured.out
         assert "still paired" in captured.err
         assert "mobaide-agent re-pair" in captured.err
 
@@ -684,6 +860,26 @@ class TestRunRePair:
                 assert line == "RELAY_AGENT_TOKEN="
         # Relay URL is preserved — only the agent identity is dropped.
         assert "RELAY_SERVER_URL=wss://relay.test" in env_text
+
+    @pytest.mark.parametrize(("fresh", "kept"), [(False, 1), (True, 0)])
+    def test_only_a_new_agent_identity_drops_the_enrolled_devices(
+        self, tmp_path, fresh, kept
+    ):
+        _seed_env(
+            tmp_path,
+            RELAY_SERVER_URL="wss://relay.test",
+            RELAY_AGENT_ID="prior-agent",
+            RELAY_AGENT_TOKEN="prior-token",
+        )
+        devices = DeviceList(secure_channel_dir(tmp_path))
+        devices.enrol(
+            device_key="ab" * 32, name="Pixel 9", platform="android",
+            device_id="0f8fad5b-d9cb-469f-a165-70867728950e",
+        )
+
+        assert _run_re_pair(_ns(prefix=str(tmp_path), no_restart=True, fresh=fresh)) == 0
+
+        assert len(devices.all()) == kept
 
     def test_clears_pending_pairing_file(self, tmp_path):
         # Any cached pending nonce is dropped — the next show-qr must

@@ -25,38 +25,21 @@ class TestCreateAgent:
 
 
 class TestListAgents:
-    async def test_list_agents_returns_only_owned(self, client, app, api_auth_headers):
-        # Create an agent as admin
-        resp = await client.post(
-            "/api/agents",
-            json={"name": "admin-agent"},
-            headers=api_auth_headers,
-        )
-        assert resp.status_code == 201
-
-        # Create a second user and agent directly in DB
+    async def test_list_agents_returns_only_owned(
+        self, client, app, api_auth_headers, registered_agent
+    ):
         other_user = await app.state.db.create_user(
             email="other@test.local", password_hash="hash"
         )
         await app.state.db.register_agent("other-agent", other_user)
 
-        # Admin should only see their own agent
         resp = await client.get("/api/agents", headers=api_auth_headers)
-        agents = resp.json()
-        assert len(agents) == 1
-        assert agents[0]["name"] == "admin-agent"
+        assert [a["agent_id"] for a in resp.json()] == [registered_agent[0]]
 
 
 class TestReregisterAgent:
-    async def test_reregister_agent(self, client, api_auth_headers, app):
-        # Create agent
-        create_resp = await client.post(
-            "/api/agents",
-            json={"name": "agent"},
-            headers=api_auth_headers,
-        )
-        agent_id = create_resp.json()["agent_id"]
-        old_token = create_resp.json()["token"]
+    async def test_reregister_agent(self, client, api_auth_headers, app, registered_agent):
+        agent_id, old_token = registered_agent
 
         # Reregister
         resp = await client.post(
@@ -89,22 +72,12 @@ class TestReregisterAgent:
 
 
 class TestDeleteAgent:
-    async def test_delete_agent(self, client, api_auth_headers, app):
-        # Create agent
-        create_resp = await client.post(
-            "/api/agents",
-            json={"name": "doomed"},
-            headers=api_auth_headers,
-        )
-        agent_id = create_resp.json()["agent_id"]
-
-        # Delete
+    async def test_delete_agent(self, client, api_auth_headers, app, registered_agent):
+        agent_id, _ = registered_agent
         resp = await client.delete(
             f"/api/agents/{agent_id}", headers=api_auth_headers
         )
         assert resp.status_code == 204
-
-        # Verify deleted
         assert await app.state.db.get_agent(agent_id) is None
 
     async def test_delete_not_owner_returns_403(self, client, app, api_auth_headers):
@@ -119,7 +92,7 @@ class TestDeleteAgent:
         assert resp.status_code == 403
 
     async def test_delete_qr_paired_agent_returns_204(
-        self, client, app, api_auth_headers
+        self, client, app, api_auth_headers, registered_agent
     ):
         """End-to-end regression: an agent paired through the QR flow has a
         ``pairing_tokens`` row linked only via ``claimed_agent_id`` (the
@@ -128,13 +101,7 @@ class TestDeleteAgent:
         ``IntegrityError`` out of FastAPI's default handler and surfaced as
         HTTP 500 in the mobile UI.
         """
-        create_resp = await client.post(
-            "/api/agents",
-            json={"name": "qr-paired"},
-            headers=api_auth_headers,
-        )
-        agent_id = create_resp.json()["agent_id"]
-
+        agent_id, _ = registered_agent
         db = app.state.db
         raw_nonce, _ = await db.create_pairing_token(
             agent_id=None, ttl_seconds=300
@@ -173,19 +140,25 @@ class TestDeleteAgentUninstall:
 
         assert resp.status_code == 204
         assert await app.state.db.get_agent(agent_id) is None
-        assert await app.state.db.match_uninstall_request(agent_id, raw_token) is True
+        assert await app.state.db.match_uninstall_request(agent_id, raw_token, 8) is True
 
-    async def test_without_query_no_request_is_recorded(
+    async def test_without_query_only_a_v9_agent_gets_a_request(
         self, client, app, api_auth_headers, registered_agent
     ):
         agent_id, raw_token = registered_agent
+        await app.state.db.update_agent_handshake_info(agent_id, "1.0.0", 9)
 
         resp = await client.delete(
             f"/api/agents/{agent_id}", headers=api_auth_headers
         )
 
         assert resp.status_code == 204
-        assert await app.state.db.match_uninstall_request(agent_id, raw_token) is False
+        # It would delete itself from its host after a rollback to v8.
+        matches = [
+            await app.state.db.match_uninstall_request(agent_id, raw_token, version)
+            for version in (8, 9)
+        ]
+        assert matches == [False, True]
 
 
 class TestListAgentsSupportsUninstall:
@@ -208,14 +181,8 @@ class TestListAgentsSupportsUninstall:
 
 
 class TestGetMobileTokens:
-    async def test_get_mobile_tokens(self, client, api_auth_headers):
-        create_resp = await client.post(
-            "/api/agents",
-            json={"name": "agent"},
-            headers=api_auth_headers,
-        )
-        agent_id = create_resp.json()["agent_id"]
-
+    async def test_get_mobile_tokens(self, client, api_auth_headers, registered_agent):
+        agent_id, _ = registered_agent
         resp = await client.post(
             f"/api/agents/{agent_id}/token",
             json={

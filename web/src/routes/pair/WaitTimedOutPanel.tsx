@@ -8,7 +8,7 @@ interface WaitTimedOutPanelProps {
 }
 
 /**
- * What both pairing routes show when the 60 s wait runs out with the agent
+ * What the pairing screen shows when the 60 s wait runs out with the agent
  * still offline. A status, not an alert: the claim succeeded and the agent is
  * paired — the only open question is when its relay client connects.
  */

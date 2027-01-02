@@ -65,7 +65,7 @@ final class AgentAPITests: XCTestCase {
             _ = try await makeAPI(tokens: tokens).listSessions()
             XCTFail("expected APIError")
         } catch let error as APIError {
-            XCTAssertEqual(error, APIError(code: 401, errorBody: "still expired"))
+            XCTAssertEqual(error, APIError(code: 401, errorBody: #"{"detail":"Session expired"}"#))
         }
         XCTAssertEqual(StubURLProtocol.requests.count, 1)
         XCTAssertEqual(tokens.refreshedTokenCallCount, 0)
@@ -112,13 +112,13 @@ final class AgentAPITests: XCTestCase {
 
     func testWorkspaceNamePathSegmentEncoding() async throws {
         StubURLProtocol.enqueue(status: 200, body: #"{"name":"p","path":"/x"}"#)
-        _ = try await makeAPI().updateWorkspace(currentName: "My Workspace/α", update: WorkspaceUpdate(conda_env: "ml"))
+        _ = try await makeAPI().updateWorkspace(currentName: "My Workspace?α", update: WorkspaceUpdate(conda_env: "ml"))
 
         let request = try XCTUnwrap(StubURLProtocol.requests.first)
         XCTAssertEqual(request.httpMethod, "PUT")
         XCTAssertEqual(
             request.url?.absoluteString,
-            "http://agent.example.com/api/projects/My%20Workspace%2F%CE%B1"
+            "http://agent.example.com/api/projects/My%20Workspace%3F%CE%B1"
         )
     }
 
@@ -206,7 +206,7 @@ final class AgentAPITests: XCTestCase {
         let request = try XCTUnwrap(StubURLProtocol.requests.first)
         XCTAssertEqual(
             request.url?.absoluteString,
-            "http://agent.example.com/api/sessions/s1/git/diff?path=dir%2Fa%20b%2Bc%26d%23e.txt&scope=staged&context=25&orig_path=old%2Bname.txt"
+            "http://agent.example.com/api/sessions/s1/git/diff?context=25&orig_path=old%2Bname.txt&path=dir%2Fa%20b%2Bc%26d%23e.txt&scope=staged"
         )
         XCTAssertEqual(request.url?.query()?.components(separatedBy: "&").count, 4, "the encoded & must not split the path")
     }
@@ -218,7 +218,7 @@ final class AgentAPITests: XCTestCase {
         let request = try XCTUnwrap(StubURLProtocol.requests.first)
         XCTAssertEqual(
             request.url?.absoluteString,
-            "http://agent.example.com/api/sessions/s1/git/diff?path=a.txt&scope=untracked&context=3"
+            "http://agent.example.com/api/sessions/s1/git/diff?context=3&path=a.txt&scope=untracked"
         )
     }
 
@@ -279,13 +279,5 @@ final class AgentAPITests: XCTestCase {
         } catch {
             XCTFail("unexpected error \(error)")
         }
-    }
-
-    func testTrailingSlashBaseURLDoesNotDoubleSlashRoutes() async throws {
-        StubURLProtocol.enqueue(status: 200, body: "[]")
-        _ = try await makeAPI(base: "http://agent.example.com/").listSessions()
-
-        let request = try XCTUnwrap(StubURLProtocol.requests.first)
-        XCTAssertEqual(request.url?.absoluteString, "http://agent.example.com/api/sessions")
     }
 }

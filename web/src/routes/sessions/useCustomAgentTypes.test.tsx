@@ -6,14 +6,13 @@ import type { AgentCustomAgentTypes, CustomAgentType } from '../../api/customAge
 import type { AgentVersionInfo } from '../../protocol/dto/agentVersion';
 
 /**
- * Which list of custom agent types applies to a computer (PROTOCOL.md "Custom
- * agent types on the agent"): its own list when `/api/version` says
- * `custom_agent_types.local`, the account list otherwise.
+ * The custom agent types of a computer (PROTOCOL.md "Custom agent types on the
+ * agent"): its own list when `/api/version` says `custom_agent_types.local`,
+ * and no list otherwise.
  */
 const api = vi.hoisted(() => ({
   capabilities: null as AgentVersionInfo | null,
   agentReads: [] as string[],
-  accountReads: 0,
 }));
 
 vi.mock('../../api/agentCapabilities', () => ({
@@ -29,10 +28,6 @@ vi.mock('../../api/customAgentTypeRepository', async (importOriginal) => ({
     api.agentReads.push(agentId);
     return Promise.resolve({ types: [ON_COMPUTER] });
   },
-  listCustomAgentTypes: (): Promise<CustomAgentType[]> => {
-    api.accountReads += 1;
-    return Promise.resolve([ON_ACCOUNT]);
-  },
 }));
 
 const { useCustomAgentTypes } = await import('./useCustomAgentTypes');
@@ -45,7 +40,6 @@ const type = (id: string, name: string): CustomAgentType => ({
   updatedAt: '2026-12-01T10:00:00Z',
 });
 const ON_COMPUTER = type('aaaaaaaaaaaa', 'Local');
-const ON_ACCOUNT = type('bbbbbbbbbbbb', 'Account');
 
 const version = (customAgentTypes: unknown): AgentVersionInfo =>
   ({ capabilities: { custom_agent_types: customAgentTypes } }) as unknown as AgentVersionInfo;
@@ -59,13 +53,12 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   api.capabilities = null;
   api.agentReads = [];
-  api.accountReads = 0;
 });
 
 describe('useCustomAgentTypes', () => {
-  it("reads a computer's own list when the probe says so, and never the account list", async () => {
+  it("reads a computer's own list when the probe says so", async () => {
     const hook = renderHook(
-      () => useCustomAgentTypes('agent-1', { probe: { data: version({ local: true }), pending: false } }),
+      () => useCustomAgentTypes('agent-1', { probe: { data: version({ local: true }) } }),
       { wrapper },
     );
 
@@ -74,32 +67,29 @@ describe('useCustomAgentTypes', () => {
     });
     expect(hook.result.current.scope).toBe('agent');
     expect(api.agentReads).toEqual(['agent-1']);
-    expect(api.accountReads).toBe(0);
   });
 
   it.each([
-    ['an older agent', { data: version(undefined), pending: false }],
-    ['a capability that is not an explicit true', { data: version({ local: 'true' }), pending: false }],
-    ['a probe that failed', { data: undefined, pending: false }],
-  ])('keeps the account list for %s', async (_case, probe) => {
-    const hook = renderHook(() => useCustomAgentTypes('agent-1', { probe }), { wrapper });
-
+    ['an older agent', version(undefined)],
+    ['a capability that is not an explicit true', version({ local: 'true' })],
+  ])('has no list for %s, and says that it needs an update', async (_case, data) => {
+    const hook = renderHook(() => useCustomAgentTypes('agent-1', { probe: { data } }), { wrapper });
     await waitFor(() => {
-      expect(hook.result.current.types).toEqual([ON_ACCOUNT]);
+      expect(client.isFetching()).toBe(0);
     });
-    expect(hook.result.current.scope).toBe('account');
+
+    expect(hook.result.current).toEqual({ scope: 'updateNeeded', types: undefined });
     expect(api.agentReads).toEqual([]);
   });
 
-  it('reads no list while the probe is on its way', () => {
+  it('reads no list while the probe has no answer', () => {
     const hook = renderHook(
-      () => useCustomAgentTypes('agent-1', { probe: { data: undefined, pending: true } }),
+      () => useCustomAgentTypes('agent-1', { probe: { data: undefined } }),
       { wrapper },
     );
 
     expect(hook.result.current).toEqual({ scope: 'unknown', types: undefined });
     expect(api.agentReads).toEqual([]);
-    expect(api.accountReads).toBe(0);
   });
 
   it('probes by itself without a probe of the caller', async () => {
@@ -109,10 +99,18 @@ describe('useCustomAgentTypes', () => {
       expect(own.result.current.scope).toBe('agent');
     });
 
-    api.capabilities = null;
-    const failed = renderHook(() => useCustomAgentTypes('agent-2'), { wrapper });
+    api.capabilities = version(undefined);
+    const older = renderHook(() => useCustomAgentTypes('agent-2'), { wrapper });
     await waitFor(() => {
-      expect(failed.result.current.scope).toBe('account');
+      expect(older.result.current.scope).toBe('updateNeeded');
     });
+
+    // A probe that failed says nothing about the version of the computer.
+    api.capabilities = null;
+    const failed = renderHook(() => useCustomAgentTypes('agent-3'), { wrapper });
+    await waitFor(() => {
+      expect(client.isFetching()).toBe(0);
+    });
+    expect(failed.result.current).toEqual({ scope: 'unknown', types: undefined });
   });
 });

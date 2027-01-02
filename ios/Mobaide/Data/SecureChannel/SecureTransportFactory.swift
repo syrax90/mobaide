@@ -8,11 +8,10 @@ struct SecureDeviceIdentity: Sendable {
 
 /// The one place where the app opens a WebSocket to an agent.
 ///
-/// For an agent with a
-/// pinned key it opens the secure route and wraps the socket in a
-/// `SecureWebSocketConnection`; a caller cannot get a plaintext socket to
-/// that agent from here. For an agent with no pinned key the proto-v7 socket
-/// is returned unchanged. When the keys cannot be read, nothing is opened.
+/// For an agent with a pinned key it opens the secure route and wraps the
+/// socket in a `SecureWebSocketConnection`. For every other agent, and when
+/// the keys cannot be read, nothing is opened: a caller cannot get a plaintext
+/// socket to an agent from here.
 final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
     private struct Live: @unchecked Sendable {
         weak var connection: (any TerminableTransportConnection)?
@@ -32,8 +31,6 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
     private let live = OSAllocatedUnfairLock(initialState: [String: [Live]]())
     private let secureLive = OSAllocatedUnfairLock(initialState: [SecureLive]())
     private let keysWereUnreadable = OSAllocatedUnfairLock(initialState: false)
-    /// Shared with the HTTP calls of `AgentAPI` through `SecureRequestRouter`.
-    let strictMode: StrictModeGate
 
     init(
         plain: any WebSocketTransportFactory = NWWebSocketTransportFactory(),
@@ -51,7 +48,6 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
         self.timing = timing
         self.sleeper = sleeper
         self.now = now
-        self.strictMode = StrictModeGate(reporter: reporter, now: now, sleeper: sleeper)
     }
 
     func makeConnection(url: URL) -> any WebSocketTransportConnection {
@@ -61,7 +57,7 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
             return plain.makeConnection(url: url)
         case .malformed:
             // Not a route that this app knows. It could be an agent route in
-            // a shape that hides the agent, so it never gets a plaintext socket.
+            // a shape that hides the agent, so it never gets a plain socket.
             return RefusedTransportConnection(reason: "secure channel: unknown route")
         case .agent(let known):
             channel = known
@@ -69,19 +65,14 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
         let access = keyring.access(agentId: channel.agentId)
         noteKeys(access)
         switch access {
-        case .plaintext:
-            guard strictMode.hintsKnown else {
-                let connection = StrictHintWaitConnection(gate: strictMode) { self.makeConnection(url: url) }
-                remember(connection, agentId: channel.agentId)
-                return connection
-            }
-            guard strictMode.claimAttempt(agentId: channel.agentId) else {
-                return RefusedTransportConnection(reason: "secure channel: this computer accepts only encrypted devices")
-            }
-            let connection = StrictModeWatchedConnection(
-                inner: plain.makeConnection(url: url), agentId: channel.agentId, gate: strictMode
-            )
+        case .blocked(.notEnrolled), .blocked(.otherAccount):
+            // Only a pin ends these states, and the pin reroutes the connection.
+            let connection = AccessWaitConnection()
             remember(connection, agentId: channel.agentId)
+            // A pin that came before `remember` found no connection to reroute.
+            if case .secure = keyring.access(agentId: channel.agentId) {
+                rerouteConnections(agentId: channel.agentId)
+            }
             return connection
         case .blocked(let block):
             return RefusedTransportConnection(reason: "secure channel: \(block)")
@@ -91,9 +82,6 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
             // before any other connection to the agent opens.
             guard channel.purpose == .requests || keyring.heldApprovalTicket(agentId: channel.agentId) == nil else {
                 return RefusedTransportConnection(reason: "secure channel: approval ticket first")
-            }
-            guard let secureURL = RelayRouting.secureWebSocketURL(for: channel, replacing: url) else {
-                return RefusedTransportConnection(reason: "secure channel: no secure route")
             }
             let identity = device()
             let parameters = SecureConnectionParameters(
@@ -105,7 +93,7 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
                 deviceId: identity.id,
                 deviceName: identity.name
             )
-            return secureConnection(parameters, url: secureURL, reporter: reporter)
+            return secureConnection(parameters, url: url, reporter: reporter)
         }
     }
 
@@ -120,8 +108,8 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
         token: String,
         enrolment: (agentKey: Data, deviceKey: X25519KeyPair, pairingSecret: String)? = nil
     ) -> SecureWebSocketConnection? {
-        guard let urlString = RelayRouting.secureRequestsURLString(
-            relayServerURL: relayServerURL, agentId: agentId, token: token
+        guard let urlString = RelayRouting.agentWebSocketURLString(
+            relayServerURL: relayServerURL, channel: .init(agentId: agentId, purpose: .requests), token: token
         ), let url = URL(string: urlString) else { return nil }
         let identity = device()
         var parameters: SecureConnectionParameters
@@ -206,7 +194,7 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
         let unreadable: Bool
         switch access {
         case .blocked(.keysUnreadable): unreadable = true
-        case .plaintext, .secure: unreadable = false
+        case .secure, .blocked(.notEnrolled), .blocked(.otherAccount): unreadable = false
         case .blocked: return
         }
         let changed = keysWereUnreadable.withLock { was -> Bool in
@@ -248,6 +236,29 @@ private struct TicketOutcomeReporter: SecureChannelReporting {
             break
         }
         inner?.report(report)
+    }
+}
+
+/// The connection to a computer that this device has no access to: it opens
+/// nothing and tells its owner nothing until `terminate` ends it, when a pin
+/// came. So no owner retries in a loop, and each one connects after the pin.
+final class AccessWaitConnection: TerminableTransportConnection, Sendable {
+    let events: AsyncStream<WebSocketTransportEvent>
+    private let sink: AsyncStream<WebSocketTransportEvent>.Continuation
+
+    init() {
+        (events, sink) = AsyncStream.makeStream(of: WebSocketTransportEvent.self)
+    }
+
+    func start() {}
+    func send(text: String) async -> Bool { false }
+    func send(binary: Data) async -> Bool { false }
+    func close(code: UInt16, reason: String) { sink.finish() }
+    func cancel() { sink.finish() }
+
+    func terminate(code: UInt16) {
+        sink.yield(.closed(code: code, reason: ""))
+        sink.finish()
     }
 }
 

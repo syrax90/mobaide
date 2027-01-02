@@ -19,7 +19,6 @@ from central_server.relay.envelope import (
     CH_SESSION_IO,
     CH_SESSIONS_LIST,
     PROTOCOL_VERSION,
-    SECURE_CHANNEL_MIN_PROTOCOL_VERSION,
     decode,
     encode,
 )
@@ -349,48 +348,6 @@ class TestPlaintextStreamsNotice:
             _plaintext_streams(events=1, sessions={"s1": 1}),
             {"type": "mobile_session_attach", "session_id": "s1"},
         ]
-
-    async def test_an_agent_from_before_proto_v8_gets_no_counts(
-        self, app, registered_agent
-    ):
-        """It has no handler for the notice, and it sends every stream anyway.
-        The attach must still reach it."""
-        from central_server.relay.routing import MobileClient
-
-        agent_id, raw_token = registered_agent
-        routing = app.state.routing
-        for channel_key in ("session_io:s1", "events"):
-            routing.register_mobile(
-                agent_id, channel_key,
-                MobileClient(device_id="dev-1", websocket=_mock_agent_ws()),
-            )
-
-        tc = TestClient(app)
-        with tc.websocket_connect("/ws/agent-tunnel") as ws:
-            ws.send_text(json.dumps({
-                "type": "auth",
-                "agent_id": agent_id,
-                "token": raw_token,
-                "protocol_version": SECURE_CHANNEL_MIN_PROTOCOL_VERSION - 1,
-            }))
-            assert json.loads(ws.receive_text())["type"] == "auth_ok"
-
-            def next_notice() -> dict:
-                while True:
-                    channel, _sid, payload = decode(ws.receive_bytes())
-                    if channel != CH_CONTROL:
-                        continue
-                    msg = json.loads(payload)
-                    if msg["type"] != "ping":
-                        return msg
-
-            on_the_new_tunnel = next_notice()
-            access = await _mobile_access_token(app, agent_id)
-            with tc.websocket_connect(f"/relay/ws/events/{agent_id}?token={access}"):
-                on_a_join = next_notice()
-
-        assert on_the_new_tunnel == {"type": "mobile_session_attach", "session_id": "s1"}
-        assert on_a_join == {"type": "request_events_snapshot"}
 
 
 class TestSendSessionLifecycleHelper:

@@ -3,8 +3,7 @@ import { agentApiPath, isValidAgentId, isValidSessionId, isValidUserId } from '.
 
 /**
  * An ID that fails its rule opens nothing and pins nothing, and a request that
- * is not exactly an agent API call is refused. Neither may ever be read as
- * "not an agent call", because that reading selects the plaintext route.
+ * is not exactly an agent API call is refused.
  */
 describe('agentApiPath', () => {
   it('gives the decoded API path of a call to this agent', () => {

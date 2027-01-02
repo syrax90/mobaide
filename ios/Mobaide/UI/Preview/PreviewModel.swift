@@ -49,7 +49,6 @@ final class PreviewModel {
     private(set) var openingPort: Int?
     private(set) var stoppingGrant: String?
     var error: String?
-    private var refusedUnencrypted = false
     var portError: String?
     var link: PendingLink?
     var sheetOpen = false
@@ -58,31 +57,45 @@ final class PreviewModel {
     let sessionId: String
     @ObservationIgnored private let repository: PreviewRepository
     @ObservationIgnored private let agentId: String?
+    @ObservationIgnored private let accessBlocked: @MainActor () -> Bool
     @ObservationIgnored private var probe: Task<Void, Never>?
 
-    init(repository: PreviewRepository, agentId: String?, sessionId: String) {
+    init(
+        repository: PreviewRepository,
+        agentId: String?,
+        sessionId: String,
+        accessBlocked: @escaping @MainActor () -> Bool
+    ) {
         self.repository = repository
         self.agentId = agentId
         self.sessionId = sessionId
+        self.accessBlocked = accessBlocked
     }
 
     convenience init(container: AppContainer, sessionId: String) {
+        let access = container.secureChannelStatus
+        let agentId = container.tokenStore.getAgentId()
         self.init(
             repository: container.previewRepository,
-            agentId: container.tokenStore.getAgentId(),
-            sessionId: sessionId
+            agentId: agentId,
+            sessionId: sessionId,
+            accessBlocked: {
+                guard access.isReady, let agentId else { return false }
+                return access.isBlocked(agentId)
+            }
         )
     }
 
-    /// `error` is the computer's refusal of a device that is not encrypted: the way out is to secure this one.
-    var secureFirst: Bool { error != nil && refusedUnencrypted }
+    /// This device has no access to the computer: nothing is asked or offered
+    /// here, and the notice of the session screen says why.
+    var blocked: Bool { accessBlocked() }
 
     /// The relay offers previews: the session's `⋯` menu shows "Preview…".
-    var menuVisible: Bool { relay == true }
+    var menuVisible: Bool { relay == true && !blocked }
 
     /// Chat links to a loopback port offer "Open preview".
     var linksOffered: Bool {
-        relay == true && agent == .yes && repository.state?.reason != PreviewsResponse.reasonStrictMode
+        menuVisible && agent == .yes && repository.state?.reason != PreviewsResponse.reasonStrictMode
     }
 
     var content: Content {
@@ -105,9 +118,10 @@ final class PreviewModel {
     }
 
     /// Asks the relay and the agent again until both offer everything; the
-    /// screen calls it each time it comes on screen. One at a time.
+    /// screen calls it each time it comes on screen, and when this device gets
+    /// access to the computer. One at a time.
     func refresh() async {
-        guard agentId != nil, !(relay == true && agent == .yes && strictOptIn) else { return }
+        guard agentId != nil, !blocked, !(relay == true && agent == .yes && strictOptIn) else { return }
         if let probe { return await probe.value }
         let task = Task { @MainActor in
             defer { self.probe = nil }
@@ -196,10 +210,7 @@ final class PreviewModel {
             do {
                 try await repository.stop(grantId: grant.id)
             } catch {
-                refusedUnencrypted = PreviewCopy.isSecureFirst(error)
-                self.error = refusedUnencrypted
-                    ? PreviewCopy.secureFirst
-                    : PreviewCopy.stopErrorText(error, port: grant.port)
+                if !blocked { self.error = PreviewCopy.stopErrorText(error, port: grant.port) }
             }
             stoppingGrant = nil
             await loadList()
@@ -226,7 +237,10 @@ final class PreviewModel {
     }
 
     private func fail(_ error: Error, port: Int) {
-        refusedUnencrypted = PreviewCopy.isSecureFirst(error)
+        guard !blocked else {
+            link = nil
+            return
+        }
         self.error = PreviewCopy.errorText(error, port: port)
     }
 

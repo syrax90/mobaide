@@ -8,7 +8,8 @@ import Foundation
 /// A version 2 code adds the secure channel steps: `securing` while the device
 /// enrols with the computer, `confirmingKeyReplacement` when a different key is
 /// already pinned for it, `secured` after an enrolment code, and `notSecured`
-/// when the pairing worked and the enrolment did not.
+/// when the pairing worked and the enrolment did not. `waysIn` is false when
+/// no approval and no code can help, as for a computer that is too old.
 enum QrPairingState: Equatable, Sendable {
     case idle
     case confirming(ParsedQrPairingPayload)
@@ -21,7 +22,7 @@ enum QrPairingState: Equatable, Sendable {
     )
     case success(agentId: String, friendlyName: String)
     case secured(friendlyName: String)
-    case notSecured(friendlyName: String, message: String)
+    case notSecured(friendlyName: String, message: String, waysIn: Bool)
     case error(String)
 
     /// A non-idle state has an in-flight pairing flow to present.

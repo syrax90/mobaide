@@ -27,6 +27,44 @@ afterEach(() => {
 
 const openStore = (): SecureChannelKeyStore => new SecureChannelKeyStore(profile);
 
+const openDatabase = (): Promise<IDBDatabase> =>
+  new Promise((resolve, reject) => {
+    const request = profile.open('mobaide-secure-channel');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error('open failed'));
+  });
+
+/** Every entry of the profile, as its key and its value. */
+async function storedEntries(): Promise<[IDBValidKey, Record<string, unknown>][]> {
+  const db = await openDatabase();
+  const cursor = db.transaction('keys', 'readonly').objectStore('keys').openCursor();
+  const entries: [IDBValidKey, Record<string, unknown>][] = [];
+  await new Promise<void>((resolve, reject) => {
+    cursor.onerror = () => reject(cursor.error ?? new Error('read failed'));
+    cursor.onsuccess = () => {
+      if (cursor.result === null) return resolve();
+      entries.push([cursor.result.key, cursor.result.value as Record<string, unknown>]);
+      cursor.result.continue();
+    };
+  });
+  db.close();
+  return entries;
+}
+
+/**
+ * From now on a stored value that holds a key of these algorithms comes back
+ * as null: WebKit bug 312279 does this to X25519 keys.
+ */
+function readBackAsNull(...algorithms: string[]): void {
+  const clone = structuredClone;
+  const holdsKey = (value: unknown): boolean => {
+    if (value instanceof CryptoKey) return algorithms.includes(value.algorithm.name);
+    if (typeof value !== 'object' || value === null || ArrayBuffer.isView(value)) return false;
+    return Object.values(value).some(holdsKey);
+  };
+  vi.stubGlobal('structuredClone', (value: unknown) => (holdsKey(value) ? null : clone(value)));
+}
+
 const agentKey = async (): Promise<Bytes> => (await generateKeyPair()).publicKey;
 
 /** Two key pairs hold the same private key when they agree on the same secret with one peer. */
@@ -65,6 +103,33 @@ describe('SecureChannelKeyStore', () => {
     if (stored === null) throw new Error('the device key is not stored');
     await expect(crypto.subtle.exportKey('pkcs8', stored.privateKey)).rejects.toThrow();
     await expect(crypto.subtle.exportKey('jwk', stored.privateKey)).rejects.toThrow();
+    // The key itself, with no encrypted copy, and no trial entry stays.
+    const entries = await storedEntries();
+    expect(entries.map(([key]) => key)).toEqual([[USER, 'device']]);
+    expect(Object.keys(entries[0]?.[1] ?? {}).sort()).toEqual(['privateKey', 'publicKey']);
+  });
+
+  it('stores the device key encrypted where a stored X25519 key reads back as null, and it works after a reload', async () => {
+    readBackAsNull('X25519');
+
+    const created = await openStore().getOrCreateDeviceKey(USER);
+    const reloaded = await openStore().getOrCreateDeviceKey(USER);
+
+    const peer = await generateKeyPair();
+    expect(reloaded.publicKey).toEqual(created.publicKey);
+    // The peer knows only the public key, so the private key belongs to it.
+    expect(await sharedSecret(reloaded, peer)).toEqual(await sharedSecret(peer, reloaded));
+    expect(reloaded.privateKey.extractable).toBe(false);
+    const entries = await storedEntries();
+    expect(entries.map(([key]) => key)).toEqual([[USER, 'device']]);
+    expect(entries[0]?.[1]).toMatchObject({ wrapped: { wrappingKey: { extractable: false } } });
+  });
+
+  it('gives no device key when no stored form of it can be read back', async () => {
+    readBackAsNull('X25519', 'AES-GCM');
+
+    await expect(openStore().getOrCreateDeviceKey(USER)).rejects.toBeInstanceOf(KeyStoreError);
+    await expect(openStore().getOrCreateDeviceKey(USER)).rejects.toBeInstanceOf(KeyStoreError);
   });
 
   it('ends with one device key when two tabs ask at the same time', async () => {
@@ -103,17 +168,16 @@ describe('SecureChannelKeyStore', () => {
     expect(await openStore().pinnedAgentKey(USER, 'agent-1')).toEqual(other);
   });
 
-  it('reports a stored value that is not valid and never replaces it', async () => {
+  it.each([
+    ['text', 'not a key'],
+    ['an entry with no private key', { privateKey: null, publicKey: new Uint8Array(32) }],
+  ])('reports a stored device key that is %s and never replaces it', async (_name, stored) => {
     const store = openStore();
     await store.getOrCreateDeviceKey(USER);
     await store.pinAgentKey(USER, 'agent-1', await agentKey());
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = profile.open('mobaide-secure-channel');
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error ?? new Error('open failed'));
-    });
+    const db = await openDatabase();
     const broken = db.transaction('keys', 'readwrite');
-    broken.objectStore('keys').put('not a key', [USER, 'device']);
+    broken.objectStore('keys').put(stored, [USER, 'device']);
     broken.objectStore('keys').put('not a key', [USER, 'agent', 'agent-1']);
     await new Promise<void>((resolve) => {
       broken.oncomplete = () => resolve();

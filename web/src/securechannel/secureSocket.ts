@@ -387,9 +387,13 @@ export class SecureSocket implements WebSocketLike {
       this.failRecord();
       return;
     }
-    this.clearStepTimer();
     const { ok, error, reason } = result as { ok?: unknown; error?: unknown; reason?: unknown };
-    if (ok === true) {
+    if (typeof ok !== 'boolean') {
+      this.failRecord();
+      return;
+    }
+    this.clearStepTimer();
+    if (ok) {
       this.phase = 'open';
       this.options.onOutcome?.({ kind: 'opened' });
       isolate(() => this.onopen?.());

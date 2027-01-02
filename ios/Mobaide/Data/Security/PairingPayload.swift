@@ -125,6 +125,17 @@ enum PairingPayload {
         return String(data: data, encoding: .utf8)
     }
 
+    /// When a pairing code ends, in the words of the web client. The code is
+    /// still valid here.
+    static func expiresIn(_ expUnix: Int64, now: Date) -> String {
+        let minutes = max(0, expUnix - Int64(now.timeIntervalSince1970)) / 60
+        switch minutes {
+        case 0: return "in under a minute"
+        case 1: return "in 1 minute"
+        default: return "in \(minutes) minutes"
+        }
+    }
+
     static func isBlank(_ value: String) -> Bool {
         value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }

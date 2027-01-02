@@ -3,7 +3,6 @@ import { useQueryClient } from '@tanstack/react-query';
 import { isAuthenticated } from '../auth/authState';
 import { useSessionStore } from '../auth/sessionStore';
 import { watchAgentListForOrders } from '../securechannel/orderQueueWatcher';
-import { watchAgentListForStrictHints } from '../securechannel/strictMode';
 import { startUserEvents, stopAllRealtime } from './channelRegistry';
 import { observeResume } from './resumeOnFocus';
 import { observeTabVisibility } from './tabVisibility';
@@ -55,12 +54,6 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!authenticated || userId === null) return;
     return watchAgentListForOrders(queryClient);
-  }, [authenticated, userId, queryClient]);
-
-  // The list hint of strict mode holds back plaintext tries on every page.
-  useEffect(() => {
-    if (!authenticated || userId === null) return;
-    return watchAgentListForStrictHints(queryClient);
   }, [authenticated, userId, queryClient]);
 
   return <>{children}</>;

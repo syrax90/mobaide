@@ -37,8 +37,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.rememberDrawerState
-import com.mobaide.app.ui.securechannel.reconnectingText
-import com.mobaide.app.ui.securechannel.strictModeBlocks
+import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
+import com.mobaide.app.ui.securechannel.OnAccessRestored
 import com.mobaide.app.ui.theme.pixel
 import com.mobaide.app.ui.theme.PxDarkRule
 import com.mobaide.app.ui.theme.PxDarkSurface
@@ -90,6 +90,7 @@ import com.mobaide.app.ui.chat.openExternalLink
 import com.mobaide.app.ui.preview.PreviewHost
 import com.mobaide.app.ui.preview.PreviewMenuItem
 import com.mobaide.app.ui.preview.PreviewViewModel
+import com.mobaide.app.ui.preview.rememberPreviewState
 import com.mobaide.app.ui.theme.ChromeFontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -141,11 +142,10 @@ fun TerminalScreen(
     /** Shown under the connection pill while the stream is not live: the steps of a computer that refuses this device. */
     connectionNotice: @Composable () -> Unit = {},
     onOpenAgentSettings: () -> Unit = {},
-    onGetApproval: () -> Unit = {},
     previewViewModel: PreviewViewModel = hiltViewModel(),
 ) {
     val sessionState by viewModel.sessionState.collectAsStateWithLifecycle()
-    val previewState by previewViewModel.uiState.collectAsStateWithLifecycle()
+    val previewState = rememberPreviewState(previewViewModel)
     val sessionCwd by viewModel.sessionCwd.collectAsStateWithLifecycle()
     val sessionWorkspaceName by viewModel.sessionWorkspaceName.collectAsStateWithLifecycle()
     val gitCommitAvailable by viewModel.gitCommitAvailable.collectAsStateWithLifecycle()
@@ -194,6 +194,10 @@ fun TerminalScreen(
 
     LaunchedEffect(viewModel) {
         viewModel.sessionEnded.collect { onSessionEnded() }
+    }
+    OnAccessRestored {
+        viewModel.onAccessRestored()
+        voiceViewModel.onAccessRestored()
     }
 
     val voice = rememberVoiceComposerSlots(
@@ -629,7 +633,6 @@ fun TerminalScreen(
         state = previewState,
         viewModel = previewViewModel,
         onOpenAgentSettings = onOpenAgentSettings,
-        onGetApproval = onGetApproval,
         onOpenExternalLink = { url -> openExternalLink(context, url) },
     )
 
@@ -681,12 +684,12 @@ private fun JumpToBottomFab(
 }
 
 @Composable
-private fun ConnectionOverlay(state: ConnectionState, notice: @Composable () -> Unit = {}) {
+internal fun ConnectionOverlay(state: ConnectionState, notice: @Composable () -> Unit = {}) {
     // Composed while live too: the dialogs of an enrolment that the notice
     // started must outlive the reconnect that the new pin starts. The notice
     // draws nothing then, and the pill is not drawn.
     val label = when (state) {
-        ConnectionState.Reconnecting -> reconnectingText()
+        ConnectionState.Reconnecting -> "Reconnecting…"
         ConnectionState.ReplayingBuffer -> "Replaying buffer\u2026"
         // Rarely on screen: returning to the terminal resumes the stream in the
         // same pass that recomposes this. It exists so the state is honest for
@@ -704,7 +707,7 @@ private fun ConnectionOverlay(state: ConnectionState, notice: @Composable () -> 
     ) {
         // Floats over the always-dark terminal grid, so it hardcodes the dark
         // tokens instead of following the app theme.
-        if (label != null && !strictModeBlocks()) {
+        if (label != null && LocalSecureChannelBlock.current == null) {
             Box(
                 modifier = Modifier
                     .background(PxDarkSurface)

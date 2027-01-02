@@ -33,7 +33,6 @@ import {
 import {
   agentOrderUpdatedSchema,
   customAgentTypeSchema,
-  customTypeDeletedSchema,
   firstAgentPairedSchema,
   sessionModeOrderSchema,
   templateDeletedSchema,
@@ -77,7 +76,6 @@ const REGISTRY: Readonly<Record<string, z.ZodType>> = {
   TemplateDto: templateSchema,
   TemplateDeletedPayload: templateDeletedSchema,
   CustomAgentTypeDto: customAgentTypeSchema,
-  CustomTypeDeletedPayload: customTypeDeletedSchema,
   FirstAgentPairedPayload: firstAgentPairedSchema,
   SessionModeOrderDto: sessionModeOrderSchema,
   VoiceStatusResponse: voiceStatusSchema,

@@ -120,6 +120,25 @@ class GitViewModelTest {
         assertTrue(vm.uiState.value.items.isEmpty())
     }
 
+    @Test
+    fun reloadAll_afterTheComputerAcceptsThisDevice_readsTheListAndTheCapabilities() = runTest {
+        val refused = ApiException(503, """{"detail":"This computer accepts only encrypted devices."}""")
+        val f = newFixture()
+        coEvery { f.repo.listGitItems("alpha") } throws refused
+        coEvery { f.repo.gitCapabilities() } throws refused
+        advanceUntilIdle()
+        assertNotNull(f.vm.uiState.value.errorMessage)
+
+        coEvery { f.repo.listGitItems("alpha") } returns listOf(branchOnly("main", isCurrent = true))
+        coEvery { f.repo.gitCapabilities() } returns GitCapabilities.NONE.copy(branches = true)
+        f.vm.reloadAll()
+        advanceUntilIdle()
+
+        assertEquals(listOf("main"), f.vm.uiState.value.items.map { it.branch })
+        assertTrue(f.vm.uiState.value.branchesEnabled)
+        assertNull(f.vm.uiState.value.errorMessage)
+    }
+
     // MARK: - Selection
 
     @Test

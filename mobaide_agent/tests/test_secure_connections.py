@@ -85,6 +85,8 @@ class _Agent:
         self.opened: dict[str, SecureConnection] = {}
         self.enrolled: list = []
         self.refuse_open = False
+        # Set: the tunnel takes no frame, like a socket whose peer reads nothing.
+        self.tunnel_stuck = False
         self.now = 0.0
         self.wall = 1_700_000_000.0
         self.connections = SecureConnections(
@@ -102,6 +104,8 @@ class _Agent:
         )
 
     async def _send_frame(self, connection_id: str, data: bytes) -> None:
+        if self.tunnel_stuck:
+            await asyncio.Event().wait()
         self.frames[connection_id].put_nowait(data)
 
     async def _request_close(self, connection_id: str, code: int) -> None:
@@ -462,6 +466,18 @@ class TestTimeLimits:
 
         assert await agent.close_request() == ("c1", 4020)
 
+    async def test_a_second_message_that_the_tunnel_does_not_take_in_time_closes_with_4020(
+        self, agent
+    ):
+        agent = agent(Timings(handshake_timeout=0.01))
+        agent.tunnel_stuck = True
+        device = _Device(agent, "c1")
+        agent.connections.handle_open(device.notice())
+
+        agent.connections.handle_frame("c1", device.message_1()[1])
+
+        assert await agent.close_request() == ("c1", 4020)
+
     async def test_a_replayed_first_message_with_no_open_request_closes_with_4027(
         self, agent
     ):
@@ -473,6 +489,28 @@ class TestTimeLimits:
 
         assert await agent.close_request() == ("c1", 4027)
         assert agent.handlers == {}
+
+    @pytest.mark.parametrize(
+        "slept", [60.0, 12.0], ids=["a long sleep", "a short sleep, longer than the limit"]
+    )
+    async def test_an_open_request_that_waited_over_a_sleep_of_the_computer_has_no_effect(
+        self, agent, slept
+    ):
+        agent = agent()
+        secret = new_pairing_secret(agent.directory, expires_at_unix=2**40).hex()
+        device = _Device(agent, "c1")
+        await device.handshake()
+        await _settle()
+
+        # The monotonic clock stood still.
+        agent.wall += slept
+        device.send(json.dumps({"device_id": DEVICE_ID, "pairing_secret": secret}).encode())
+
+        assert await agent.close_request() == ("c1", 4027)
+        assert agent.devices.all() == []
+        assert agent.handlers == {}
+        assert agent.frames["c1"].empty()
+        assert consume_pairing_secret(agent.directory, secret) is True
 
     async def test_a_record_that_stays_unconfirmed_closes_with_4027(self, agent):
         agent = agent(Timings(tick=0.01))
@@ -517,6 +555,66 @@ class TestTimeLimits:
 
         assert await agent.close_request() == ("c1", 4027)
         assert handler.messages.empty()
+
+    async def test_a_record_that_arrives_between_the_look_of_the_timer_and_the_close_has_no_effect(
+        self, agent
+    ):
+        agent = agent(Timings(tick=0.01))
+        device = _Device(agent, "c1")
+        agent.enrol(device.key)
+        handler = await device.connect()
+
+        def the_timer_looks() -> float:
+            # The reader wakes for this record before the close runs, and its
+            # own look at the clocks shows no new sleep.
+            agent.connections.wall_clock = lambda: agent.wall
+            device.send(b"held back by the relay")
+            return agent.wall
+
+        agent.wall += 60.0
+        agent.connections.wall_clock = the_timer_looks
+
+        assert await agent.close_request() == ("c1", 4027)
+        assert handler.messages.empty()
+
+    async def test_short_sleeps_add_up_to_the_limit_of_an_unconfirmed_record(self, agent):
+        # The default 5 s tick does not come round here: each record makes the
+        # connection look at the clocks. The monotonic clock stands still.
+        agent = agent()
+        device = _Device(agent, "c1")
+        agent.enrol(device.key)
+        handler = await device.connect()
+
+        for _ in range(4):
+            agent.wall += 20.0
+            device.send(b"in time")
+            assert await asyncio.wait_for(handler.messages.get(), _WAIT) == b"in time"
+        agent.wall += 20.0
+        device.send(b"too late")
+
+        assert await agent.close_request() == ("c1", 4027)
+        assert handler.messages.empty()
+
+    async def test_clocks_that_move_in_coarse_steps_do_not_count_as_a_sleep(self, agent):
+        # Both clocks move by 16 ms, each at its own moment. The timer looks at
+        # them in each pass of the event loop.
+        agent = agent(Timings(tick=0))
+        device = _Device(agent, "c1")
+        agent.enrol(device.key)
+        handler = await device.connect()
+        started = agent.wall
+
+        for passes in range(10_000):
+            agent.now = passes // 2 * 0.016
+            agent.wall = started + (passes + 1) // 2 * 0.016
+            await asyncio.sleep(0)
+
+        # 80 seconds of the 90 for a record that is not confirmed.
+        device.send(b"in time")
+        assert await asyncio.wait_for(handler.messages.get(), _WAIT) == b"in time"
+        assert agent.closes.empty()
+        agent.now, agent.wall = agent.now + 11.0, agent.wall + 11.0
+        assert await agent.close_request() == ("c1", 4027)
 
     async def test_a_device_that_confirms_its_records_stays_open(self, agent):
         agent = agent(Timings(tick=0.01))
@@ -761,6 +859,49 @@ class TestLimits:
 
         assert await agent.close_request() == ("c1", 4025)
         assert handler.stopped.is_set()
+
+    async def test_a_connection_that_is_not_open_yet_keeps_16_waiting_frames(self, agent):
+        agent = agent()
+        within, over = _Device(agent, "c1"), _Device(agent, "c2")
+        agent.enrol(within.key)
+        agent.enrol(over.key)
+        await within.handshake()
+        await over.handshake()
+
+        # A device can send messages directly after its open request.
+        for device, messages in ((within, 15), (over, 16)):
+            device.send(json.dumps({"device_id": DEVICE_ID}).encode())
+            for number in range(messages):
+                device.send(bytes([number]))
+
+        assert await agent.close_request() == ("c2", 4025)
+        await _settle()
+        handler = agent.handlers["c1"]
+        assert [handler.messages.get_nowait() for _ in range(15)] == [
+            bytes([number]) for number in range(15)
+        ]
+        assert agent.closes.empty()
+
+    @pytest.mark.parametrize(
+        ("after_message_1", "code"),
+        [(False, 4020), (True, 4021)],
+        ids=["before message 1", "after message 1"],
+    )
+    async def test_a_frame_over_65535_bytes_ends_a_connection_that_is_not_open_at_once(
+        self, agent, after_message_1, code
+    ):
+        agent = agent()
+        agent.tunnel_stuck = True
+        device = _Device(agent, "c1")
+        agent.connections.handle_open(device.notice())
+        if after_message_1:
+            agent.connections.handle_frame("c1", device.message_1()[1])
+            await _settle()
+
+        # The connection waits for the tunnel, so it reads no frame now.
+        agent.connections.handle_frame("c1", bytes(65_536))
+
+        assert await agent.close_request() == ("c1", code)
 
 
 class TestClose:
@@ -1342,12 +1483,12 @@ class TestDeviceListNotice:
         while len(looks) == seen:
             await asyncio.sleep(0.01)
 
-        SecureSettings(agent.directory).set_strict_mode(True)
-        strict = json.loads(await asyncio.wait_for(events.receive(), _WAIT))
         SecureSettings(agent.directory).set_strict_mode(False)
         compatible = json.loads(await asyncio.wait_for(events.receive(), _WAIT))
+        SecureSettings(agent.directory).set_strict_mode(True)
+        strict = json.loads(await asyncio.wait_for(events.receive(), _WAIT))
 
-        assert strict["type"] == "secure_devices.changed"
-        assert (strict["payload"]["strict_mode"], compatible["payload"]["strict_mode"]) == (
-            True, False,
+        assert compatible["type"] == "secure_devices.changed"
+        assert (compatible["payload"]["strict_mode"], strict["payload"]["strict_mode"]) == (
+            False, True,
         )

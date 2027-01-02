@@ -2,10 +2,9 @@
  * The four realtime channels, wired to WEB-03's credential seams.
  *
  * The SPA is same-origin with the relay (WEB-02), so every URL is built from
- * `window.location.origin`. The axis split is the one the fixtures encode:
- * agent channels go through the relay path rewrite, while the user-events
- * channel is built in `direct` mode *against the same origin* and is therefore
- * never rewritten.
+ * `window.location.origin`. The user-events channel ends at the relay. The
+ * three agent channels take the secure channel, and an agent that this device
+ * is not enrolled with gets no connection at all (`agentChannelTarget`).
  *
  * Tokens are resolved per connect attempt, inside `buildUrl`, because a WS URL
  * carries its credential in the query string and cannot be re-authenticated
@@ -23,13 +22,7 @@ import {
   encodeTerminalFrame,
   type TerminalOutboundFrame,
 } from '../protocol/terminalCodec';
-import { WS_CLOSE } from '../protocol/closeCodes';
 import { onAgentSecurityChange } from '../securechannel/runtime';
-import {
-  notePlaintextAnswer,
-  noteStrictRefusal,
-  onStrictHintChange,
-} from '../securechannel/strictMode';
 import { Purpose } from '../securechannel/secureChannel';
 import { agentChannelTarget } from '../securechannel/secureConnect';
 import { useConnectionStore } from './connectionStore';
@@ -68,41 +61,12 @@ type ChannelOverrides = Partial<
   Pick<WebSocketChannelOptions, 'socketFactory' | 'scheduler' | 'random'>
 >;
 
-/**
- * Connect again when the route of this agent changed between plaintext and
- * secure, or when the list hint of strict mode changed for it.
- */
+/** Connect again when this device enrolled with the agent, or its keys changed. */
 function agentResumeSignal(agentId: string): (listener: () => void) => () => void {
-  return (listener) => {
-    const stopSecurity = onAgentSecurityChange((changed) => {
+  return (listener) =>
+    onAgentSecurityChange((changed) => {
       if (changed === null || changed === agentId) listener();
     });
-    const stopHint = onStrictHintChange((changed) => {
-      if (changed === agentId) listener();
-    });
-    return () => {
-      stopSecurity();
-      stopHint();
-    };
-  };
-}
-
-/**
- * PROTOCOL.md "Secure channel strict mode": `4026` says that the agent takes
- * only secure connections. Not an auth failure: the channel keeps its token
- * and reconnects, and `agentChannelTarget` spaces the plaintext tries.
- */
-function agentCloseHook(agentId: string): (code: number) => void {
-  return (code) => {
-    if (code === WS_CLOSE.secureChannelRequired) noteStrictRefusal(agentId);
-  };
-}
-
-/** Traffic from the agent proves that it is not in strict mode now. */
-function watchAgentTraffic(channel: WebSocketChannel, agentId: string): void {
-  channel.subscribe((event) => {
-    if (event.kind === 'message' || event.kind === 'binary') notePlaintextAnswer(agentId);
-  });
 }
 
 async function userToken(): Promise<string | null> {
@@ -136,7 +100,6 @@ export function createUserEventsChannel(overrides: ChannelOverrides = {}): WebSo
       if (token === null) return null;
       return buildWebSocketUrl({
         base: originBase(),
-        mode: 'direct',
         path: 'ws/user-events',
         token,
       });
@@ -154,7 +117,7 @@ export function createAgentEventsChannel(
   agentId: string,
   overrides: ChannelOverrides = {},
 ): WebSocketChannel {
-  const channel = new WebSocketChannel({
+  return new WebSocketChannel({
     name: agentEventsChannelName(agentId),
     axis: 'agent',
     buildUrl: () =>
@@ -167,11 +130,8 @@ export function createAgentEventsChannel(
     onClearAgentToken: () => {
       clearAgentToken(agentId);
     },
-    onClose: agentCloseHook(agentId),
     ...overrides,
   });
-  watchAgentTraffic(channel, agentId);
-  return channel;
 }
 
 export function sessionChannelName(agentId: string, sessionId: string): string {
@@ -222,10 +182,8 @@ export class SessionIoChannel {
       onClearAgentToken: () => {
         clearAgentToken(agentId);
       },
-      onClose: agentCloseHook(agentId),
       ...overrides,
     });
-    watchAgentTraffic(this.channel, agentId);
     registerDisposable(this);
   }
 
@@ -281,10 +239,8 @@ export class ChatSessionChannel {
       onClearAgentToken: () => {
         clearAgentToken(agentId);
       },
-      onClose: agentCloseHook(agentId),
       ...overrides,
     });
-    watchAgentTraffic(this.channel, agentId);
     registerDisposable(this);
   }
 
@@ -340,10 +296,8 @@ export class AutoScanChannel {
       onClearAgentToken: () => {
         clearAgentToken(agentId);
       },
-      onClose: agentCloseHook(agentId),
       ...overrides,
     });
-    watchAgentTraffic(this.channel, agentId);
     registerDisposable(this);
   }
 

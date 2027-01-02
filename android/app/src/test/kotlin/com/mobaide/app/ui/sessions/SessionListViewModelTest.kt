@@ -148,7 +148,6 @@ class SessionListViewModelTest {
         val customTypesFlow = MutableStateFlow<List<CustomAgentTypeDto>>(emptyList())
         val customTypesRepo = mockk<CustomAgentTypesRepository>()
         every { customTypesRepo.observeTypes() } returns customTypesFlow
-        coEvery { customTypesRepo.refreshTypes() } just Runs
 
         val workspacesRepo = mockk<WorkspacesRepository>(relaxed = true)
         val workspacesFlow = MutableStateFlow<List<WorkspaceInfo>>(emptyList())

@@ -374,7 +374,7 @@ final class AuthRepositoryTests: XCTestCase {
         let sessionManager = harness.session.sessionManager
         StubURLProtocol.enqueue(status: 204, body: "")
         _ = try await harness.repository.deleteAccountWithPassword(password: "pw", mode: .immediate)
-        await harness.repository.logout()
+        await harness.repository.logoutDeletedAccount(userId: "u1")
         StubURLProtocol.enqueue(status: 200, body: """
         {"access_token":"jwt-2","user_id":"u2","email":"b@example.com","role":"user"}
         """)

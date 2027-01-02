@@ -134,12 +134,7 @@ object SecureChannelModule {
     fun provideSecureRequestInterceptor(
         dialer: SecureDialer,
         channels: SecureRequestChannels,
-        manager: SecureChannelManager,
-    ): SecureRequestInterceptor = SecureRequestInterceptor(
-        dialer = dialer,
-        channels = channels,
-        strictMode = manager,
-    )
+    ): SecureRequestInterceptor = SecureRequestInterceptor(dialer = dialer, channels = channels)
 
     /** Started by the activity: the queue then follows the request channels and the agent list. */
     @Provides

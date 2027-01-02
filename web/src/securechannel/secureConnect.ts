@@ -1,17 +1,20 @@
 /**
- * Where an agent connection goes: the plaintext proto-v7 route for an agent
- * with no pinned key, the secure route for an agent with one, and nowhere when
- * the keys cannot be used. Every realtime channel and the request channel ask
- * here, so no other code chooses between the two routes.
+ * Where an agent connection goes: the secure route for an agent with a pinned
+ * key, and nowhere without one or when the keys cannot be used. Every realtime
+ * channel asks here. There is no other route to an agent.
  */
 import { ensureAgentToken } from '../auth/agentTokens';
 import { DEVICE_PLATFORM, getDeviceId, getDeviceName } from '../auth/deviceIdentity';
 import { isValidAgentId, isValidSessionId } from '../protocol/ids';
-import { buildSecureWebSocketUrl, buildWebSocketUrl } from '../protocol/relayUrls';
+import { buildSecureWebSocketUrl } from '../protocol/relayUrls';
 import type { ChannelTarget, Scheduler, WebSocketLike } from '../realtime/webSocketChannel';
 import type { Bytes, X25519KeyPair } from './noiseIk';
-import { carryApprovalTicketFirst, noteSecureOutcome, resolveAgentSecurity } from './runtime';
-import { strictHintHolds, waitForPlaintextTurn, waitForStrictHints } from './strictMode';
+import {
+  carryApprovalTicketFirst,
+  isSecureChannelInstalled,
+  noteSecureOutcome,
+  resolveAgentSecurity,
+} from './runtime';
 import { Purpose, cleanDeviceName } from './secureChannel';
 import {
   PURPOSE_NAME,
@@ -83,27 +86,13 @@ export interface AgentChannelSpec {
   sessionId?: string;
 }
 
-/** The agent-relative path of the plaintext route of each purpose. */
-function plaintextPath(spec: AgentChannelSpec): string {
-  switch (spec.purpose) {
-    case Purpose.sessionIo:
-      return `ws/session/${encodeURIComponent(spec.sessionId ?? '')}`;
-    case Purpose.sessionsList:
-      return 'ws/sessions';
-    case Purpose.events:
-      return 'ws/events';
-    case Purpose.autoscan:
-      return 'ws/autoscan';
-  }
-}
-
 /**
  * The target of one connect attempt of a realtime channel. `null` when the
- * channel cannot connect now: no token, the keys of this device cannot be
- * used, or an ID is not valid. A pinned agent never gets the plaintext route.
+ * channel cannot connect now: this device is not enrolled with the agent, its
+ * keys cannot be used, there is no token, or an ID is not valid.
  *
- * The agent ID, the purpose and the session ID come in as values. Both routes
- * are built from them here, and nothing reads them back out of a URL.
+ * The agent ID, the purpose and the session ID come in as values. The URL is
+ * built from them here, and nothing reads them back out of it.
  */
 export async function agentChannelTarget(
   base: string,
@@ -112,19 +101,21 @@ export async function agentChannelTarget(
   if (!isValidAgentId(spec.agentId)) return null;
   const forSession = spec.purpose === Purpose.sessionIo;
   if (forSession ? !isValidSessionId(spec.sessionId) : spec.sessionId !== undefined) return null;
+  const secureUrl = (token: string): string =>
+    buildSecureWebSocketUrl({
+      base,
+      agentId: spec.agentId,
+      purpose: PURPOSE_NAME[spec.purpose],
+      ...(spec.sessionId === undefined ? {} : { sessionId: spec.sessionId }),
+      token,
+    });
+  // A unit test of another layer runs with no secure channel: its fake socket
+  // gets the bare URL. The app has no such branch.
+  if (import.meta.env.MODE === 'test' && !isSecureChannelInstalled()) {
+    const token = await ensureAgentToken(spec.agentId).catch(() => null);
+    return token === null ? null : secureUrl(token);
+  }
   let security = await resolveAgentSecurity(spec.agentId);
-  // A pin that came during the wait for the agent list takes the secure route.
-  if (security.mode === 'plaintext' && (await waitForStrictHints())) {
-    security = await resolveAgentSecurity(spec.agentId);
-  }
-  // The agent list says strict mode: no plaintext try at all while it does.
-  if (security.mode === 'plaintext' && strictHintHolds(spec.agentId)) return null;
-  // An agent in strict mode refused plaintext: one try in 30 s. A pin that
-  // came during the wait takes the secure route instead.
-  if (security.mode === 'plaintext' && (await waitForPlaintextTurn(spec.agentId))) {
-    security = await resolveAgentSecurity(spec.agentId);
-    if (security.mode === 'plaintext' && strictHintHolds(spec.agentId)) return null;
-  }
   // Pairing order: while this device holds an approval ticket for the agent,
   // the `requests` connection that carries it completes before this one opens.
   if (security.mode === 'secure' && security.approvalTicket !== undefined) {
@@ -136,24 +127,9 @@ export async function agentChannelTarget(
   // retries it; a rejection would stop the channel for good on a short outage.
   const token = await ensureAgentToken(spec.agentId).catch(() => null);
   if (token === null) return null;
-  if (security.mode === 'plaintext') {
-    return buildWebSocketUrl({
-      base,
-      mode: 'relay',
-      path: plaintextPath(spec),
-      agentId: spec.agentId,
-      token,
-    });
-  }
   const { deviceKey, agentKey } = security;
   return {
-    url: buildSecureWebSocketUrl({
-      base,
-      agentId: spec.agentId,
-      purpose: PURPOSE_NAME[spec.purpose],
-      ...(spec.sessionId === undefined ? {} : { sessionId: spec.sessionId }),
-      token,
-    }),
+    url: secureUrl(token),
     wrap: (raw, transportOpened) =>
       wrapSecureSocket({
         raw,

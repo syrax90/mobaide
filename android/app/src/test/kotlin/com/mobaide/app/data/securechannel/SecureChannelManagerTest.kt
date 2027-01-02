@@ -25,8 +25,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * [SecureChannelManager] answers "secure, plaintext or none" for each agent,
- * on a real [SecureChannelKeyStore].
+ * [SecureChannelManager] answers "secure or none" for each agent, on a real
+ * [SecureChannelKeyStore].
  *
  * Robolectric has no AndroidKeyStore, so [openEncryptedPrefs] is replaced by
  * plain prefs over the same file. Every key is made at run time.
@@ -70,13 +70,13 @@ class SecureChannelManagerTest {
     private fun blockReason(lookup: AgentKeyLookup): BlockReason? = (lookup as? AgentKeyLookup.Blocked)?.reason
 
     @Test
-    fun signIn_makesTheDeviceKey_andAnAgentWithNoPinUsesPlaintext() {
+    fun signIn_makesTheDeviceKey_andAnAgentWithNoPinGetsNoConnection() {
         val manager = manager()
 
         manager.load()
 
         assertNotNull(store().deviceKey(USER))
-        assertEquals(AgentKeyLookup.NotPinned, manager.lookup(AGENT))
+        assertEquals(BlockReason.NotEnrolled, blockReason(manager.lookup(AGENT)))
         assertTrue(manager.snapshot.value.ready)
     }
 
@@ -84,7 +84,7 @@ class SecureChannelManagerTest {
     fun aLookup_neverMakesADeviceKey() {
         val manager = manager()
 
-        assertEquals(AgentKeyLookup.NotPinned, manager.lookup(AGENT))
+        assertEquals(BlockReason.NotEnrolled, blockReason(manager.lookup(AGENT)))
 
         assertNull(store().deviceKey(USER))
         assertThrows(SecureChannelBlockedException::class.java) { manager.deviceKey() }
@@ -106,18 +106,18 @@ class SecureChannelManagerTest {
         assertArrayEquals(key, store().pinnedAgentKey(USER, AGENT))
         assertEquals(mapOf(AGENT to agentKeyFingerprint(key)), manager.snapshot.value.pins)
         assertEquals(listOf<String?>(AGENT), changed)
-        assertEquals(AgentKeyLookup.NotPinned, manager.lookup("agent-2"))
+        assertEquals(BlockReason.NotEnrolled, blockReason(manager.lookup("agent-2")))
     }
 
     @Test
-    fun aPinOfAnotherAccountOnThisDevice_blocksPlaintextForThatAgent() {
+    fun aPinOfAnotherAccountOnThisDevice_isToldApartFromADeviceThatIsNotEnrolled() {
         store().pinAgentKey("user-2", AGENT, agentKey())
         val manager = manager()
         manager.load()
 
         assertEquals(BlockReason.OtherAccount, blockReason(manager.lookup(AGENT)))
         assertEquals(setOf(AGENT), manager.snapshot.value.otherAccount)
-        assertEquals(AgentKeyLookup.NotPinned, manager.lookup("agent-2"))
+        assertEquals(BlockReason.NotEnrolled, blockReason(manager.lookup("agent-2")))
     }
 
     @Test
@@ -166,7 +166,7 @@ class SecureChannelManagerTest {
     }
 
     @Test
-    fun anIdThatIsNotValid_blocks_andNeverSelectsPlaintext() {
+    fun anIdThatIsNotValid_blocks() {
         val manager = manager()
         manager.load()
 
@@ -192,7 +192,7 @@ class SecureChannelManagerTest {
             manager.pin(AGENT, agentKey(), replace = false, enrolledWith = enrolledWith)
         }
         assertNull(store().pinnedAgentKey(USER, AGENT))
-        assertEquals(AgentKeyLookup.NotPinned, manager.lookup(AGENT))
+        assertEquals(BlockReason.NotEnrolled, blockReason(manager.lookup(AGENT)))
     }
 
     @Test
@@ -243,7 +243,7 @@ class SecureChannelManagerTest {
         val next = manager()
         next.load()
 
-        assertEquals(AgentKeyLookup.NotPinned, next.lookup(AGENT))
+        assertEquals(BlockReason.NotEnrolled, blockReason(next.lookup(AGENT)))
         assertFalse(oldKey.contentEquals(next.deviceKey().publicKey))
         assertTrue(pendingDeletes.pending().isEmpty())
     }
@@ -315,9 +315,14 @@ class SecureChannelManagerTest {
         val pinned = SecureChannelSnapshot(ready = true, pins = mapOf(AGENT to "aaaa bbbb"))
 
         assertEquals(AgentSecurityState.Encrypted("aaaa bbbb"), pinned.stateOf(AGENT, agentProtocolVersion = 7))
-        assertEquals(AgentSecurityState.NotEncrypted, pinned.stateOf("agent-2", agentProtocolVersion = 8))
+        // Offline or online, the way in is the same.
+        for (online in listOf(true, false)) {
+            assertEquals(AgentSecurityState.NotEnrolled, pinned.stateOf("agent-2", agentProtocolVersion = 8, online = online))
+            assertEquals(AgentSecurityState.NotEnrolled, pinned.stateOf("agent-2", agentProtocolVersion = 9, online = online))
+        }
         assertEquals(AgentSecurityState.UpdateComputer, pinned.stateOf("agent-2", agentProtocolVersion = 7))
-        assertEquals(AgentSecurityState.UpdateComputer, pinned.stateOf("agent-2", agentProtocolVersion = null))
+        // A version that the relay does not know is not "too old".
+        assertEquals(AgentSecurityState.NotEnrolled, pinned.stateOf("agent-2", agentProtocolVersion = null))
         assertEquals(
             AgentSecurityState.DeviceRemoved("aaaa bbbb"),
             pinned.copy(removed = setOf(AGENT)).stateOf(AGENT, 8),
@@ -335,11 +340,12 @@ class SecureChannelManagerTest {
             AgentSecurityState.KeyChanged("f"),
             AgentSecurityState.KeysUnreadable,
             AgentSecurityState.OtherAccount,
+            AgentSecurityState.NotEnrolled,
+            AgentSecurityState.UpdateComputer,
         )) {
             assertTrue(blocking.toString(), blocking.isBlocking)
         }
         assertFalse(AgentSecurityState.Encrypted("f").isBlocking)
-        assertFalse(AgentSecurityState.NotEncrypted.isBlocking)
     }
 
 
@@ -349,177 +355,6 @@ class SecureChannelManagerTest {
         pendingDeletes = pendingDeletes,
         nowMs = clock,
     )
-
-    @Test
-    fun afterAStrictModeRefusal_onePlaintextTryGoesInEachWindow_untilTheAgentServesPlaintext() {
-        var now = 1_000_000L
-        val manager = managerAt { now }
-        manager.load()
-        manager.agentListRead(USER, emptySet())
-        assertEquals(0L, manager.claimPlaintextTry(AGENT))
-
-        manager.secureChannelRequired(AGENT)
-        now += 1_000
-
-        assertEquals(setOf(AGENT), manager.snapshot.value.strictMode)
-        assertEquals(StrictModeGate.STRICT_RETRY_MS - 1_000, manager.claimPlaintextTry(AGENT))
-        assertEquals(0L, manager.claimPlaintextTry("agent-2"))
-        now += StrictModeGate.STRICT_RETRY_MS
-        // The first caller of the new window makes the try; the others wait for the next one.
-        assertEquals(0L, manager.claimPlaintextTry(AGENT))
-        assertEquals(StrictModeGate.STRICT_RETRY_MS, manager.claimPlaintextTry(AGENT))
-
-        manager.plaintextServed(AGENT)
-
-        assertEquals(0L, manager.claimPlaintextTry(AGENT))
-        assertEquals(emptySet<String>(), manager.snapshot.value.strictMode)
-    }
-
-    @Test
-    fun aStrictModeHintOfTheAgentList_holdsBackEveryPlaintextTryToAnAgentWithNoPin_untilItGoes() {
-        var now = 1_000_000L
-        val manager = managerAt { now }
-        manager.load()
-        manager.pin(PINNED_AGENT, agentKey(), replace = false, enrolledWith = manager.deviceKey())
-        val changed = ArrayList<String?>()
-        manager.addPolicyListener { changed += it }
-        manager.agentListRead(USER, setOf(AGENT, PINNED_AGENT))
-        changed.clear()
-
-        manager.setStrictModeHints(setOf(AGENT, PINNED_AGENT))
-
-        // Shown at once, also while the computer is offline, before any try.
-        assertEquals(AgentSecurityState.StrictMode, manager.snapshot.value.stateOf(AGENT, 8, online = false))
-        assertEquals(StrictModeGate.STRICT_RETRY_MS, manager.claimPlaintextTry(AGENT))
-        now += 10 * StrictModeGate.STRICT_RETRY_MS
-        // No try in each window either: not one goes while the hint holds.
-        assertEquals(StrictModeGate.STRICT_RETRY_MS, manager.claimPlaintextTry(AGENT))
-        // A pin wins over the hint.
-        assertTrue(manager.snapshot.value.stateOf(PINNED_AGENT, 8) is AgentSecurityState.Encrypted)
-
-        manager.setStrictModeHints(emptySet())
-
-        // The connections that the hint held back try at once.
-        assertEquals(listOf<String?>(AGENT), changed)
-        assertEquals(0L, manager.claimPlaintextTry(AGENT))
-        assertEquals(AgentSecurityState.NotEncrypted, manager.snapshot.value.stateOf(AGENT, 8))
-    }
-
-    @Test
-    fun aHintThatGoes_endsTheRefusalsOfThatAgent_andItsConnectionsTryAtOnce_butAnotherAgentKeepsItsRefusal() {
-        var now = 1_000_000L
-        val manager = managerAt { now }
-        manager.load()
-        manager.agentListRead(USER, setOf(AGENT))
-        // A live plaintext connection was refused before the computer left strict mode; another computer refused too.
-        manager.secureChannelRequired(AGENT)
-        manager.secureChannelRequired("agent-2")
-        val changed = ArrayList<String?>()
-        manager.addPolicyListener { changed += it }
-        now += 1_000
-
-        // The next agent list: the relay says that the computer left strict mode.
-        manager.setStrictModeHints(emptySet())
-
-        assertEquals(listOf<String?>(AGENT), changed)
-        assertEquals(setOf("agent-2"), manager.snapshot.value.strictMode)
-        assertEquals(AgentSecurityState.NotEncrypted, manager.snapshot.value.stateOf(AGENT, 8))
-        assertEquals(0L, manager.claimPlaintextTry(AGENT))
-        assertEquals(StrictModeGate.STRICT_RETRY_MS - 1_000, manager.claimPlaintextTry("agent-2"))
-    }
-
-    @Test
-    fun aClockThatMovedBack_holdsAStrictAgentForNoMoreThanOneWindow() {
-        var now = 1_000_000_000L
-        val manager = managerAt { now }
-        manager.load()
-        manager.secureChannelRequired(AGENT)
-
-        now -= 3_600_000L
-
-        assertEquals(0L, manager.claimPlaintextTry(AGENT))
-    }
-
-    @Test
-    fun beforeTheFirstAgentList_aPlaintextTryToAnAgentWithNoPinWaits_andTheListOfTheAccountDecidesAtOnce() {
-        val manager = managerAt { NOW }
-        manager.load()
-        manager.attachAgentListReads()
-        manager.pin(PINNED_AGENT, agentKey(), replace = false, enrolledWith = manager.deviceKey())
-        val changed = ArrayList<String?>()
-        manager.addPolicyListener { changed += it }
-
-        // A short wait, not a refusal: no strict state shows and no try window starts.
-        assertEquals(StrictModeGate.STRICT_HINT_RETRY_MS, manager.claimPlaintextTry(AGENT))
-        assertEquals(StrictModeGate.STRICT_HINT_RETRY_MS, manager.claimPlaintextTry("agent-2"))
-        assertEquals(StrictModeGate.STRICT_HINT_RETRY_MS, manager.strictHintWaitMs(AGENT))
-        assertEquals(AgentSecurityState.NotEncrypted, manager.snapshot.value.stateOf(AGENT, 8))
-        // A pin needs no agent list.
-        assertEquals(0L, manager.claimPlaintextTry(PINNED_AGENT))
-        // The list of another account is not the list of this one.
-        manager.agentListRead("user-2", emptySet())
-        assertEquals(StrictModeGate.STRICT_HINT_RETRY_MS, manager.claimPlaintextTry(AGENT))
-
-        manager.agentListRead(USER, setOf(AGENT))
-
-        // The waiting connections try again at once, and the hint decides.
-        assertEquals(setOf<String?>(AGENT, "agent-2"), changed.toSet())
-        assertEquals(StrictModeGate.STRICT_RETRY_MS, manager.claimPlaintextTry(AGENT))
-        assertEquals(AgentSecurityState.StrictMode, manager.snapshot.value.stateOf(AGENT, 8))
-        assertEquals(0L, manager.claimPlaintextTry("agent-2"))
-        assertEquals(0L, manager.strictHintWaitMs("agent-2"))
-    }
-
-    @Test
-    fun aManagerThatWasNeverAttachedToTheAgentListReads_waitsForNoHint() {
-        val manager = managerAt { NOW }
-        manager.load()
-
-        assertEquals(0L, manager.strictHintWaitMs(AGENT))
-        assertEquals(0L, manager.claimPlaintextTry(AGENT))
-    }
-
-    @Test
-    fun withNoAgentList_aPlaintextTryWaitsNoLongerThanFiveSecondsAfterTheKeysWereRead() {
-        var now = NOW
-        val manager = managerAt { now }
-        manager.load()
-        manager.attachAgentListReads()
-
-        now += StrictModeGate.STRICT_HINT_WAIT_MS - 200
-        assertEquals(200L, manager.claimPlaintextTry(AGENT))
-        now += 200
-
-        assertEquals(0L, manager.claimPlaintextTry(AGENT))
-        assertEquals(0L, manager.strictHintWaitMs(AGENT))
-        // A list that comes later still holds the agent back by its hint.
-        manager.agentListRead(USER, setOf(AGENT))
-        assertEquals(StrictModeGate.STRICT_RETRY_MS, manager.claimPlaintextTry(AGENT))
-    }
-
-    @Test
-    fun aSignOutOrAnotherAccount_waitsAgainForTheAgentListOfTheAccountThatIsSignedIn() {
-        val manager = managerAt { NOW }
-        manager.load()
-        manager.attachAgentListReads()
-        manager.agentListRead(USER, emptySet())
-        assertEquals(0L, manager.claimPlaintextTry(AGENT))
-
-        // The same account signs out and in again.
-        assertTrue(manager.deleteAccountKeys(USER))
-        manager.load()
-        assertEquals(StrictModeGate.STRICT_HINT_RETRY_MS, manager.claimPlaintextTry(AGENT))
-
-        // Another account signs in: the list of the first one does not count for it.
-        manager.agentListRead(USER, emptySet())
-        userId = "user-2"
-        assertEquals(StrictModeGate.STRICT_HINT_RETRY_MS, manager.claimPlaintextTry(AGENT))
-
-        // The list of an account can arrive before its keys are read.
-        userId = "user-3"
-        manager.agentListRead("user-3", emptySet())
-        assertEquals(0L, manager.claimPlaintextTry(AGENT))
-    }
 
     private fun SecureChannelManager.pinWithTicket(key: ByteArray, ticket: String, storedAt: Long) =
         pinForDevice(AGENT, key, replace = false, deviceKey().publicKey, HeldTicket(ticket, "Pixel 8", storedAt))
@@ -550,7 +385,7 @@ class SecureChannelManagerTest {
             assertEquals(
                 purpose.name,
                 TICKET.takeIf { purpose == Purpose.REQUESTS },
-                dialer.paramsFor(AGENT, purpose, sessionId)!!.approvalTicket,
+                dialer.paramsFor(AGENT, purpose, sessionId).approvalTicket,
             )
         }
         assertTrue(dialer.holdsApprovalTicket(AGENT))
@@ -570,7 +405,7 @@ class SecureChannelManagerTest {
         manager.ticketRefused(AGENT, OLDER_TICKET, ApprovalRefusal.TICKET_INVALID)
 
         assertEquals(mapOf(AGENT to TICKET), ticketsInTheStore())
-        assertEquals(TICKET, dialer.paramsFor(AGENT, Purpose.REQUESTS)!!.approvalTicket)
+        assertEquals(TICKET, dialer.paramsFor(AGENT, Purpose.REQUESTS).approvalTicket)
         assertTrue(answered.isEmpty())
         // device_not_enrolled for a connection with a ticket: the computer is too old to read it.
         assertEquals(

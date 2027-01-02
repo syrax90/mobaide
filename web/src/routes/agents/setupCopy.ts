@@ -9,6 +9,12 @@
 /** Re-prints the pairing QR, code and link on a host whose nonce has expired. */
 export const SHOW_QR_COMMAND = 'mobaide-agent show-qr';
 
+/** Gives an agent of this account new credentials, and prints a pairing code. */
+export const RE_PAIR_COMMAND = 'mobaide-agent re-pair';
+
+/** The only way to uninstall that a browser names: it cannot order one itself. */
+export const UNINSTALL_COMMAND = 'mobaide-agent uninstall';
+
 /**
  * The two labels `pairing_qr.write_pairing_hints` prints, verbatim.
  *

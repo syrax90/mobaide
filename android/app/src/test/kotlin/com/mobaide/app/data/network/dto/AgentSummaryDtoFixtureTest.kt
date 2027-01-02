@@ -11,7 +11,7 @@ import org.junit.Test
 
 /**
  * The Android arm of `tests/protocol_fixtures/dto/central/AgentSummaryResponse.json`:
- * `supports_uninstall` decodes when the relay sends it and defaults to false
+ * `supports_uninstall_order` decodes when the relay sends it and defaults to false
  * for a relay (or an agent build) that predates it. Every case decodes from
  * `wire` and, where it carries one, from `decoded_canonical` to the same value.
  */
@@ -55,12 +55,12 @@ class AgentSummaryDtoFixtureTest {
     }
 
     @Test
-    fun full_decodesSupportsUninstall() {
-        assertTrue(decode("full").supports_uninstall)
+    fun full_decodesSupportsUninstallOrder() {
+        assertTrue(decode("full").supports_uninstall_order)
     }
 
     @Test
-    fun neverSeen_defaultsSupportsUninstallToFalse() {
-        assertFalse(decode("never_seen").supports_uninstall)
+    fun neverSeen_defaultsSupportsUninstallOrderToFalse() {
+        assertFalse(decode("never_seen").supports_uninstall_order)
     }
 }

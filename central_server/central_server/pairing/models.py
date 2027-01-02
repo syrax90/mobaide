@@ -38,7 +38,8 @@ class PairingInitiateRequest(BaseModel):
 class PairingInitiateResponse(BaseModel):
     """Server's reply to ``POST /api/pairing/initiate``.
 
-    ``qr_payload`` is the canonical ``MOBA1|...`` text the agent renders.
+    ``qr_payload`` is the ``MOBA1|...`` text from which the agent makes the
+    ``MOBA2|...`` code that it shows.
     ``trust_key_fp`` is the SHA-256 fingerprint of the server's manifest
     signing public key — the agent cross-checks this against its own
     pinned key before trusting the flow. The pairing WS URL is *not*

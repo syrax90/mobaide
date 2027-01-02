@@ -9,13 +9,12 @@ import { relayDateTime } from '../../lib/dateTime';
 import { queryKeys } from '../../lib/queryKeys';
 import { useAgentEvents } from '../../realtime/useAgentEvents';
 import {
-  isBrowsersCannotWeakenError,
   isOlderAgentError,
   listSecureDevices,
   orderedAtNow,
   removeSecureDevice,
   setRefuseBrowsers,
-  setStrictMode,
+  turnOnStrictMode,
   type RemoveOutcome,
   type SecureDevice,
   type SecureDeviceList,
@@ -37,7 +36,11 @@ import {
 } from '../../securechannel/encryptionCopy';
 import { isBlockingEncryption, useAgentEncryption } from '../../securechannel/encryptionState';
 import { AgentEncryptionDetails, useApprovalDialog } from './AgentEncryption';
-import { useAgentSettings, usePreviewsStrictCapability } from './useKeepAwake';
+import {
+  useAgentSettings,
+  usePreviewsSettingCapability,
+  usePreviewsStrictCapability,
+} from './useKeepAwake';
 
 /** The agent answered the setting itself: not a `5xx`, and not no answer. */
 function reachedAgent(error: unknown): boolean {
@@ -105,7 +108,6 @@ function countedDevices(devices: readonly Device[]): { device: Device; count: nu
 /** Why the mode did not change. */
 function strictSaveFailed(error: unknown, computerName: string): string {
   if (isOlderAgentError(error)) return DEVICE_LIST_COPY.olderAgent;
-  if (isBrowsersCannotWeakenError(error)) return DEVICE_LIST_COPY.browserCannotWeaken;
   return browsersSaveFailed(computerName, reachedAgent(error));
 }
 
@@ -164,11 +166,11 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
   });
 
   // The mode: an order on the request channel, never queued, like the browser
-  // setting. A browser can turn it on, but not off. The same order can refuse
+  // setting. A device can turn it on, but not off. The same order can refuse
   // browsers too.
   const strict = useMutation({
-    mutationFn: ({ on, refuseBrowsers }: { on: boolean; refuseBrowsers: boolean }) =>
-      setStrictMode(agent.agentId, on, { refuseBrowsers }),
+    mutationFn: ({ refuseBrowsers }: { refuseBrowsers: boolean }) =>
+      turnOnStrictMode(agent.agentId, { refuseBrowsers }),
     onSuccess: (settings) => {
       queryClient.setQueryData<SecureDeviceList>(key, (current) =>
         current === undefined
@@ -190,6 +192,7 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
     meta: { silent: true },
   });
 
+  const hasPreviews = usePreviewsSettingCapability(agent.agentId).data === true;
   // Only while this computer allows browsers.
   const offerRefuseBrowsers = list.data?.refuseBrowsers === false;
   // With no phone on the list and browsers refused, no device reaches the computer.
@@ -251,7 +254,7 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
     const allowBrowsers = browsers.isPending
       ? !(browsers.variables ?? data.refuseBrowsers)
       : !data.refuseBrowsers && !(strict.isPending && strict.variables?.refuseBrowsers === true);
-    const strictOn = strict.isPending ? (strict.variables?.on ?? data.strictMode) : data.strictMode;
+    const strictOn = data.strictMode === null ? null : data.strictMode || strict.isPending;
     body = (
       <>
         <ul className="device-list secure-device-list">
@@ -322,11 +325,11 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
             label={DEVICE_LIST_COPY.strictMode}
             hint={
               strictOn
-                ? `${strictHint} ${DEVICE_LIST_COPY.strictModeOffWeb}`
+                ? `${strictHint} ${DEVICE_LIST_COPY.strictModeOffAtComputer}`
                 : DEVICE_LIST_COPY.strictModeHint
             }
             checked={strictOn}
-            // A browser cannot turn it off: the agent answers 403.
+            // No order turns it off: the agent answers 403.
             disabled={strict.isPending || strictOn}
             onChange={(on) => {
               if (on) setDialog({ kind: 'strictOn', refuseBrowsers: hasPhone });
@@ -462,6 +465,13 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
         >
           <h2 id={`${titleId}-strict`}>{DEVICE_LIST_COPY.strictOnTitle}</h2>
           <p>{strictOnBody(agent.name)}</p>
+          {hasPreviews && (
+            <p>
+              {previewsStrict
+                ? DEVICE_LIST_COPY.strictOnPreviewsNeedConsent
+                : DEVICE_LIST_COPY.strictOnPreviewsStop}
+            </p>
+          )}
           {accountDevices.isPending ? (
             <p className="page-note state-loading" role="status">
               {DEVICE_LIST_COPY.strictOnDevicesLoading}
@@ -488,9 +498,7 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
               </ul>
             </>
           )}
-          <p>
-            {DEVICE_LIST_COPY.strictOnBrowser} {DEVICE_LIST_COPY.strictModeOffWeb}
-          </p>
+          <p>{DEVICE_LIST_COPY.strictModeOffAtComputer}</p>
           {offerRefuseBrowsers && !hasPhone && (
             <p className="agent-settings-error">{DEVICE_LIST_COPY.strictOnNoPhone}</p>
           )}
@@ -517,7 +525,6 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
               disabled={strict.isPending || accountDevices.isPending}
               onClick={() => {
                 strict.mutate({
-                  on: true,
                   refuseBrowsers: offerRefuseBrowsers && dialog.refuseBrowsers,
                 });
               }}

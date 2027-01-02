@@ -62,14 +62,14 @@ final class SecureDevicesModelTests: XCTestCase {
         DeviceResponse(device_id: deviceId, name: name, created_at: "2026-12-01T10:00:00Z", last_seen_at: nil)
     }
 
-    /// The computer `A1`: online, pinned, browsers allowed, not in strict
-    /// mode, and only this iPhone on its list.
-    private func agentWithThisDevice() -> DeviceListAgent {
+    /// The computer `A1`: online, pinned, browsers allowed, by default not in
+    /// strict mode, and only this iPhone on its list.
+    private func agentWithThisDevice(strictMode: Bool = false) -> DeviceListAgent {
         DeviceListAgent(list: """
             {"devices":[{"device_key":"\(thisDeviceKey)","name":"iPhone","platform":"ios",\
             "device_id":"0f8fad5b-d9cb-469f-a165-70867728950e","added_at":"2026-12-01T10:00:00Z",\
             "added_by":"pairing","approved_by":null,"last_seen_at":null}],\
-            "refuse_browsers":false,"this_device":"\(thisDeviceKey)","strict_mode":false}
+            "refuse_browsers":false,"this_device":"\(thisDeviceKey)","strict_mode":\(strictMode)}
             """)
     }
 
@@ -182,9 +182,8 @@ final class SecureDevicesModelTests: XCTestCase {
     }
 
     /// Turning strict mode on sends nothing until the user answers the
-    /// question; then one settings order carries the browser choice. Turning
-    /// it off asks first too, and leaves browsers as they are.
-    func testStrictModeOnAndOffEachSendOneOrderAfterTheQuestion() async throws {
+    /// question; then one settings order carries the browser choice.
+    func testStrictModeOnSendsOneOrderAfterTheQuestion() async throws {
         let agent = agentWithThisDevice()
         agent.answerSettings(status: 200, body: #"{"strict_mode":true,"refuse_browsers":true}"#)
         let model = try await loadedModel(agent, accountDevices: (200, """
@@ -192,7 +191,7 @@ final class SecureDevicesModelTests: XCTestCase {
              {"device_id":"9b2d7c41-0000-4000-8000-000000000001","name":"Pixel","created_at":"t","last_seen_at":null}]
             """))
 
-        model.setStrictMode(true)
+        model.askStrictMode()
         await waitUntil { model.strictConfirmation != nil }
 
         XCTAssertEqual(
@@ -208,18 +207,28 @@ final class SecureDevicesModelTests: XCTestCase {
         XCTAssertEqual(model.strictMode, true)
         XCTAssertEqual(model.refuseBrowsers, true)
         XCTAssertNil(model.savingRefuseBrowsers)
+    }
 
-        agent.answerSettings(status: 200, body: #"{"strict_mode":false,"refuse_browsers":true}"#)
-        model.setStrictMode(false)
-        XCTAssertTrue(model.confirmStrictOff)
-        XCTAssertEqual(agent.settingsBodies.count, 1, "nothing goes out before the answer")
+    /// A computer in strict mode leaves it only at the computer: the switch
+    /// asks nothing and sends nothing, and the text names the command.
+    func testStrictModeThatIsOnCannotBeTurnedOffHere() async throws {
+        let agent = agentWithThisDevice(strictMode: true)
+        let (model, _) = try await makeModel(agent, accountDevices: nil)
+        await model.load()
+        XCTAssertEqual(model.availability, .loaded)
+        XCTAssertEqual(model.strictMode, true)
 
-        model.turnStrictModeOffConfirmed()
-        await waitUntil { model.savingStrictMode == nil }
+        model.askStrictMode()
 
-        XCTAssertEqual(agent.settingsBodies.last, ["strict_mode": false])
-        XCTAssertEqual(model.strictMode, false)
-        XCTAssertEqual(model.refuseBrowsers, true)
+        XCTAssertFalse(model.checkingAccountDevices)
+        XCTAssertNil(model.strictConfirmation)
+        XCTAssertNil(model.savingStrictMode)
+        XCTAssertEqual(agent.settingsBodies, [])
+        XCTAssertEqual(model.strictMode, true)
+        XCTAssertTrue(
+            SecureDevicesCopy.strictOffAtComputer.contains("mobaide-agent mode compatible"),
+            SecureDevicesCopy.strictOffAtComputer
+        )
     }
 
     /// The order is not queued: when the computer refuses it, both switches go
@@ -230,7 +239,7 @@ final class SecureDevicesModelTests: XCTestCase {
         agent.answerSettings(status: 400, body: #"{"detail":"invalid_settings"}"#)
         let model = try await loadedModel(agent, accountDevices: (500, #"{"detail":"Internal Server Error"}"#))
 
-        model.setStrictMode(true)
+        model.askStrictMode()
         await waitUntil { model.strictConfirmation != nil }
 
         XCTAssertEqual(

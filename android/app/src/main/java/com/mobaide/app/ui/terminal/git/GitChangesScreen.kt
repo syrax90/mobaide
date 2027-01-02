@@ -5,6 +5,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -66,6 +67,8 @@ import com.mobaide.app.ui.common.pixel.PixelScaffold
 import com.mobaide.app.ui.common.pixel.PixelSnackbarHost
 import com.mobaide.app.ui.common.pixel.PixelTextButton
 import com.mobaide.app.ui.common.pixel.PixelTopBar
+import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
+import com.mobaide.app.ui.securechannel.OnAccessRestored
 import com.mobaide.app.ui.theme.ChromeFontFamily
 import com.mobaide.app.ui.theme.MobaideTheme
 import com.mobaide.app.ui.theme.chromeCaps
@@ -114,6 +117,7 @@ fun GitChangesScreen(
     /** What the conflict resolver left behind on closing, shown once. */
     resultMessage: String? = null,
     onResultMessageShown: () -> Unit = {},
+    connectionNotice: @Composable () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val discardPrompt by viewModel.discardPrompt.collectAsStateWithLifecycle()
@@ -123,6 +127,8 @@ fun GitChangesScreen(
     val rebaseSheet by viewModel.rebaseSheet.collectAsStateWithLifecycle()
     val rebasePrompt by viewModel.rebasePrompt.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val blocked = LocalSecureChannelBlock.current != null
+    OnAccessRestored(viewModel::onAccessRestored)
 
     // Keeps the covered terminal's socket attached for exactly as long as this
     // screen is composed.
@@ -151,7 +157,7 @@ fun GitChangesScreen(
     }
 
     val ready = state as? GitChangesUiState.Ready
-    val inSelectionMode = ready?.inSelectionMode == true
+    val inSelectionMode = !blocked && ready?.inSelectionMode == true
     BackHandler(enabled = inSelectionMode) { viewModel.clearSelection() }
 
     PixelScaffold(
@@ -173,7 +179,7 @@ fun GitChangesScreen(
                         }
                     },
                     actions = {
-                        if (ready != null && ready.hasActionableRows) {
+                        if (!blocked && ready != null && ready.hasActionableRows) {
                             PixelIconButton(
                                 imageVector = Icons.Default.Checklist,
                                 contentDescription = "Select files",
@@ -182,7 +188,7 @@ fun GitChangesScreen(
                                 modifier = Modifier.testTag(GIT_CHANGES_SELECT_TAG),
                             )
                         }
-                        if (ready != null && ready.capabilities.commit) {
+                        if (!blocked && ready != null && ready.capabilities.commit) {
                             PixelIconButton(
                                 imageVector = Icons.Outlined.Commit,
                                 contentDescription = "Commit",
@@ -191,7 +197,7 @@ fun GitChangesScreen(
                                 modifier = Modifier.testTag(GIT_CHANGES_COMMIT_TAG),
                             )
                         }
-                        if (ready != null && ready.capabilities.hasSync) {
+                        if (!blocked && ready != null && ready.capabilities.hasSync) {
                             PixelIconButton(
                                 imageVector = Icons.Outlined.Sync,
                                 contentDescription = "Sync",
@@ -205,6 +211,10 @@ fun GitChangesScreen(
         },
         snackbarHost = { PixelSnackbarHost(snackbarHostState) },
     ) { padding ->
+        if (blocked) {
+            Box(modifier = Modifier.padding(padding)) { connectionNotice() }
+            return@PixelScaffold
+        }
         PullToRefreshBox(
             isRefreshing = ready?.refreshing == true,
             onRefresh = viewModel::refresh,

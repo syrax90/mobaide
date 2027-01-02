@@ -11,9 +11,10 @@ Cross-platform (Windows / macOS / Linux). Reuses the automated harness recipe
 * the agent in STRICT mode: it accepts only end-to-end encrypted connections
   from enrolled devices. The apps and the browser that `up` launches enrol by
   themselves; `devices add` enrols any other one (`up --compatible` also
-  accepts connections that are not encrypted);
-* a persisted account + agent (state.json) so the phone stays logged in across
-  restarts;
+  accepts connections that are not encrypted, from apps before version 9);
+* a persisted account (state.json) and a persisted agent, so the phone stays
+  logged in across restarts. The stack pairs the agent as a user does: a device
+  of its own claims the MOBA2 code and enrols;
 * client side: syncs ONLY gitignored files -- Android's local.properties
   CENTRAL_SERVER_URL merge plus a generated debug-source-set
   network_security_config.xml override, and (on macOS) the iOS simulator's
@@ -89,16 +90,16 @@ STOP_REQUEST_NAME = "stop.request"
 # The stack's stand-in for the release signing key.
 TRUST_KEY_NAME = "trust-key"
 # The stack's relay pairing key, which signs the credential push of a QR
-# pairing (`up --unpaired`).
+# pairing.
 PAIRING_KEY_NAME = "relay-pairing-key"
+# The prefix of the stack agent. It keeps the identity from its pairing.
+AGENT_DIR_NAME = "agent"
 # The prefix of the agent that `up --unpaired` boots. A new one each run.
 UNPAIRED_AGENT_DIR_NAME = "agent-unpaired"
-# Its relay keeps the signed manifest here, apart from the plain run's store.
-UNPAIRED_MANIFEST_NAME = "manifest-unpaired.json"
 
 # Internal wiring only: seeded via ADMIN_SEED_EMAIL/ADMIN_SEED_PASSWORD so the
 # script can authenticate the admin-gated /api/health counts for its own
-# readiness/status probes. Never surfaced to the developer, never persisted
+# status probe. Never surfaced to the developer, never persisted
 # to state.json, never used as the app-login identity (DEFAULT_EMAIL).
 _HEALTH_ADMIN_EMAIL = "manual-stack-health-admin@test.local"
 _HEALTH_ADMIN_PASSWORD = "ManualStackHealthAdminPass123!"
@@ -160,8 +161,8 @@ CHECKOUT_PYTHON_DIRS = (REPO_ROOT / "central_server", REPO_ROOT / "mobaide_agent
 # DevLoginHandoff). Release builds compile both readers out.
 IOS_DEV_LOGIN_EMAIL_ARG = "-MobaideDevLoginEmail"
 IOS_DEV_LOGIN_PASSWORD_ARG = "-MobaideDevLoginPassword"
-# A pairing code that the DEBUG iOS app takes as a scan (the simulator has no
-# camera).
+# A pairing code that the DEBUG apps take as a scan (a simulator and an emulator
+# have no camera that sees a terminal).
 IOS_DEV_PAIRING_CODE_ARG = "-MobaideDevPairingCode"
 # An enrolment code that the DEBUG apps use by themselves after the sign-in,
 # with no dialog (ios DevEnrolment.swift, android DevEnrolment.kt).
@@ -215,7 +216,6 @@ SANITIZED_ENV_VARS = (
     "MOBAIDE_VOICE_FAKE",
     "MOBAIDE_VOICE_DIR",
     "MOBAIDE_WORKTREES_DIR",
-    "MOBAIDE_AGENT_PAIRING_QR_VERSION",
     "MOBAIDE_AGENT_TRUST_KEY",
     "MOBAIDE_AGENT_ALLOW_INSECURE_TRUST_KEY_FETCH",
     "MOBAIDE_AGENT_PAIR_WEB_ORIGIN",
@@ -290,9 +290,15 @@ def _import_deps() -> SimpleNamespace:
     import psutil
 
     _require_installed_distributions()
+    import agent_pairing
     import mock_mobile_client as mmc
 
-    return SimpleNamespace(httpx=httpx, psutil=psutil, mmc=mmc)
+    if sys.platform == "win32":
+        import asyncio
+
+        # websockets' asyncio client hangs under the Proactor loop.
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    return SimpleNamespace(httpx=httpx, psutil=psutil, mmc=mmc, pairing=agent_pairing)
 
 
 def _pip_install_editable() -> None:
@@ -446,10 +452,10 @@ def default_state() -> dict:
         "password": DEFAULT_PASSWORD,
         "agent_name": DEFAULT_AGENT_NAME,
         "agent_id": None,
-        "agent_token": None,
         "wsl_agent_name": DEFAULT_WSL_AGENT_NAME,
         "wsl_agent_id": None,
-        "wsl_agent_token": None,
+        # The stack's own device: it pairs each agent and is enrolled with it.
+        "device": None,
         "server_port": DEFAULT_PORT,
         "server_host": DEFAULT_HOST,
         "android": _default_client_state(),
@@ -497,7 +503,7 @@ def save_state(state_dir: Path, state: dict) -> None:
     path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
     if os.name != "nt":
         try:
-            os.chmod(path, 0o600)  # state.json holds the JWT secret + agent token
+            os.chmod(path, 0o600)  # state.json holds the JWT secret + the device's private key
         except OSError:
             pass
 
@@ -1036,7 +1042,7 @@ def read_env_file(path: Path) -> dict:
 
 
 def build_server_env(
-    state: dict, args: argparse.Namespace, server_dir: Path, cloud_voice: dict | None = None
+    state: dict, args: argparse.Namespace, server_dir: Path, extra: dict | None = None
 ) -> dict:
     env = base_child_env()
     env.update(
@@ -1054,30 +1060,28 @@ def build_server_env(
             "LOG_LEVEL": "INFO",
         }
     )
-    env.update(cloud_voice or {})
+    env.update(extra or {})
     return env
 
 
 def build_agent_env(
     state: dict, args: argparse.Namespace, agent_dir: Path, agent_port: int
 ) -> dict:
+    """The agent's environment. Its identity is not here: as after an install,
+    the pairing wrote it into the env file of the prefix."""
     env = base_child_env()
     env.update(
         {
-            # Explicit "production" (not merely unset): a dev-checkout
-            # mobaide_agent/.env with MOBAIDE_ENV=test would otherwise flip the
-            # agent onto the fake echo PTY (process env beats env_file).
             "MOBAIDE_ENV": "test" if args.fake_pty else "production",
             "JWT_SECRET_KEY": state["jwt_secret_key"],
             "HOST": "127.0.0.1",
             "PORT": str(agent_port),
             "RELAY_SERVER_URL": f"ws://{local_probe_host(args.host)}:{args.port}",
-            "RELAY_AGENT_ID": state["agent_id"],
-            "RELAY_AGENT_TOKEN": state["agent_token"],
             "MOBAIDE_AGENT_ALLOW_INSECURE_WS": "1",
+            # The stack's relay is plain http, also for the pairing key fetch.
+            "MOBAIDE_AGENT_ALLOW_INSECURE_TRUST_KEY_FETCH": "1",
             "MOBAIDE_AGENT_PREFIX": str(agent_dir),
-            # Relative on purpose: anchored under the throwaway prefix, which
-            # also overrides any absolute store paths from a dev .env.
+            # Relative on purpose: anchored under the throwaway prefix.
             "USER_STORE_PATH": "users.json",
             "PROJECTS_STORE_PATH": "projects.json",
             "LOG_FORMAT": "console",
@@ -1086,29 +1090,19 @@ def build_agent_env(
     )
     if getattr(args, "projects", None):
         env["PROJECTS"] = args.projects
-    # Explicit both ways, like MOBAIDE_ENV: a dev-checkout .env must not point
-    # the throwaway stack at a real voice dir (a client's "remove voice" would
-    # delete it) or fake voice behind the operator's back.
+    # Explicit both ways: the shell must not point the throwaway stack at a real
+    # voice dir (a client's "remove voice" would delete it) or fake voice behind
+    # the operator's back.
     env["MOBAIDE_VOICE_FAKE"] = "1" if getattr(args, "fake_voice", False) else "0"
     env["MOBAIDE_VOICE_DIR"] = ""
-    # A dev .env names the real ~/.mobaide/worktrees; keep the stack's
-    # worktrees in its throwaway prefix.
+    # The default is the real ~/.mobaide/worktrees.
     env["MOBAIDE_WORKTREES_DIR"] = str(agent_dir / "worktrees")
-    if getattr(args, "pairing_qr_v1", False):
-        env["MOBAIDE_AGENT_PAIRING_QR_VERSION"] = "1"
-    if getattr(args, "unpaired", False):
-        # As after an install: the identity comes from the QR claim, which the
-        # agent writes into its prefix's env file.
-        env.pop("RELAY_AGENT_ID")
-        env.pop("RELAY_AGENT_TOKEN")
-        # The loopback relay is plain http, also for the pairing key fetch.
-        env["MOBAIDE_AGENT_ALLOW_INSECURE_TRUST_KEY_FETCH"] = "1"
     return env
 
 
 def stack_trust_key(state_dir: Path) -> str:
-    """The public key (base64) that this stack's enrolment codes name as the
-    pinned release key; the private half stays in the state dir.
+    """The public key (base64) that each agent of this stack pins as the release
+    key and that its codes name; the private half stays in the state dir.
 
     Made once per state dir: an app pins the fingerprint for a relay URL at
     its first scan and refuses a different one later.
@@ -1138,7 +1132,20 @@ def _stack_private_key(state_dir: Path, name: str):
     return private
 
 
-def unpaired_relay_env(state_dir: Path, server_dir: Path, release_token: str) -> dict:
+def wipe_state_dir(state_dir: Path) -> None:
+    """Delete the state dir except the release key: browsers and phones pinned
+    it for this relay URL and would refuse the codes of a stack with a new one."""
+    trust_key = state_dir / TRUST_KEY_NAME
+    kept = trust_key.read_bytes() if trust_key.is_file() else None
+    shutil.rmtree(state_dir, ignore_errors=True)
+    if kept is not None:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        trust_key.write_bytes(kept)
+        if os.name != "nt":
+            os.chmod(trust_key, 0o600)
+
+
+def pairing_relay_env(state_dir: Path, release_token: str) -> dict:
     """What the relay needs for a QR pairing: the release key that checks the
     manifest, the pairing key that signs the credential push, and the token
     that lets this script publish the manifest."""
@@ -1151,96 +1158,71 @@ def unpaired_relay_env(state_dir: Path, server_dir: Path, release_token: str) ->
         ).decode("ascii"),
         "RELEASE_AUTH_TOKEN": release_token,
         "PUBLIC_BASE_URL": "",
-        "MANIFEST_STORE_PATH": str(server_dir / UNPAIRED_MANIFEST_NAME),
     }
 
 
 def stack_signed_manifest(state_dir: Path) -> dict:
-    """A release manifest signed with the stack's release key.
-
-    An unpaired agent learns the relay pairing key only from a signed
-    manifest. It carries the checkout's own version, so the agent takes its
-    trust data and installs nothing.
-    """
+    """A manifest with the checkout's own version, signed with the stack's
+    release key: an agent takes its trust data and installs nothing."""
     import mobaide
-    from mobaide.manifest_signing import canonical_json
+    from agent_pairing import signed_manifest
 
-    release = _stack_private_key(state_dir, TRUST_KEY_NAME)
-    pairing = _stack_private_key(state_dir, PAIRING_KEY_NAME)
-    body = {
-        "version": mobaide.__version__,
-        "tarball_url": "https://manual-stack.invalid/agent.tar.gz",
-        "tarball_sha256": "0" * 64,
-        "wheel_url": "https://manual-stack.invalid/agent.whl",
-        "wheel_sha256": "0" * 64,
-        "released_at": _utc_now(),
-        "trust": {
-            "relay_pairing_public_keys": [
-                base64.b64encode(pairing.public_key().public_bytes_raw()).decode("ascii")
-            ],
-        },
-    }
-    signature = base64.b64encode(release.sign(canonical_json(body))).decode("ascii")
-    return {"body": body, "signature_b64": signature}
-
-
-def prepare_unpaired_prefix(state_dir: Path, relay_ws_url: str) -> Path:
-    """A new agent prefix as the installer leaves it: the pinned release key
-    and an env file that names the relay but no agent identity."""
-    from mobaide.agent._env_writer import env_path_for_prefix
-    from mobaide.agent.updater import InstallLayout
-
-    prefix = state_dir / UNPAIRED_AGENT_DIR_NAME
-    shutil.rmtree(prefix, ignore_errors=True)
-    layout = InstallLayout(prefix=prefix)
-    layout.trust_dir.mkdir(parents=True, exist_ok=True)
-    layout.trust_public_key.write_text(
-        stack_trust_key(state_dir) + "\n", encoding="utf-8", newline="\n"
+    return signed_manifest(
+        _stack_private_key(state_dir, TRUST_KEY_NAME),
+        _stack_private_key(state_dir, PAIRING_KEY_NAME),
+        mobaide.__version__,
     )
-    env_file = env_path_for_prefix(prefix)
-    env_file.parent.mkdir(parents=True, exist_ok=True)
-    env_file.write_text(
-        f"RELAY_SERVER_URL={relay_ws_url}\n", encoding="utf-8", newline="\n"
+
+
+def prepare_agent_prefix(
+    prefix: Path, state_dir: Path, relay_ws_url: str, *, keep_identity: bool
+) -> None:
+    from agent_pairing import write_installed_prefix
+
+    write_installed_prefix(
+        prefix, relay_ws_url, stack_trust_key(state_dir), keep_identity=keep_identity
     )
-    return prefix
 
 
-def unpaired_agent_id(prefix: Path) -> str | None:
-    """The agent ID that a QR claim wrote into ``prefix``, or None before it."""
-    env_file = prefix / "mobaide_agent" / ".env"
+def paired_agent_id(prefix: Path) -> str | None:
+    """The agent ID that a pairing wrote into ``prefix``, or None before it."""
+    from agent_pairing import paired_agent_id as id_in
+
     try:
-        values = read_env_file(env_file)
+        return id_in((prefix / "mobaide_agent" / ".env").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if values.get("RELAY_AGENT_ID") and values.get("RELAY_AGENT_TOKEN"):
-        return values["RELAY_AGENT_ID"]
-    return None
 
 
-def wait_for_pending_pairing(prefix: Path, child: "ChildProcess", timeout: float = 60.0) -> None:
-    """Wait until the unpaired agent has a pairing code to show."""
-    pending = prefix / "run" / "pending_pairing.json"
+def wait_for_pairing_code(
+    show_qr: Callable[[], str], child: "ChildProcess", timeout: float = 60.0
+) -> str:
+    """Wait until the unpaired agent shows a pairing code, and return it.
+    ``show_qr`` gives the output of one ``mobaide-agent show-qr``."""
+    from agent_pairing import code_in
+
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if pending.exists():
-            return
+        code = code_in(show_qr())
+        if code is not None:
+            return code
         if not child.alive():
             child.dump_tail()
             die(f"{child.name} exited with code {child.proc.returncode} before it "
                 "showed a pairing code (last log lines above)")
         time.sleep(0.5)
     child.dump_tail()
-    die(f"the unpaired agent showed no pairing code within {timeout:.0f}s "
-        f"(no {pending}); see the log lines above")
+    die(f"{child.name} showed no pairing code within {timeout:.0f}s; see the log "
+        "lines above")
+
+
+SHOW_QR_ARGS = ("show-qr", "--require-pending")
+ADD_DEVICE_ARGS = ("devices", "add", "--no-wait")
 
 
 def wants_strict_mode(args: argparse.Namespace) -> bool:
-    """Whether this run's agents accept only encrypted connections.
-
-    An app that reads only version 1 pairing codes has no secure channel, so
-    ``--pairing-qr-v1`` implies compatible mode.
-    """
-    return not (args.compatible or args.pairing_qr_v1)
+    """Whether this run's agents accept only encrypted connections."""
+    return not args.compatible
 
 
 def set_agent_mode(prefix: Path, *, strict: bool, allow_previews: bool) -> None:
@@ -1256,33 +1238,25 @@ def set_agent_mode(prefix: Path, *, strict: bool, allow_previews: bool) -> None:
         PreviewPermission(prefix / SETTINGS_FILE_NAME).store(True, strict=True)
 
 
-@contextlib.contextmanager
-def agent_identity_file(state: dict, agent_dir: Path):
-    """The env file that `mobaide-agent devices add` reads the agent's identity
-    from, as in an installed prefix.
+def agent_cli(prefix: Path, *cli_args: str, runtime: dict | None = None) -> dict:
+    """The ``subprocess`` arguments of one ``mobaide-agent`` command on ``prefix``."""
+    runtime = runtime or {}
+    env = base_child_env()
+    env["MOBAIDE_AGENT_PREFIX"] = str(prefix)
+    env.update(pair_web_origin_env(runtime))
+    return {
+        "args": [sys.executable, "-m", "mobaide", *cli_args, "--prefix", str(prefix)],
+        "env": env,
+        "cwd": str(prefix),
+    }
 
-    It exists only while the command runs. The stack agent takes its identity
-    from its process environment; a file left here would replace the
-    checkout's .env at the agent's next start.
-    """
-    env_file = agent_dir / "mobaide_agent" / ".env"
-    relay = f"ws://{local_probe_host(state['server_host'])}:{state['server_port']}"
-    env_file.parent.mkdir(parents=True, exist_ok=True)
-    env_file.write_text(
-        f"RELAY_SERVER_URL={relay}\n"
-        f"RELAY_AGENT_ID={state['agent_id']}\n"
-        f"RELAY_AGENT_TOKEN={state['agent_token']}\n",
-        encoding="utf-8",
-        newline="\n",
-    )
-    if os.name != "nt":
-        os.chmod(env_file, 0o600)
-    try:
-        yield env_file
-    finally:
-        env_file.unlink(missing_ok=True)
-        with contextlib.suppress(OSError):
-            env_file.parent.rmdir()
+
+def agent_cli_output(prefix: Path, *cli_args: str) -> str:
+    """What the command printed. It can hold a code, which is a secret: never log it."""
+    return subprocess.run(
+        **agent_cli(prefix, *cli_args), capture_output=True, encoding="utf-8",
+        errors="replace", timeout=60,
+    ).stdout
 
 
 def cmd_devices(args: argparse.Namespace) -> int:
@@ -1294,42 +1268,27 @@ def cmd_devices(args: argparse.Namespace) -> int:
     With ``--wsl`` it acts on the WSL agent of a running `up --wsl`.
     """
     state_dir = args.state_dir
-    state = _read_state(state_dir)
-    runtime = (state or {}).get("runtime") or {}
+    runtime = (_read_state(state_dir) or {}).get("runtime") or {}
     if args.wsl:
         target = runtime.get("wsl_agent")
-        if not state or not target:
+        if not isinstance(target, dict):
             die("no WSL agent is running; start one with `up --wsl`")
         return subprocess.call(
             wsl_command(target["distro"], target.get("user") or "", "bash", "-c",
-                        _WSL_DEVICES_SCRIPT, "_", target["work"], *args.devices_args),
-            env=build_wsl_devices_env(state, state_dir),
+                        _WSL_AGENT_CLI_SCRIPT, "_", target["work"], "devices",
+                        *args.devices_args),
+            env=_wsl_tool_env(),
         )
     unpaired_prefix = runtime.get("unpaired_prefix")
-    if unpaired_prefix:
-        prefix = Path(unpaired_prefix)
-        if unpaired_agent_id(prefix) is None:
-            die("the unpaired agent is not paired yet; scan its code first "
-                "(python tests/e2e/manual_stack.py show-qr)")
-        load_deps(auto_install=False)
-        env = base_child_env()
-        env["MOBAIDE_AGENT_PREFIX"] = str(prefix)
-        env.update(pair_web_origin_env(runtime))
-        command = [sys.executable, "-m", "mobaide", "devices", *args.devices_args,
-                   "--prefix", str(prefix)]
-        return subprocess.call(command, env=env, cwd=state_dir)
-    if not state or not state.get("agent_id") or not state.get("agent_token"):
-        die(f"no agent recorded in {state_dir}; run `up` first")
+    prefix = Path(unpaired_prefix) if unpaired_prefix else state_dir / AGENT_DIR_NAME
     load_deps(auto_install=False)
-    agent_dir = state_dir / "agent"
-    env = base_child_env()
-    env["MOBAIDE_AGENT_PREFIX"] = str(agent_dir)
-    env["MOBAIDE_AGENT_TRUST_KEY"] = stack_trust_key(state_dir)
-    env.update(pair_web_origin_env(runtime))
-    command = [sys.executable, "-m", "mobaide", "devices", *args.devices_args,
-               "--prefix", str(agent_dir)]
-    with agent_identity_file(state, agent_dir):
-        return subprocess.call(command, env=env, cwd=state_dir)
+    if paired_agent_id(prefix) is None:
+        die("the unpaired agent is not paired yet; scan its code first "
+            "(python tests/e2e/manual_stack.py show-qr)" if unpaired_prefix
+            else f"no paired agent in {state_dir}; run `up` first")
+    return subprocess.call(
+        **agent_cli(prefix, "devices", *args.devices_args, runtime=runtime)
+    )
 
 
 def pair_web_origin_env(runtime: dict) -> dict:
@@ -1345,20 +1304,12 @@ def cmd_show_qr(args: argparse.Namespace) -> int:
     It prints the pairing QR, the code line and the link to this terminal
     only: a version 2 code holds a pairing secret.
     """
-    state = _read_state(args.state_dir)
-    runtime = (state or {}).get("runtime") or {}
+    runtime = (_read_state(args.state_dir) or {}).get("runtime") or {}
     prefix = runtime.get("unpaired_prefix")
     if not prefix:
         die("no unpaired agent is running; start one with `up --unpaired`")
     load_deps(auto_install=False)
-    env = base_child_env()
-    env["MOBAIDE_AGENT_PREFIX"] = prefix
-    if runtime.get("pairing_qr_version"):
-        env["MOBAIDE_AGENT_PAIRING_QR_VERSION"] = str(runtime["pairing_qr_version"])
-    env.update(pair_web_origin_env(runtime))
-    command = [sys.executable, "-m", "mobaide", "show-qr", "--require-pending",
-               "--prefix", prefix]
-    return subprocess.call(command, env=env, cwd=args.state_dir)
+    return subprocess.call(**agent_cli(Path(prefix), *SHOW_QR_ARGS, runtime=runtime))
 
 
 def build_web_env(
@@ -1405,8 +1356,8 @@ def wait_for_http_ok(
     die(f"{child.name} did not become ready within {timeout:.0f}s ({url})")
 
 
-def provision(deps, client, state: dict, save, *, with_agent: bool = True) -> None:
-    """Login (register on first run) and ensure the persisted agent exists."""
+def sign_in(deps, client, state: dict) -> None:
+    """Log in to the persisted account; the first run registers it."""
     try:
         client.register_and_login(state["email"], state["password"])
     except (deps.httpx.HTTPError, RuntimeError) as exc:
@@ -1415,59 +1366,105 @@ def provision(deps, client, state: dict, save, *, with_agent: bool = True) -> No
             "The credentials in state.json no longer match the server DB.\n"
             "Rerun with --fresh (new account) or pass matching --email/--password."
         )
-    if with_agent:
-        ensure_agent(client, state, save)
 
 
-def ensure_agent(client, state: dict, save, prefix: str = "") -> None:
-    """Reuse the persisted agent ``<prefix>agent_*`` or create it."""
-    name_key, id_key, token_key = (
-        f"{prefix}agent_name", f"{prefix}agent_id", f"{prefix}agent_token")
-    name = state[name_key]
-    if state.get(id_key) and state.get(token_key):
-        known_ids = {a.get("agent_id") for a in client.list_agents()}
-        if state[id_key] in known_ids:
-            log(f"reusing agent '{name}' ({state[id_key][:8]}...)")
+def stack_device(deps, state: dict):
+    """The stack's own device, with the agent keys that it pinned."""
+    from mobaide.secure_channel.noise import KeyPair
+
+    saved = state.get("device")
+    if not saved:
+        return deps.mmc.MockDevice(name="manual-stack")
+    return deps.mmc.MockDevice(
+        name="manual-stack",
+        key=KeyPair.from_private_key(bytes.fromhex(saved["private_key"])),
+        device_id=saved["device_id"],
+        pinned={agent: bytes.fromhex(key) for agent, key in saved["pinned"].items()},
+    )
+
+
+def reuse_agent(client, state: dict, prefix_agent_id: str | None, kind: str = "") -> bool:
+    """Whether the agent in the prefix is still one of this account that the
+    stack's device is enrolled with. If not, forget the persisted agent: the
+    caller then lets the prefix pair again.
+
+    ``kind`` is the start of the state keys, "" or "wsl_".
+    """
+    name, agent_id = state[f"{kind}agent_name"], state.get(f"{kind}agent_id")
+    pinned = (state.get("device") or {}).get("pinned") or {}
+    known = {agent["agent_id"] for agent in client.list_agents()}
+    if prefix_agent_id and prefix_agent_id in known and prefix_agent_id in pinned:
+        state[f"{kind}agent_id"] = prefix_agent_id
+        log(f"reusing agent '{name}' ({prefix_agent_id[:8]}...)")
+        return True
+    for stale in {agent_id, prefix_agent_id} & known:
+        log(f"agent '{name}' ({stale[:8]}...) cannot be reused; pairing a new one")
+        client.delete_agent(stale)
+    state[f"{kind}agent_id"] = None
+    return False
+
+
+def pair_agent(
+    deps, client, state: dict, save, child: ChildProcess, show_qr: Callable[[], str],
+    kind: str = "",
+) -> None:
+    """Pair an unpaired agent as a user does: the stack's own device scans the
+    code that the agent shows, and enrols."""
+    name = state[f"{kind}agent_name"]
+    device = stack_device(deps, state)
+    code = wait_for_pairing_code(show_qr, child)
+    try:
+        app = client.pair(device, code, name)
+    except Exception as exc:  # noqa: BLE001 - every cause ends the run
+        child.dump_tail()
+        die(f"could not pair the {child.name} ({type(exc).__name__}: {exc})")
+    state[f"{kind}agent_id"] = app.agent_id
+    state["device"] = {
+        "device_id": device.device_id,
+        "private_key": device.key.private_key.hex(),
+        "pinned": {agent: key.hex() for agent, key in device.pinned.items()},
+    }
+    save()
+    log(f"paired agent '{name}' ({app.agent_id[:8]}...) by its code")
+
+
+def wait_for_agent_online(client, agent_id: str, child: ChildProcess,
+                          *, timeout: float) -> None:
+    """The gate against close code 4012: the relay tunnel of the agent is up,
+    not only its HTTP port."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not child.alive():
+            child.dump_tail()
+            die(f"{child.name} exited with code {child.proc.returncode} during "
+                "startup (last log lines above; full log in the state dir)")
+        with contextlib.suppress(TimeoutError):
+            client.wait_agent_online(agent_id, timeout=1.0)
+            log(f"{child.name} tunnel is online")
             return
-        log(f"persisted agent '{name}' no longer exists on the server; creating a new one")
-    agent_id, agent_token = client.create_agent(name)
-    state[id_key] = agent_id
-    state[token_key] = agent_token
-    save()  # persist BEFORE the agent boots: the raw token is shown only once
-    log(f"created agent '{name}' ({agent_id[:8]}...)")
+    child.dump_tail()
+    die(f"{child.name} is not online at the relay after {timeout:.0f}s")
 
 
-def fresh_enrolment_code(state_dir: Path, state: dict) -> str | None:
+def fresh_enrolment_code(state_dir: Path) -> str | None:
     """A fresh `devices add` code of the stack agent, or None. Never logged.
 
     It works once and for 10 minutes, so each client gets its own.
     """
-    agent_dir = state_dir / "agent"
-    env = base_child_env()
-    env["MOBAIDE_AGENT_PREFIX"] = str(agent_dir)
-    env["MOBAIDE_AGENT_TRUST_KEY"] = stack_trust_key(state_dir)
-    with agent_identity_file(state, agent_dir):
-        result = subprocess.run(
-            [sys.executable, "-m", "mobaide", "devices", "add", "--no-wait",
-             "--prefix", str(agent_dir)],
-            env=env, cwd=state_dir, capture_output=True, text=True,
-            encoding="utf-8", timeout=60,
-        )
-    for line in result.stdout.splitlines():
-        if line.startswith("MOBA2|"):
-            return line
-    log(f"WARNING: `devices add` gave no code (exit {result.returncode}): "
-        f"{result.stderr.strip()}")
-    return None
+    from agent_pairing import code_in  # needs the agent's dependencies
+
+    code = code_in(agent_cli_output(state_dir / AGENT_DIR_NAME, *ADD_DEVICE_ARGS))
+    if code is None:
+        log("WARNING: `devices add` gave no enrolment code")
+    return code
 
 
 def wants_auto_enrol(args: argparse.Namespace) -> bool:
     """Whether the clients that this run launches get an enrolment code.
 
-    Not in compatible mode, which is there to see the "Not encrypted" states,
-    and not with ``--unpaired``, where the pairing scan enrols the app.
+    Not with ``--unpaired``, where the pairing scan enrols the app.
     """
-    return wants_strict_mode(args) and not args.unpaired and not args.no_enrol
+    return not args.unpaired and not args.no_enrol
 
 
 def running_stack_enrolment_code(state_dir: Path, state: dict) -> str | None:
@@ -1475,7 +1472,7 @@ def running_stack_enrolment_code(state_dir: Path, state: dict) -> str | None:
     running `up` that enrols its clients."""
     if not (state.get("runtime") or {}).get("auto_enrol"):
         return None
-    return fresh_enrolment_code(state_dir, state)
+    return fresh_enrolment_code(state_dir)
 
 
 class EnrolmentWatch:
@@ -1516,56 +1513,26 @@ class EnrolmentWatch:
             self.expected.clear()
 
 
-async def secure_smoke(deps, client, state: dict, state_dir: Path, marker: bytes) -> bytes:
-    """The smoke session of an enrolled device, on the secure channel only."""
-    from mobaide.secure_channel.store import DeviceList, secure_channel_dir
-
-    agent_id = state["agent_id"]
-    device = deps.mmc.MockDevice(name="manual-stack-smoke")
-    token = client.mint_mobile_token(agent_id, device=device)
-    code = fresh_enrolment_code(state_dir, state)
-    if code is None:
-        die("smoke: no enrolment code (see the warning above)")
-    await client.enrol(device, code, mobile_token=token)
-    try:
-        created = await client.secure_request(
-            device, agent_id, token, "POST", "/api/sessions", {})
-        if not 200 <= created.status < 300:
-            die(f"smoke: session create failed ({created.status}: {created.body})")
-        return await client.secure_drive_session(
-            device, agent_id, created.body["session_id"], token,
-            frame=deps.mmc.FRAME_INPUT + marker, expect=marker)
-    finally:
-        DeviceList(secure_channel_dir(state_dir / "agent")).remove(
-            device.key.public_key.hex())
-
-
-def run_smoke(deps, client, state: dict, state_dir: Path, *, strict: bool) -> None:
-    """Deterministic echo round-trip through server + agent (fake PTY only)."""
+def run_smoke(deps, client, state: dict) -> None:
+    """Deterministic echo round-trip over the secure channel, through server and
+    agent (fake PTY only)."""
     import asyncio
 
-    if sys.platform == "win32":
-        # websockets' asyncio client hangs under the Proactor loop (see conftest).
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     marker = f"manual-stack-smoke-{secrets.token_hex(4)}".encode()
-    if strict:
-        output = asyncio.run(secure_smoke(deps, client, state, state_dir, marker))
-        log(f"smoke PASS: marker echoed through the secure channel ({len(output)} bytes)")
-        return
-    mobile_token = client.mint_mobile_token(
-        state["agent_id"], device_name="manual-stack-smoke"
+    device, agent_id = stack_device(deps, state), state["agent_id"]
+    app = deps.mmc.EnrolledApp(
+        client, device, agent_id, client.mint_mobile_token(agent_id, device=device)
     )
-    session_id = client.create_shell_session(state["agent_id"], mobile_token)
-    output = asyncio.run(
-        client.drive_session(
-            state["agent_id"],
-            session_id,
-            mobile_token,
-            frame=deps.mmc.FRAME_INPUT + marker,
-            expect=marker,
+
+    async def echo() -> bytes:
+        session_id = await app.create_session()
+        return await app.drive_session(
+            session_id, frame=deps.mmc.FRAME_INPUT + marker, expect=marker
         )
-    )
-    log(f"smoke PASS: marker echoed through the relay ({len(output)} bytes)")
+
+    output = asyncio.run(echo())
+    log("smoke PASS: marker echoed over the secure channel "
+        f"({len(output)} bytes)")
 
 
 # --------------------------------------------------------------------------
@@ -1599,20 +1566,13 @@ _WSL_AGENT_STOP_SCRIPT = (
     'for _ in $(seq 50); do kill -0 "$p" 2>/dev/null || exit 0; sleep 0.2; done; '
     'kill -KILL "$p" 2>/dev/null || true'
 )
-# $1 work dir, then the `mobaide` arguments.
+# $1 = work dir, then the arguments of `mobaide-agent`.
 _WSL_AGENT_CLI_SCRIPT = (
-    'set -eu; work="$1"; shift; mkdir -p "$work/agent"; cd "$work/agent"; '
+    'work="$1"; shift; export MOBAIDE_AGENT_PREFIX="$work/agent"; '
     'exec "$work/venv/bin/python" -m mobaide "$@" --prefix "$work/agent"'
 )
-# $1 work dir, then the `devices` arguments. The env file is the same
-# short-lived one that agent_identity_file writes for the Windows agent.
-_WSL_DEVICES_SCRIPT = (
-    'set -eu; umask 077; work="$1"; shift; cd "$work/agent"; mkdir -p mobaide_agent; '
-    "trap 'rm -f mobaide_agent/.env; rmdir mobaide_agent 2>/dev/null || true' EXIT; "
-    'printf "%s\\n" "RELAY_SERVER_URL=$RELAY_SERVER_URL" "RELAY_AGENT_ID=$RELAY_AGENT_ID" '
-    '"RELAY_AGENT_TOKEN=$RELAY_AGENT_TOKEN" > mobaide_agent/.env; '
-    '"$work/venv/bin/python" -m mobaide devices "$@" --prefix "$work/agent"'
-)
+# Runs the Python source on stdin. $1 = work dir, then its sys.argv[1:].
+_WSL_PYTHON_SCRIPT = 'work="$1"; shift; exec "$work/venv/bin/python" - "$@"'
 _WSL_SYNC_SOURCE_SCRIPT = (
     'set -eu; d="$1"; rm -rf "$d.new"; mkdir -p "$d.new"; tar -x -C "$d.new"; '
     'rm -rf "$d"; mv "$d.new" "$d"'
@@ -2148,21 +2108,45 @@ def wsl_relay_host(
     )
 
 
+def wsl_paired_agent_id(target: dict) -> str | None:
+    """The agent ID that an earlier pairing wrote into the prefix in the distro."""
+    from agent_pairing import paired_agent_id as id_in
+
+    env_file = run_wsl(target, 'cat "$1/agent/mobaide_agent/.env"', target["work"])
+    return id_in(_wsl_output(env_file)) if env_file.returncode == 0 else None
+
+
+def prepare_wsl_agent_prefix(
+    target: dict, state_dir: Path, relay_ws_url: str, *, keep_identity: bool
+) -> None:
+    """`prepare_agent_prefix` for the prefix in the distro."""
+    source = (SCRIPT_DIR / "agent_pairing.py").read_text(encoding="utf-8") + (
+        "\nimport sys\n"
+        "write_installed_prefix(Path(sys.argv[1]), sys.argv[2], sys.argv[3], "
+        "keep_identity=sys.argv[4] == '1')\n"
+    )
+    _wsl_check(
+        run_wsl(target, _WSL_PYTHON_SCRIPT, target["work"], f"{target['work']}/agent",
+                relay_ws_url, stack_trust_key(state_dir), "1" if keep_identity else "0",
+                stdin=source.encode("utf-8")),
+        "preparing the agent prefix",
+    )
+
+
 def build_wsl_agent_env(
     state: dict, args: argparse.Namespace, work: str, relay_host: str, agent_port: int,
     relay_port: int | None = None,
 ) -> dict:
-    """Env for wsl.exe; WSLENV forwards the agent's variables into Linux, so
-    the token never appears on a command line."""
+    """Env for wsl.exe; WSLENV forwards the agent's variables into Linux. The
+    identity is not here: the pairing wrote it into the prefix in the distro."""
     agent_vars = {
         "MOBAIDE_ENV": "test" if args.fake_pty else "production",
         "JWT_SECRET_KEY": state["jwt_secret_key"],
         "HOST": "127.0.0.1",
         "PORT": str(agent_port),
         "RELAY_SERVER_URL": f"ws://{relay_host}:{relay_port or args.port}",
-        "RELAY_AGENT_ID": state["wsl_agent_id"],
-        "RELAY_AGENT_TOKEN": state["wsl_agent_token"],
         "MOBAIDE_AGENT_ALLOW_INSECURE_WS": "1",
+        "MOBAIDE_AGENT_ALLOW_INSECURE_TRUST_KEY_FETCH": "1",
         "MOBAIDE_AGENT_PREFIX": f"{work}/agent",
         "USER_STORE_PATH": "users.json",
         "PROJECTS_STORE_PATH": "projects.json",
@@ -2173,10 +2157,6 @@ def build_wsl_agent_env(
         "PYTHONUNBUFFERED": "1",
         "PYTHONIOENCODING": "utf-8",
     }
-    return _wslenv_forwarding(agent_vars)
-
-
-def _wslenv_forwarding(agent_vars: dict) -> dict:
     env = dict(os.environ)
     for var in SANITIZED_ENV_VARS:
         env.pop(var, None)
@@ -2186,20 +2166,6 @@ def _wslenv_forwarding(agent_vars: dict) -> dict:
     env["WSLENV"] = ":".join(inherited + [f"{name}/u" for name in agent_vars])
     env["WSL_UTF8"] = "1"
     return env
-
-
-def build_wsl_devices_env(state: dict, state_dir: Path) -> dict:
-    """Env for `devices --wsl`. The code names the relay as the Windows agent's
-    codes do, so an app sees one server for both agents."""
-    return _wslenv_forwarding({
-        "RELAY_SERVER_URL":
-            f"ws://{local_probe_host(state['server_host'])}:{state['server_port']}",
-        "RELAY_AGENT_ID": state["wsl_agent_id"],
-        "RELAY_AGENT_TOKEN": state["wsl_agent_token"],
-        "MOBAIDE_AGENT_TRUST_KEY": stack_trust_key(state_dir),
-        "PYTHONIOENCODING": "utf-8",
-        **pair_web_origin_env(state.get("runtime") or {}),
-    })
 
 
 def set_wsl_agent_mode(target: dict, *, strict: bool, allow_previews: bool) -> None:
@@ -2238,24 +2204,6 @@ class WslAgentProcess(ChildProcess):
     def stop(self, psutil_mod) -> None:
         stop_wsl_agent(self.target)
         super().stop(psutil_mod)
-
-
-def wait_for_agents_online(client, token: str, minimum: int, *, timeout: float,
-                           children: list[ChildProcess]) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        for child in children:
-            if not child.alive():
-                child.dump_tail()
-                die(f"{child.name} exited with code {child.proc.returncode} during "
-                    "startup (last log lines above; full log in the state dir)")
-        with contextlib.suppress(Exception):
-            if client.health(token=token).get("agents_online", 0) >= minimum:
-                return
-        time.sleep(0.5)
-    for child in children:
-        child.dump_tail()
-    die(f"agents_online < {minimum} after {timeout:.0f}s")
 
 
 # --------------------------------------------------------------------------
@@ -3049,14 +2997,16 @@ def launch_android_app(
     """Start the app with the stack's credentials, so a signed-out DEBUG build
     signs itself in (see DevLoginHandoff), and with ``enrol_code`` enrols
     itself. The code is a secret, so it never goes to the log."""
-    result = _run_tool([
-        emu.adb, "-s", emu.serial, "shell", android_launch_command(state, enrol_code),
-    ])
+    # Not as an argument: adbd writes the arguments of `adb shell` to the device's log.
+    result = _run_tool([emu.adb, "-s", emu.serial, "shell"],
+                       stdin_text=android_launch_command(state, enrol_code) + "\n")
     output = (result.stdout + result.stderr) if result is not None else ""
     if result is not None and result.returncode == 0 and "Error" not in output:
         log(f"launched {ANDROID_APP_ID} on {emu.serial} (signs in as "
             f"{state['email']} if signed out)")
         return True
+    if enrol_code:  # `am` echoes the intent, extras included
+        output = output.replace(enrol_code, "CODE")
     log(f"WARNING: could not launch {ANDROID_APP_ID} on {emu.serial} "
         f"({output.strip()[-200:] or 'adb failed'})")
     return False
@@ -3460,27 +3410,26 @@ def print_ready_banner(
             "link; iOS simulator: `ios --pairing-code CODE`)",
         ]
     else:
-        lines.append(f"  Agent:              {state['agent_name']} (online, id "
+        lines.append(f"  Agent:              {state['agent_name']} (paired and online, id "
                      f"{state['agent_id'][:8]}...)")
-    if wants_strict_mode(args):
-        lines.append("  Encryption:         end to end, required (strict mode)")
-        if wants_auto_enrol(args):
-            lines.append("      clients that this stack launches enrol by themselves; "
-                         "for any other app or browser:")
-        else:
-            lines.append("      enrol each app and browser once:")
-        if getattr(args, "unpaired", False):
-            lines.append("      the pairing scan enrols the first one; for more: "
-                         "python tests/e2e/manual_stack.py devices add")
-        else:
-            lines.append("      python tests/e2e/manual_stack.py devices add   (QR, code "
-                         "line and link; iOS simulator: `ios --pairing-code CODE`)")
-        if wsl_distro:
-            lines.append("      python tests/e2e/manual_stack.py devices --wsl add   "
-                         "(the WSL agent)")
+    lines.append("  Encryption:         end to end, required (strict mode)"
+                 if wants_strict_mode(args) else
+                 "  Encryption:         compatible mode: the agents also accept connections "
+                 "that are not encrypted (apps from before the secure channel)")
+    if wants_auto_enrol(args):
+        lines.append("      clients that this stack launches enrol by themselves; "
+                     "for any other app or browser:")
     else:
-        lines.append("  Encryption:         optional (compatible mode): the agents also accept "
-                     "connections that are not encrypted")
+        lines.append("      enrol each app and browser once:")
+    if getattr(args, "unpaired", False):
+        lines.append("      the pairing scan enrols the first one; for more: "
+                     "python tests/e2e/manual_stack.py devices add")
+    else:
+        lines.append("      python tests/e2e/manual_stack.py devices add   (QR, code "
+                     "line and link; iOS simulator: `ios --pairing-code CODE`)")
+    if wsl_distro:
+        lines.append("      python tests/e2e/manual_stack.py devices --wsl add   "
+                     "(the WSL agent)")
     if wsl_distro:
         lines.append(f"  WSL agent:          {state['wsl_agent_name']} (online in WSL "
                      f"'{wsl_distro}', id {state['wsl_agent_id'][:8]}...; log "
@@ -3489,7 +3438,7 @@ def print_ready_banner(
         opens = "opens in your browser" if not args.no_browser else "--no-browser"
         lines.append(f"  Web client:         http://localhost:{args.web_port}  "
                      f"(vite dev, proxied to this stack; {opens})")
-        lines.append("      /login signs in with the App login above by itself")
+        lines.append("      it signs in with the App login above by itself")
     if getattr(args, "preview", False):
         domain = preview_env(args, lan_ip)["PREVIEW_DOMAIN"]
         lines.append(f"  Previews:           http://<label>.{domain}/  (--preview; plain "
@@ -3587,8 +3536,9 @@ def open_web_client(port: int) -> None:
 # --------------------------------------------------------------------------
 
 
-def merge_external_install_state(state_dir: Path, state: dict) -> None:
-    """Fold in install bookkeeping a concurrent client subcommand wrote.
+def merge_external_install_state(state_dir: Path, state: dict) -> set[str]:
+    """Fold in the bookkeeping of a concurrent client subcommand. Return the
+    clients whose file that subcommand took over, so ``up`` restores it on stop.
 
     The READY banner tells the operator to run ``ios --install-app`` from
     another shell while ``up`` keeps streaming logs. That process records its
@@ -3600,12 +3550,19 @@ def merge_external_install_state(state_dir: Path, state: dict) -> None:
     try:
         on_disk = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return
+        return set()
+    taken_over = set()
     for key in ("android", "ios"):
-        external = (on_disk.get(key) or {}).get("installed_urls")
-        if isinstance(external, dict) and external:
-            client = state.setdefault(key, _default_client_state())
-            client.setdefault("installed_urls", {}).update(external)
+        external = on_disk.get(key) or {}
+        client = state.setdefault(key, _default_client_state())
+        if external.get("managed_url") and not client.get("managed_url"):
+            taken_over.add(key)
+            for field in ("checkout", "managed_url", "baked_url",
+                          "previous_central_server_url", "previous_line"):
+                client[field] = external.get(field)
+        if isinstance(external.get("installed_urls"), dict):
+            client.setdefault("installed_urls", {}).update(external["installed_urls"])
+    return taken_over
 
 
 def cmd_up(args: argparse.Namespace) -> int:
@@ -3615,8 +3572,7 @@ def cmd_up(args: argparse.Namespace) -> int:
             die("--wsl and --wsl-reset need Windows (an agent inside a WSL distro)")
         wsl_cfg = load_wsl_config(args.wsl_config)
     if args.unpaired and wsl_cfg is not None:
-        die("--unpaired cannot run with --wsl: the WSL agent waits for the stack "
-            "agent's tunnel, which an unpaired agent opens only after its scan")
+        die("--unpaired cannot run with --wsl; run them one after the other")
     if args.unpaired and args.smoke:
         die("--smoke needs a paired agent; drop --unpaired")
     deps = load_deps(auto_install=True, reinstall=args.reinstall)
@@ -3656,10 +3612,12 @@ def cmd_up(args: argparse.Namespace) -> int:
             }
     if args.fresh and state_dir.exists():
         log(f"--fresh: wiping state dir {state_dir}")
-        shutil.rmtree(state_dir, ignore_errors=True)
+        wipe_state_dir(state_dir)
 
     server_dir = state_dir / "server"
-    agent_dir = state_dir / "agent"
+    agent_dir = state_dir / (UNPAIRED_AGENT_DIR_NAME if args.unpaired else AGENT_DIR_NAME)
+    if args.unpaired:
+        shutil.rmtree(agent_dir, ignore_errors=True)  # new on each run
     logs_dir = state_dir / "logs"
     for d in (server_dir, agent_dir, logs_dir):
         d.mkdir(parents=True, exist_ok=True)
@@ -3794,10 +3752,9 @@ def cmd_up(args: argparse.Namespace) -> int:
             log(f"dev-server previews: http://<label>.{previews['PREVIEW_DOMAIN']}/ "
                 "(plain HTTP; sslip.io must resolve from the browser's network)")
         release_token = secrets.token_urlsafe(24)
-        if args.unpaired:
-            # The relay refuses a manifest that is not newer than the one it
-            # holds, so each unpaired run starts with an empty store.
-            (server_dir / UNPAIRED_MANIFEST_NAME).unlink(missing_ok=True)
+        # The relay refuses a manifest that is not newer than the one it holds,
+        # so each run starts with an empty store.
+        (server_dir / "manifest.json").unlink(missing_ok=True)
         log(f"starting central_server on {args.host}:{args.port} (MOBAIDE_ENV=test)")
         server = ChildProcess(
             "server",
@@ -3805,8 +3762,7 @@ def cmd_up(args: argparse.Namespace) -> int:
             build_server_env(state, args, server_dir, {
                 **cloud_voice_env(args, fake_speech),
                 **previews,
-                **(unpaired_relay_env(state_dir, server_dir, release_token)
-                   if args.unpaired else {}),
+                **pairing_relay_env(state_dir, release_token),
             }),
             server_dir,
             logs_dir / "server.log",
@@ -3822,25 +3778,23 @@ def cmd_up(args: argparse.Namespace) -> int:
         )
 
         client = deps.mmc.MockMobileClient(f"http://{probe_host}:{args.port}")
-        provision(deps, client, state, save, with_agent=not args.unpaired)
-        agent_prefix = agent_dir
+        sign_in(deps, client, state)
+        deps.httpx.post(
+            f"http://{probe_host}:{args.port}/api/internal/agent_manifest",
+            json=stack_signed_manifest(state_dir),
+            headers={"X-Release-Token": release_token},
+            timeout=30,
+        ).raise_for_status()
+        reused = not args.unpaired and reuse_agent(
+            client, state, paired_agent_id(agent_dir)
+        )
+        prepare_agent_prefix(agent_dir, state_dir, f"ws://{probe_host}:{args.port}",
+                             keep_identity=reused)
         if args.unpaired:
-            deps.httpx.post(
-                f"http://{probe_host}:{args.port}/api/internal/agent_manifest",
-                json=stack_signed_manifest(state_dir),
-                headers={"X-Release-Token": release_token},
-                timeout=30,
-            ).raise_for_status()
-            agent_prefix = prepare_unpaired_prefix(
-                state_dir, f"ws://{probe_host}:{args.port}"
-            )
-            state["runtime"]["unpaired_prefix"] = str(agent_prefix)
-            if args.pairing_qr_v1:
-                state["runtime"]["pairing_qr_version"] = 1
-            save()
-
+            state["runtime"]["unpaired_prefix"] = str(agent_dir)
+        save()
         strict = wants_strict_mode(args)
-        set_agent_mode(agent_prefix, strict=strict, allow_previews=args.preview)
+        set_agent_mode(agent_dir, strict=strict, allow_previews=args.preview)
         log("agent mode: strict (only encrypted connections from enrolled devices)"
             if strict else
             "agent mode: compatible (also accepts connections that are not encrypted)")
@@ -3850,8 +3804,8 @@ def cmd_up(args: argparse.Namespace) -> int:
         agent = ChildProcess(
             "agent",
             [sys.executable, "-u", "-m", "mobaide"],
-            build_agent_env(state, args, agent_prefix, agent_port),
-            agent_prefix,
+            build_agent_env(state, args, agent_dir, agent_port),
+            agent_dir,
             logs_dir / "agent.log",
         )
         children.append(agent)
@@ -3864,26 +3818,28 @@ def cmd_up(args: argparse.Namespace) -> int:
             child=agent,
             expect_status_ok=True,
         )
-        admin_token = client.login(_HEALTH_ADMIN_EMAIL, _HEALTH_ADMIN_PASSWORD)
+        show_qr = lambda: agent_cli_output(agent_dir, *SHOW_QR_ARGS)  # noqa: E731
         if args.unpaired:
-            wait_for_pending_pairing(agent_prefix, agent)
+            wait_for_pairing_code(show_qr, agent)
             log("the agent waits for a pairing scan; show its code from another "
                 "shell: python tests/e2e/manual_stack.py show-qr")
         else:
-            # The 4012-safe gate: agent's relay tunnel is up, not just its HTTP
-            # port. agents_online is admin-gated, so poll with the seeded admin's
-            # token, not the app-owner's (which the agent-ownership endpoints
-            # reject as admin).
-            client.wait_agents_online(1, timeout=45, token=admin_token)
-            log("agent tunnel is online (agents_online >= 1)")
+            if not reused:
+                pair_agent(deps, client, state, save, agent, show_qr)
+            wait_for_agent_online(client, state["agent_id"], agent, timeout=45)
 
         if wsl_cfg is not None:
             assert wsl_work is not None
             state.setdefault("wsl_agent_name", DEFAULT_WSL_AGENT_NAME)
-            ensure_agent(client, state, save, prefix="wsl_")
             relay_host, relay_port, wsl_forwarder = wsl_relay_host(wsl_cfg, args, lan_ip)
             wsl_target = {"distro": wsl_cfg.distro, "user": wsl_cfg.user,
                           "work": wsl_work}
+            wsl_reused = reuse_agent(
+                client, state, wsl_paired_agent_id(wsl_target), "wsl_"
+            )
+            prepare_wsl_agent_prefix(wsl_target, state_dir,
+                                     f"ws://{relay_host}:{relay_port}",
+                                     keep_identity=wsl_reused)
             # Recorded before the spawn: a hard-killed run's Linux process is
             # then still reaped by the next up/stop/clean.
             state["runtime"]["wsl_agent"] = wsl_target
@@ -3901,23 +3857,28 @@ def cmd_up(args: argparse.Namespace) -> int:
             children.append(wsl_agent)
             record_runtime_process(state, "wsl_agent", wsl_agent.proc.pid, deps.psutil)
             save()
-            wait_for_agents_online(client, admin_token, 2, timeout=90,
-                                   children=[wsl_agent])
-            log("WSL agent tunnel is online (agents_online >= 2)")
+            if not wsl_reused:
+                pair_agent(
+                    deps, client, state, save, wsl_agent,
+                    lambda: _wsl_output(run_wsl(
+                        wsl_target, _WSL_AGENT_CLI_SCRIPT, wsl_work, *SHOW_QR_ARGS)),
+                    "wsl_",
+                )
+            wait_for_agent_online(client, state["wsl_agent_id"], wsl_agent, timeout=90)
 
         if args.smoke:
             if args.fake_pty:
-                run_smoke(deps, client, state, state_dir, strict=strict)
+                run_smoke(deps, client, state)
             else:
                 log("--smoke needs --fake-pty (deterministic echo backend); skipping")
 
         auto_enrol = wants_auto_enrol(args)
         state["runtime"]["auto_enrol"] = auto_enrol
         save()
-        enrolments = EnrolmentWatch(agent_prefix)
+        enrolments = EnrolmentWatch(agent_dir)
 
         def client_code() -> str | None:
-            return fresh_enrolment_code(state_dir, state) if auto_enrol else None
+            return fresh_enrolment_code(state_dir) if auto_enrol else None
 
         # Web boots last so a server/agent startup failure never has vite log
         # lines interleaved into its diagnostics; the Vite proxy connects per
@@ -3966,7 +3927,7 @@ def cmd_up(args: argparse.Namespace) -> int:
             time.sleep(1)
             enrolments.poll()
             if args.unpaired and not paired_by_qr:
-                qr_agent_id = unpaired_agent_id(agent_prefix)
+                qr_agent_id = paired_agent_id(agent_dir)
                 if qr_agent_id:
                     paired_by_qr = True
                     log(f"the agent is paired by QR (id {qr_agent_id[:8]}...); "
@@ -3998,8 +3959,7 @@ def cmd_up(args: argparse.Namespace) -> int:
         stop_request.unlink(missing_ok=True)
         state["runtime"] = {}
         state_exists = (state_dir / "state.json").exists()
-        if state_exists:
-            merge_external_install_state(state_dir, state)
+        taken_over = merge_external_install_state(state_dir, state)
         # Restore the checkout to its pre-test state so a normal or release
         # build is not left pointing at the throwaway stack. The installed debug
         # app keeps its baked-in URL, so this neither disconnects the phone nor
@@ -4007,14 +3967,14 @@ def cmd_up(args: argparse.Namespace) -> int:
         # Skipped when state.json is gone (a concurrent `clean` already reverted,
         # and revert_android_files would re-create the deleted state dir).
         restored = []
-        if android.synced and not args.keep_android and state_exists:
+        if (android.synced or "android" in taken_over) and not args.keep_android and state_exists:
             try:
                 revert_android_files(state, save)
                 restored.append("android/local.properties")
             except OSError as exc:
                 log(f"could not restore android/local.properties on stop ({exc}); "
                     "run `python tests/e2e/manual_stack.py android --revert` manually")
-        if ios.synced and not args.keep_ios and state_exists:
+        if (ios.synced or "ios" in taken_over) and not args.keep_ios and state_exists:
             try:
                 revert_ios_files(state, save)
                 restored.append("ios/Config/Local.xcconfig")
@@ -4420,11 +4380,6 @@ def build_parser() -> argparse.ArgumentParser:
                     help="boot a new unpaired agent, as after an install, so an "
                          "app pairs it by QR: run `show-qr` from another shell "
                          "to see its code. A plain `up` uses the stack agent again")
-    up.add_argument("--pairing-qr-v1", action="store_true",
-                    help="the agent shows version 1 pairing codes (MOBA1), as for "
-                         "an app from before the secure channel: sets "
-                         "MOBAIDE_AGENT_PAIRING_QR_VERSION=1 for it; implies "
-                         "--compatible")
     up.add_argument("--compatible", action="store_true",
                     help="boot the agents in compatible mode, which also accepts "
                          "connections that are not encrypted (default: strict "

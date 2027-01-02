@@ -35,9 +35,8 @@ import java.io.IOException
 
 /**
  * The "Allow previews" switch of [PreviewsSettingViewModel]: shown only for an
- * agent that has it and has sent its value; a save refused for the secure
- * channel rule says so, any other failure gets the generic error; on a strict
- * computer the consent goes out only after the user accepted. And the open
+ * agent that has it and has sent its value; a failed save says so and frees
+ * the box; on a strict computer the consent goes out only after the user accepted. And the open
  * previews of the computer: which session opened each one, and Stop.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -110,26 +109,19 @@ class PreviewsSettingViewModelTest {
     }
 
     @Test
-    fun aRefusedSave_namesTheSecureChannelRule_andAnyOtherFailureGetsTheGenericError() = runTest {
-        coEvery { repository.previewsSettingSupport() } returns SUPPORT
-        settings.value = settings(PreviewsSettings(allowed = true))
+    fun aFailedSave_saysSo_andShowsTheAgentsValueAgain() = runTest {
+        previewsSwitchOn()
+        coEvery { repository.setPreviewsAllowed(false) } throws IOException("offline")
         val vm = viewModel()
         runCurrent()
-        val cases = listOf(
-            ApiException(403, """{"detail":{"code":"secure_channel_required","message":"Use the secure channel."}}""") to
-                PreviewsSaveError.SecureChannelRequired,
-            ApiException(500, """{"detail":{"code":"storage_error","message":"disk full"}}""") to
-                PreviewsSaveError.Failed,
-            IOException("offline") to PreviewsSaveError.Failed,
-        )
 
-        for ((failure, error) in cases) {
-            coEvery { repository.setPreviewsAllowed(false) } throws failure
-            vm.setAllowed(false)
-            runCurrent()
-            assertEquals("$failure", error, vm.uiState.value.saveError)
-            assertNull(vm.uiState.value.saving)
-        }
+        vm.setAllowed(false)
+        runCurrent()
+
+        val state = vm.uiState.value
+        assertTrue(state.saveFailed)
+        assertNull(state.saving)
+        assertTrue(state.allowed)
     }
 
     @Test
@@ -235,8 +227,6 @@ class PreviewsSettingViewModelTest {
         previewsSwitchOn()
         val vm = viewModel()
         val cases = listOf(
-            ApiException(403, """{"detail":{"code":"secure_channel_required","message":"Use the secure channel."}}""") to
-                PreviewCopy.SECURE_FIRST_SETTING,
             IOException("offline") to PreviewCopy.stopFailed(5173),
             // Closed already, from another device or by its time limit.
             ApiException(404, """{"detail":{"code":"grant_not_found","message":"This preview is already closed."}}""") to
@@ -257,39 +247,6 @@ class PreviewsSettingViewModelTest {
             runCurrent()
             assertNull("$failure", vm.uiState.value.stopError)
         }
-    }
-
-    @Test
-    fun onceTheDeviceIsEncrypted_onlyTheSecureFirstErrorsGo() = runTest {
-        previewsSwitchOn()
-        previews.value = open(OF_LIVE_SESSION, OF_CLOSED_SESSION)
-        val vm = viewModel()
-        runCurrent()
-        fun refuseBoth(failure: Exception): Pair<PreviewsSaveError, String?> {
-            coEvery { repository.setPreviewsAllowed(false) } throws failure
-            coEvery { previewRepository.stop(OF_CLOSED_SESSION.id) } throws failure
-            vm.setAllowed(false)
-            vm.stop(vm.rows.last())
-            runCurrent()
-            return vm.uiState.value.saveError to vm.uiState.value.stopError
-        }
-
-        val unencrypted =
-            ApiException(403, """{"detail":{"code":"secure_channel_required","message":"Use the secure channel."}}""")
-        assertEquals(
-            PreviewsSaveError.SecureChannelRequired to PreviewCopy.SECURE_FIRST_SETTING,
-            refuseBoth(unencrypted),
-        )
-        vm.onEncrypted()
-        runCurrent()
-        assertEquals(PreviewsSaveError.None, vm.uiState.value.saveError)
-        assertNull(vm.uiState.value.stopError)
-
-        val failed = PreviewsSaveError.Failed to PreviewCopy.stopFailed(5173)
-        assertEquals(failed, refuseBoth(IOException("offline")))
-        vm.onEncrypted()
-        runCurrent()
-        assertEquals(failed, vm.uiState.value.saveError to vm.uiState.value.stopError)
     }
 
     @Test

@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent } from '../../api/agentRepository';
 import type { AgentVersionInfo } from '../../protocol/dto/agentVersion';
@@ -12,6 +13,11 @@ stubLocalStorage();
 
 vi.mock('../../realtime/useAgentEvents', () => ({
   useAgentEvents: () => undefined,
+}));
+
+// The approval itself has its own tests; here only its place in the page counts.
+vi.mock('../pair/RequestApproval', () => ({
+  RequestApprovalDialog: () => <div role="dialog" aria-label="Get approval" />,
 }));
 
 /** The agent's answers. The seeded cache serves most tests, so by default it is never asked. */
@@ -43,6 +49,7 @@ const { queryKeys } = await import('../../lib/queryKeys');
 const { agentVersionSchema } = await import('../../protocol/dto/agentVersion');
 const { cloudVoiceSchema } = await import('../../protocol/dto/cloudVoice');
 const { voiceStatusSchema } = await import('../../protocol/dto/voice');
+const { useSecureChannelStore } = await import('../../securechannel/runtime');
 const { localBlocker } = await import('../../voice/VoiceEngineChooser');
 const { LOCAL_VOICE_NAME } = await import('../../voice/cloudVoiceCopy');
 const { VOICE_UNREACHABLE_POLL_MS } = await import('../../voice/useVoiceStatus');
@@ -56,7 +63,6 @@ const AGENT: Agent = {
   lastSeenAt: null,
   agentVersion: null,
   agentProtocolVersion: null,
-  supportsUninstall: false,
   supportsDeviceOrders: false,
   strictMode: false,
 };
@@ -127,6 +133,10 @@ describe('VoiceSettingsDialog before an engine is chosen', () => {
     // recommended engine before they picked one.
     expect(screen.queryByRole('button', { name: 'Enable voice input' })).toBeNull();
     expect(screen.getByRole('checkbox', { name: 'Show the mic button in sessions' })).toBeChecked();
+    // Before the choice, so before the first cloud recording.
+    expect(screen.getByText(/Mobaide Cloud audio is not end-to-end encrypted/)).toHaveTextContent(
+      'Audio for voice input on this computer is end-to-end encrypted.',
+    );
 
     act(() => {
       client.setQueryData(queryKeys.cloudVoice(), cloud({ [AGENT.agentId]: 'local' }));
@@ -137,6 +147,42 @@ describe('VoiceSettingsDialog before an engine is chosen', () => {
       false,
       true,
     ]);
+  });
+});
+
+describe('VoiceSettingsDialog of a computer that this browser is not enrolled with', () => {
+  beforeEach(() => {
+    useSecureChannelStore.setState({ keys: 'ready' });
+    client.setQueryData(queryKeys.cloudVoice(), cloud({ [AGENT.agentId]: 'local' }));
+  });
+
+  afterEach(() => {
+    useSecureChannelStore.setState(useSecureChannelStore.getInitialState(), true);
+  });
+
+  it('gives the two ways in, and keeps the approval open when it pins the computer', async () => {
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <VoiceSettingsDialog agent={AGENT} onClose={() => undefined} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const notice = screen.getByRole('alert', { name: 'Encryption' });
+    expect(notice).toHaveTextContent('This computer accepts only encrypted devices.');
+    expect(within(notice).getByRole('link', { name: 'Secure this computer' })).toBeInTheDocument();
+    fireEvent.click(within(notice).getByRole('button', { name: 'Approve from another device' }));
+    expect(screen.getByRole('dialog', { name: 'Get approval' })).toBeInTheDocument();
+
+    act(() => {
+      useSecureChannelStore.setState({ pinned: new Map([[AGENT.agentId, 'fingerprint']]) });
+    });
+
+    // The notice made room for the voice input of the computer; the approval still runs.
+    expect(await screen.findByRole('button', { name: 'Enable voice input' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve from another device' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Get approval' })).toBeInTheDocument();
   });
 });
 

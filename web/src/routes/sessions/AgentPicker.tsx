@@ -8,7 +8,7 @@ interface AgentPickerProps {
 
 /**
  * Minimal agent selector — enough to make the sessions list reachable. Pairing,
- * re-registering and removing live on `/agents`; renaming has no endpoint on
+ * pairing again and removing live on `/agents`; renaming has no endpoint on
  * any client.
  */
 export function AgentPicker({ agents, selectedAgentId, onSelect }: AgentPickerProps) {

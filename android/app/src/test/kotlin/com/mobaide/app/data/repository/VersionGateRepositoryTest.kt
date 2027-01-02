@@ -28,6 +28,11 @@ class VersionGateRepositoryTest {
     )
 
     @Test
+    fun `the app speaks protocol version 9`() {
+        assertEquals(9, BuildConfig.APP_PROTOCOL_VERSION)
+    }
+
+    @Test
     fun `compatible when app protocol matches server range`() {
         val outcome = VersionGateRepository.classify(
             versionInfo(protocols = listOf(BuildConfig.APP_PROTOCOL_VERSION), minClientVersion = 1)

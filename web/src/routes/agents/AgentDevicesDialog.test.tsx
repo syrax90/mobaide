@@ -14,7 +14,7 @@ import { AgentDevicesDialog } from './AgentDevicesDialog';
 const computer = vi.hoisted(() => ({
   list: null as SecureDeviceList | null,
   /** The strict mode orders that went out. */
-  orders: [] as { agentId: string; on: boolean; refuseBrowsers: boolean | undefined }[],
+  orders: [] as { agentId: string; refuseBrowsers: boolean | undefined }[],
 }));
 
 vi.mock('../../realtime/useAgentEvents', () => ({
@@ -41,13 +41,14 @@ vi.mock('../../securechannel/deviceManagement', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../securechannel/deviceManagement')>()),
   listSecureDevices: (): Promise<SecureDeviceList> =>
     computer.list === null ? Promise.reject(new Error('no list')) : Promise.resolve(computer.list),
-  setStrictMode: (
+  turnOnStrictMode: (
     agentId: string,
-    on: boolean,
     options: { refuseBrowsers?: boolean } = {},
   ): Promise<SecureSettings> => {
-    computer.orders.push({ agentId, on, refuseBrowsers: options.refuseBrowsers });
-    return Promise.resolve({ strictMode: on, refuseBrowsers: options.refuseBrowsers === true });
+    computer.orders.push({ agentId, refuseBrowsers: options.refuseBrowsers });
+    const kept = { strictMode: true, refuseBrowsers: options.refuseBrowsers === true };
+    if (computer.list !== null) computer.list = { ...computer.list, ...kept };
+    return Promise.resolve(kept);
   },
 }));
 
@@ -59,13 +60,12 @@ const AGENT: Agent = {
   lastSeenAt: null,
   agentVersion: null,
   agentProtocolVersion: null,
-  supportsUninstall: false,
   supportsDeviceOrders: true,
   strictMode: false,
 };
 
 // With a phone on the list, the offer to refuse browsers starts checked.
-const listWith = (refuseBrowsers: boolean): SecureDeviceList => ({
+const listWith = (refuseBrowsers: boolean, strictMode = false): SecureDeviceList => ({
   devices: [
     {
       deviceKey: 'b'.repeat(64),
@@ -79,7 +79,7 @@ const listWith = (refuseBrowsers: boolean): SecureDeviceList => ({
     },
   ],
   refuseBrowsers,
-  strictMode: false,
+  strictMode,
   thisDevice: 'a'.repeat(64),
 });
 
@@ -95,12 +95,16 @@ afterEach(() => {
   client.clear();
 });
 
-async function askToTurnStrictModeOn(): Promise<void> {
+function renderDialog(): void {
   render(
     <QueryClientProvider client={client}>
       <AgentDevicesDialog agent={AGENT} onClose={() => undefined} />
     </QueryClientProvider>,
   );
+}
+
+async function askToTurnStrictModeOn(): Promise<void> {
+  renderDialog();
   fireEvent.click(await screen.findByRole('checkbox', { name: DEVICE_LIST_COPY.strictMode }));
   await screen.findByRole('heading', { name: DEVICE_LIST_COPY.strictOnTitle });
 }
@@ -132,7 +136,7 @@ describe('AgentDevicesDialog strict mode question', () => {
     if (uncheck) fireEvent.click(choice);
     await confirm();
 
-    expect(computer.orders).toEqual([{ agentId: AGENT.agentId, on: true, refuseBrowsers }]);
+    expect(computer.orders).toEqual([{ agentId: AGENT.agentId, refuseBrowsers }]);
   });
 
   it('offers no choice when the computer refuses browsers already', async () => {
@@ -144,6 +148,34 @@ describe('AgentDevicesDialog strict mode question', () => {
     ).toBeNull();
     await confirm();
 
-    expect(computer.orders).toEqual([{ agentId: AGENT.agentId, on: true, refuseBrowsers: false }]);
+    expect(computer.orders).toEqual([{ agentId: AGENT.agentId, refuseBrowsers: false }]);
+  });
+
+  it('goes on, stays on, and names the command that turns it off at the computer', async () => {
+    computer.list = listWith(true);
+    await askToTurnStrictModeOn();
+    expect(screen.getByText(DEVICE_LIST_COPY.strictModeOffAtComputer)).toBeInTheDocument();
+    await confirm();
+
+    const toggle = screen.getByRole('checkbox', { name: DEVICE_LIST_COPY.strictMode });
+    await waitFor(() => {
+      expect(toggle).toBeChecked();
+    });
+    expect(toggle).toBeDisabled();
+  });
+
+  it('cannot be turned off here once it is on', async () => {
+    computer.list = listWith(false, true);
+    renderDialog();
+
+    const toggle = await screen.findByRole('checkbox', { name: DEVICE_LIST_COPY.strictMode });
+    expect(toggle).toBeChecked();
+    expect(toggle).toBeDisabled();
+    expect(
+      screen.getByText(DEVICE_LIST_COPY.strictModeOffAtComputer, { exact: false }),
+    ).toHaveTextContent('mobaide-agent mode compatible');
+    fireEvent.click(toggle);
+    expect(screen.queryByRole('heading', { name: DEVICE_LIST_COPY.strictOnTitle })).toBeNull();
+    expect(computer.orders).toEqual([]);
   });
 });

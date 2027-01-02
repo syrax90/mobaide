@@ -1,5 +1,21 @@
+import SwiftUI
 import XCTest
 @testable import Mobaide
+
+@MainActor
+@Observable
+private final class EditorScreen {
+    var hasEditor = true
+}
+
+private struct EditorHost: View {
+    let screen: EditorScreen
+    let buffer: CodeTextBuffer
+
+    var body: some View {
+        if screen.hasEditor { CodeTextView(buffer: buffer) }
+    }
+}
 
 /// `GitConflictModel` over the real `AgentAPI` (stubbed transport): the file
 /// seeds the editor once, a write carries the token the text was read under,
@@ -132,6 +148,42 @@ final class GitConflictModelTests: XCTestCase {
         XCTAssertEqual(model.buffer.text, "theirs now\n")
         XCTAssertFalse(model.isDirty)
         XCTAssertEqual(model.conflict?.token, "t2")
+    }
+
+    /// The access notice takes the editor off the screen, and what the user
+    /// typed is only in the editor's view.
+    func testADraftSurvivesItsEditorLeavingTheScreenAndTheLoadThatRunsWhenItIsBack() async throws {
+        let model = try await loadedModel()
+        let screen = EditorScreen()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: EditorHost(screen: screen, buffer: model.buffer))
+        window.makeKeyAndVisible()
+        addTeardownBlock { @MainActor in
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        await waitUntil { textView(in: window) != nil }
+        // Weak: a view that the test keeps alive would keep the text too.
+        weak let editor = textView(in: window)
+        editor?.selectedRange = NSRange(location: 0, length: 0)
+        editor?.insertText("typed ")
+        XCTAssertEqual(model.buffer.text, "typed " + conflicted)
+
+        screen.hasEditor = false
+        await waitUntil { editor == nil }
+        XCTAssertNil(editor)
+        screen.hasEditor = true
+        await model.load()
+        await waitUntil { textView(in: window) != nil }
+
+        XCTAssertEqual(textView(in: window)?.text, "typed " + conflicted)
+        XCTAssertEqual(model.buffer.text, "typed " + conflicted)
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty, "the file is not read again")
+    }
+
+    private func textView(in view: UIView) -> UITextView? {
+        (view as? UITextView) ?? view.subviews.lazy.compactMap { self.textView(in: $0) }.first
     }
 
     func testATextOverTheFilesByteLimitOffersNeitherSaveUntilItIsCutBackDown() async throws {

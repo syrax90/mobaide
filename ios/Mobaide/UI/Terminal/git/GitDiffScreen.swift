@@ -23,8 +23,10 @@ private struct GitDiffContent: View {
 
     @Environment(\.mobaideColors) private var colors
     @Environment(\.dismiss) private var dismiss
+    private let container: AppContainer
 
     init(container: AppContainer, sessionId: String, path: String, scope: String, origPath: String?) {
+        self.container = container
         _model = State(initialValue: GitDiffModel(
             sessionId: sessionId,
             path: path,
@@ -56,6 +58,7 @@ private struct GitDiffContent: View {
                 if moved { dismiss() }
             }
             .holdsSessionWatch(model.sessionId)
+            .secureChannelGate(container, title: model.fileName)
     }
 
     private var isReady: Bool {

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { FakeAgent, agentVersion, ok } from './fakeAgent';
 import { json, signIn, stubRelay } from './fixtures';
 
 const AGENT_ID = 'agent-00000001';
@@ -20,16 +21,9 @@ const SESSION_ROW = {
   exit_reason: null,
 };
 
-const AGENT_VERSION = {
-  name: 'mobaide-agent',
-  server_version: '1.5.0',
-  protocol_versions: [7],
-  min_client_version: 1,
-  capabilities: {
-    voice: { dictation: true, sample_rate: 16000, max_seconds: 120, max_chunk_bytes: 65536 },
-  },
-  latest_agent_version: null,
-};
+const AGENT_VERSION = agentVersion({
+  voice: { dictation: true, sample_rate: 16000, max_seconds: 120, max_chunk_bytes: 65536 },
+});
 
 /** The agent's own voice input, never enabled: the on-computer option of the chooser. */
 const AGENT_VOICE_NOT_INSTALLED = {
@@ -128,18 +122,15 @@ async function stubCloudVoiceTerminal(page: Page, server: CloudServer = {}): Pro
   const status = () => cloudStatus(server.state?.() ?? 'ready', { ...engines });
   await page.addInitScript(FAKE_MICROPHONE);
   await stubRelay(page);
-  await page.route('**/proxy/*/api/sessions', (route) => route.fulfill(json([SESSION_ROW])));
-  await page.route('**/proxy/*/api/version', (route) => route.fulfill(json(AGENT_VERSION)));
-  await page.route('**/api/mobile/refresh', (route) =>
-    route.fulfill({ ...json({ detail: 'no' }), status: 401 }),
-  );
-  await page.route(/\/proxy\/[^/]+\/api\/voice\/status$/, (route) =>
-    route.fulfill(json(AGENT_VOICE_NOT_INSTALLED)),
-  );
-  await page.route(/\/proxy\/[^/]+\/api\/voice\/dictations/, (route) => {
-    log.agentDictationCalls.push(route.request().url());
-    return route.fulfill({ ...json({ detail: 'not here' }), status: 500 });
-  });
+  const agent = await FakeAgent.start(page, { agentId: AGENT_ID, sessions: [SESSION_ROW] });
+  agent.on('GET', '/api/version', () => ok(AGENT_VERSION));
+  agent.on('GET', '/api/voice/status', () => ok(AGENT_VOICE_NOT_INSTALLED));
+  for (const method of ['POST', 'DELETE']) {
+    agent.on(method, /^\/api\/voice\/dictations/, (call) => {
+      log.agentDictationCalls.push(`${call.method} ${call.path}`);
+      return { status: 500, body: { detail: 'not here' } };
+    });
+  }
   await page.route(/\/api\/voice\/cloud$/, (route) => route.fulfill(json(status())));
   await page.route(/\/api\/voice\/cloud\/engines\/[^/]+$/, (route) => {
     const body = route.request().postDataJSON() as { engine: string };
@@ -167,18 +158,15 @@ async function stubCloudVoiceTerminal(page: Page, server: CloudServer = {}): Pro
     };
     return route.fulfill({ ...json(reply.body), status: reply.status });
   });
-  await page.routeWebSocket(/\/relay\/ws\/events\//, (ws) => {
-    ws.send(JSON.stringify({ type: 'sessions.changed', payload: { sessions: [SESSION_ROW] } }));
-  });
-  await page.routeWebSocket(/\/relay\/ws\/session\//, (ws) => {
-    ws.onMessage((message) => {
-      if (typeof message !== 'string') log.ptyFrames.push(message);
-    });
-    ws.send(frame('s', JSON.stringify({ status: 'running', pid: 4242 })));
-    ws.send(frame('b'));
-    ws.send(frame('o', '\x1b[?2004h$ '));
-    ws.send(frame('e'));
-  });
+  agent.onSession = (terminal) => {
+    terminal.onMessage = (message) => {
+      log.ptyFrames.push(message);
+    };
+    terminal.send(frame('s', JSON.stringify({ status: 'running', pid: 4242 })));
+    terminal.send(frame('b'));
+    terminal.send(frame('o', '\x1b[?2004h$ '));
+    terminal.send(frame('e'));
+  };
   return log;
 }
 
@@ -212,6 +200,9 @@ test('the first mic tap offers Mobaide Cloud preselected, and the dictation goes
   const chooser = page.getByRole('dialog', { name: 'Voice input' });
   await expect(chooser.getByRole('radio', { name: /Mobaide Cloud/ })).toBeChecked();
   await expect(chooser.getByRole('radio', { name: /On this computer/ })).not.toBeChecked();
+  // Before the first recording: this audio does not go through the secure channel.
+  await expect(chooser).toContainText('Mobaide Cloud audio is not end-to-end encrypted');
+  await expect(chooser).toContainText('The audio goes to Workstation end-to-end encrypted');
   // Nothing is recorded or sent before the user confirms.
   expect(log.creates).toBe(0);
   expect(log.engineSaves).toEqual([]);

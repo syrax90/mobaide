@@ -8,6 +8,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { useBlocker, type BlockerFunction } from 'react-router';
 import {
   GIT_CODE_JOB_RUNNING,
   isSessionGitError,
@@ -20,6 +21,8 @@ import { Modal } from '../../../components/Modal';
 import { useUnloadGuard } from '../../../keyboard/useUnloadGuard';
 import { queryKeys } from '../../../lib/queryKeys';
 import { NO_GIT_CAPABILITIES, hasGitSync } from '../../../protocol/dto/agentVersion';
+import { isBlockingEncryption, useAgentEncryption } from '../../../securechannel/encryptionState';
+import { AgentSecurityNotice, useEncryptionSubject } from '../../agents/AgentEncryption';
 import { GitChangesList } from './GitChangesList';
 import { GitCommitDialog } from './GitCommitDialog';
 import { GitConflictPane, type ConflictPaneNotice } from './GitConflictPane';
@@ -109,7 +112,7 @@ interface PanelNotice {
  * not by the selected row: the file leaves *Conflicts* the moment it is
  * resolved — here, or by `git add` in the terminal — and an editor with unsaved
  * text must not vanish with its row. Every way out of a dirty editor (another
- * row, View diff, Escape, Close) asks first.
+ * row, View diff, Escape, Close, a link to another screen, Back) asks first.
  *
  * Memoized: the owning screen re-renders on every sessions-list push, and the
  * file list and diff here run to thousands of rows that did not change.
@@ -147,6 +150,10 @@ export const GitChangesPanel = memo(function GitChangesPanel({
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
   const [restorePath, setRestorePath] = useState<string | null>(null);
   const status = useSessionGitStatus(agentId, sessionId, true);
+  // The panel covers the notice of the screen, so it shows the notice itself.
+  // What is loaded stays under it: the resolver may hold unsaved text.
+  const encryption = useEncryptionSubject(agentId);
+  const blocked = isBlockingEncryption(useAgentEncryption(encryption));
   const capabilities = useSessionGitCapabilities(agentId, true).data ?? NO_GIT_CAPABILITIES;
   const mutations = useSessionGitMutations(agentId, sessionId);
   const sync = useSessionGitSync(agentId, sessionId);
@@ -176,7 +183,8 @@ export const GitChangesPanel = memo(function GitChangesPanel({
   // What holds the repository apart from the resolver's own requests, which
   // the resolver pane counts itself.
   const repoBusy = mutations.busy || rebase.busy || sync.start.isPending || jobRunning;
-  const busy = repoBusy || conflictMutations.busy;
+  // The block is not part of `repoBusy`, which makes the resolver read-only.
+  const busy = repoBusy || conflictMutations.busy || blocked;
 
   const dismissJob = (): void => {
     if (activeJobId !== null) setDismissedJobId(activeJobId);
@@ -226,12 +234,30 @@ export const GitChangesPanel = memo(function GitChangesPanel({
   // with the banner once the rebase is over. A passive effect, because the
   // dialog closes from a layout-effect cleanup.
   const [focusCloseAfterDialog, setFocusCloseAfterDialog] = useState(false);
+  // The router asks here before the app leaves this session: a link of the page
+  // around the panel, another session, the browser's Back. `useUnloadGuard`
+  // covers the tab.
+  const leavesDraft = useCallback<BlockerFunction>(
+    ({ currentLocation, nextLocation }) =>
+      conflictDirty && currentLocation.pathname !== nextLocation.pathname,
+    [conflictDirty],
+  );
+  const blocker = useBlocker(leavesDraft);
+  // The draft was given up, or a save that was on its way kept it.
+  useEffect(() => {
+    if (blocker.state === 'blocked' && !conflictDirty) blocker.proceed();
+  }, [blocker, conflictDirty]);
+  const askLeave = pendingLeave !== null || blocker.state === 'blocked';
+  const stay = (): void => {
+    setPendingLeave(null);
+    if (blocker.state === 'blocked') blocker.reset();
+  };
   const dialogOpen =
     commitOpen ||
     syncOpen ||
     rebaseOpen ||
     pendingRebaseStep !== null ||
-    pendingLeave !== null ||
+    askLeave ||
     restorePath !== null ||
     conflictDialogOpen;
   useEffect(() => {
@@ -352,6 +378,8 @@ export const GitChangesPanel = memo(function GitChangesPanel({
     // The resolver's ⋯ menu closes itself on Escape and marks the event handled.
     if (event.defaultPrevented) return;
     if (dialogOpen || discardRows !== null) return;
+    // The approval dialog of the access notice keeps its own state.
+    if (event.target instanceof Element && event.target.closest('dialog') !== null) return;
     event.preventDefault();
     guardLeave(onClose);
   };
@@ -533,6 +561,7 @@ export const GitChangesPanel = memo(function GitChangesPanel({
           <button
             type="button"
             className="button"
+            disabled={blocked}
             title="Fetch, pull or push"
             onClick={openSync}
           >
@@ -589,7 +618,7 @@ export const GitChangesPanel = memo(function GitChangesPanel({
             <button
               type="button"
               className="button"
-              disabled={sync.cancel.isPending}
+              disabled={sync.cancel.isPending || blocked}
               onClick={() => {
                 cancelSync(job.job_id);
               }}
@@ -598,7 +627,7 @@ export const GitChangesPanel = memo(function GitChangesPanel({
             </button>
           )}
           {job !== undefined && !jobRunning && job.ok === false && canSync && (
-            <button type="button" className="button" onClick={openSync}>
+            <button type="button" className="button" disabled={blocked} onClick={openSync}>
               Options…
             </button>
           )}
@@ -685,10 +714,12 @@ export const GitChangesPanel = memo(function GitChangesPanel({
           </button>
         </div>
       )}
+      <AgentSecurityNotice agent={encryption} />
       <div className="git-panel-body" data-view={view}>
         <div className="git-panel-list">
           <GitChangesList
             status={status.data}
+            blocked={blocked}
             error={status.error}
             selectedKey={selection?.key ?? null}
             onSelect={(row) => {
@@ -725,7 +756,7 @@ export const GitChangesPanel = memo(function GitChangesPanel({
               setSelectedKeys(new Set());
             }}
             onAction={onAction}
-            onSync={canSync ? openSync : undefined}
+            onSync={canSync && !blocked ? openSync : undefined}
           />
         </div>
         <div className="git-panel-diff">
@@ -737,6 +768,7 @@ export const GitChangesPanel = memo(function GitChangesPanel({
               sessionId={sessionId}
               path={conflictPath}
               conflicted={conflictStillOpen}
+              blocked={blocked}
               busy={repoBusy}
               onBack={() => {
                 guardLeave(() => {
@@ -763,6 +795,7 @@ export const GitChangesPanel = memo(function GitChangesPanel({
                 setView('list');
               }}
               capabilities={capabilities}
+              blocked={blocked}
               busy={busy}
               onAction={onAction}
               onResolve={(row) => {
@@ -809,14 +842,12 @@ export const GitChangesPanel = memo(function GitChangesPanel({
           </div>
         </Modal>
       )}
-      {pendingLeave !== null && leavePrompt !== null && (
+      {askLeave && leavePrompt !== null && (
         <Modal
           role="alertdialog"
           labelledBy="git-conflict-leave-title"
           initialFocus={cancelLeaveRef}
-          onClose={() => {
-            setPendingLeave(null);
-          }}
+          onClose={stay}
         >
           <h2 id="git-conflict-leave-title">{leavePrompt.title}</h2>
           <p>{leavePrompt.body}</p>
@@ -828,7 +859,7 @@ export const GitChangesPanel = memo(function GitChangesPanel({
                 const leave = pendingLeave;
                 setPendingLeave(null);
                 setConflictDirty(false);
-                leave();
+                leave?.();
               }}
             >
               Discard
@@ -837,9 +868,7 @@ export const GitChangesPanel = memo(function GitChangesPanel({
               type="button"
               ref={cancelLeaveRef}
               className="button"
-              onClick={() => {
-                setPendingLeave(null);
-              }}
+              onClick={stay}
             >
               Keep editing
             </button>

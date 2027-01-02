@@ -25,7 +25,9 @@ final class AgentListModelEnrolmentCodeTests: XCTestCase {
         XCTAssertTrue(keyring.ensureDeviceKey(userId: "u1"))
     }
 
-    private func makeModel(serverURL: String = "https://central.example.com") -> AgentListModel {
+    private func makeModel(
+        serverURL: String = "https://central.example.com", status: SecureChannelStatus? = nil
+    ) -> AgentListModel {
         let transports = SecureTransportFactory(
             plain: plain,
             keyring: keyring,
@@ -50,6 +52,7 @@ final class AgentListModelEnrolmentCodeTests: XCTestCase {
             tokenStore: harness.session.tokenStore,
             router: harness.router,
             secureEnrolment: enrolment,
+            secureChannelStatus: status,
             relayServerURL: serverURL,
             sleeper: ManualSleeper(),
             now: { Self.fixedNow }
@@ -119,6 +122,32 @@ final class AgentListModelEnrolmentCodeTests: XCTestCase {
         )
     }
 
+    func testTheCodeOfALaunchArgumentIsTakenOnceAndNotAfterAFailedList() async throws {
+        AgentListModel.devPairingCodeTaken = false
+        defer { AgentListModel.devPairingCodeTaken = false }
+        let suite = "launch-code-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // An expired code: the scan path answers it at once.
+        defaults.set(code(relay: "https://central.example.com", exp: 999), forKey: AgentListModel.devPairingCodeKey)
+
+        let failed = makeModel()
+        StubURLProtocol.enqueue(status: 500, body: "")
+        await failed.refresh()
+        failed.scanDevPairingCodeIfRequested(defaults: defaults)
+        XCTAssertEqual(failed.qrPairing, .idle)
+
+        let loaded = makeModel()
+        StubURLProtocol.enqueue(status: 200, body: agentsJSON(id: "a1"))
+        await loaded.refresh()
+        loaded.scanDevPairingCodeIfRequested(defaults: defaults)
+        XCTAssertEqual(errorText(loaded), SecureEnrolment.codeExpired)
+
+        loaded.resetPairing()
+        loaded.scanDevPairingCodeIfRequested(defaults: defaults)
+        XCTAssertEqual(loaded.qrPairing, .idle)
+    }
+
     func testAnExpiredCodeIsRefusedBeforeAnyLookup() {
         let model = makeModel()
 
@@ -126,5 +155,56 @@ final class AgentListModelEnrolmentCodeTests: XCTestCase {
 
         XCTAssertEqual(errorText(model), SecureEnrolment.codeExpired)
         XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
+    /// The way for a computer whose screen the camera cannot see: the pasted
+    /// link alone pairs the computer and enrols this device. The relay gets
+    /// the claim only: no typed device code, no secret and no key.
+    func testAPastedPairingLinkPairsTheComputerAndEnrolsThisDevice() async throws {
+        let agent = TestSecureAgent()
+        let status = SecureChannelStatus(keyring: keyring, isAgentOnline: { _ in true })
+        status.refresh()
+        let model = makeModel(status: status)
+        StubURLProtocol.enqueue(
+            status: 200, body: #"{"agent_id":"a1","agent_friendly_name":"Agent a1","ws_delivered":true}"#
+        )
+        StubURLProtocol.enqueue(status: 200, body: agentsJSON(id: "a1"))
+        let agentKey = DeviceLink.hex(agent.key.publicKey)
+        let code = "MOBA2|https://central.example.com|nonce-1|fp-1|5000|\(agentKey)|\(secret)|"
+        let link = "https://app.example.com/pair#" + TestJWT.base64URL(code)
+        XCTAssertEqual(status.state(agentId: "a1", protocolVersion: 9), .notEnrolled)
+
+        model.startPaste()
+        model.onScanResult(" \(link)\n")
+        guard case .confirming = model.qrPairing else { return XCTFail("\(model.qrPairing)") }
+        model.confirmClaim()
+        let socket = try await plain.connection(1)
+        let opened = expectation(description: "the open request")
+        let secret = secret
+        let serving = Task {
+            try await agent.serveRequests(on: socket, agentId: "a1", onOpen: { request in
+                XCTAssertEqual(request["pairing_secret"] as? String, secret)
+                opened.fulfill()
+            }, answer: { _ in (200, [:]) })
+        }
+        defer { serving.cancel() }
+        await fulfillment(of: [opened], timeout: 5)
+        await waitUntil { model.qrPairing == .success(agentId: "a1", friendlyName: "Agent a1") }
+
+        XCTAssertEqual(model.qrPairing, .success(agentId: "a1", friendlyName: "Agent a1"))
+        XCTAssertEqual(try keyring.pinnedAgentKey(userId: "u1", agentId: "a1"), agent.key.publicKey)
+        guard case .encrypted = status.state(agentId: "a1", protocolVersion: 9) else {
+            return XCTFail("\(status.state(agentId: "a1", protocolVersion: 9))")
+        }
+        XCTAssertEqual(status.accessEpoch, 1, "an open screen loads again")
+        XCTAssertEqual(
+            zip(StubURLProtocol.requests, StubURLProtocol.bodies).map { request, _ in
+                "\(request.httpMethod ?? "") \(request.url?.path ?? "")"
+            },
+            ["POST /api/pairing/claim", "GET /api/agents"]
+        )
+        let claim = String(decoding: StubURLProtocol.bodies[0], as: UTF8.self)
+        XCTAssertFalse(claim.contains(secret))
+        XCTAssertFalse(claim.contains(agentKey))
     }
 }

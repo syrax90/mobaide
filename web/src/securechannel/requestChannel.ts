@@ -472,16 +472,19 @@ export class AgentRequestChannel {
     } catch {
       response = null;
     }
-    if (typeof response !== 'object' || response === null || Array.isArray(response)) {
-      socket.failRecord();
-      return;
-    }
-    const { request_id: requestId, status, body } = response as {
+    const { request_id: requestId, status, body } = (response ?? {}) as {
       request_id?: unknown;
       status?: unknown;
       body?: unknown;
     };
-    if (typeof requestId !== 'string' || typeof status !== 'number') return;
+    if (
+      typeof requestId !== 'string' ||
+      typeof status !== 'number' ||
+      !Number.isInteger(status)
+    ) {
+      socket.failRecord();
+      return;
+    }
     const entry = this.waiting.get(requestId);
     if (entry === undefined) return;
     const answer: AgentResponse = body === undefined ? { status } : { status, body };

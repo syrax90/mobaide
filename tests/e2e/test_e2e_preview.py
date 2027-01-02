@@ -45,7 +45,7 @@ from websockets.sync.server import serve as serve_websocket
 
 from hostile_relay import leaked_frames, plaintext_refusals, proxy_refusal
 from mobaide.preview.socket import PREVIEW_SOCKET_PATH
-from mock_mobile_client import FRAME_INPUT, FRAME_OUTPUT, FRAME_REPLAY_END
+from mock_mobile_client import FRAME_INPUT
 
 pytestmark = pytest.mark.timeout(300)
 
@@ -79,14 +79,14 @@ class PreviewTab:
 
     def __init__(self, stack, port: int) -> None:
         self.stack = stack
-        created = stack.agent_api("POST", "/api/previews", {"port": port})
+        created = stack.app.call("POST", "/api/previews", {"port": port})
         assert created.status in (200, 201), created
         self.grant_id = created.body["id"]
         launched = httpx.post(
-            f"{stack.server_base}/api/preview/agents/{stack.agent_id}"
+            f"{stack.server_base}/api/preview/agents/{stack.app.agent_id}"
             f"/grants/{self.grant_id}/launch",
             json={},
-            headers={"Authorization": f"Bearer {stack.mobile_token}"},
+            headers={"Authorization": f"Bearer {stack.app.token}"},
             timeout=30,
             trust_env=False,
         )
@@ -134,7 +134,7 @@ class PreviewTab:
 
     def close(self) -> None:
         self.http.close()
-        self.stack.agent_api("DELETE", f"/api/previews/{self.grant_id}")
+        self.stack.app.call("DELETE", f"/api/previews/{self.grant_id}")
 
 
 @contextmanager
@@ -147,10 +147,9 @@ def _tab(stack, port: int) -> Iterator[PreviewTab]:
 
 
 def _seen_by_the_phone(preview_stack, tapped):
-    """``preview_stack`` with the tapped agent as its computer and the phone
-    that is enrolled with it as the client."""
+    """``preview_stack`` with the tapped agent as its computer."""
     return dataclasses.replace(
-        preview_stack, agent_id=tapped.agent_id, mobile_token=tapped.token, device=tapped.device
+        preview_stack, app=tapped.agent.app, agent_prefix=tapped.agent.prefix
     )
 
 
@@ -163,9 +162,9 @@ def computer(request, preview_stack):
     tapped = request.getfixturevalue("tapped_preview_agent")
     stack = _seen_by_the_phone(preview_stack, tapped)
     with tapped.strict():
-        assert stack.agent_api("PUT", PREVIEW_SETTING, CONSENT).status == 200
+        assert stack.app.call("PUT", PREVIEW_SETTING, CONSENT).status == 200
         yield stack
-        assert stack.agent_api("PUT", PREVIEW_SETTING, {"allowed": False}).status == 200
+        assert stack.app.call("PUT", PREVIEW_SETTING, {"allowed": False}).status == 200
 
 
 def _read_body(handler: http.server.BaseHTTPRequestHandler) -> bytes:
@@ -274,6 +273,13 @@ def echo_server() -> Iterator[SimpleNamespace]:
         server.shutdown()
 
 
+def _wait_until(condition: Callable[[], bool], what: str, *, timeout: float = 15.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, f"waited {timeout}s for {what}"
+        time.sleep(0.1)
+
+
 async def _next_message(ws, wanted: Callable[[dict], bool], *, timeout: float) -> dict:
     async def loop() -> dict:
         while True:
@@ -368,6 +374,62 @@ def test_answers_without_a_body_arrive_complete(preview_stack, dev_server):
         assert tab.get("/hello").text == "hello from the dev server"
 
 
+def test_a_new_install_without_a_consent_serves_previews_only_in_compatible_mode(
+    new_install_preview_stack, dev_server
+):
+    """A person at the computer turns previews on with the mode. Strict mode
+    ends an open page at once, also when no app asks the agent for anything."""
+    stack = new_install_preview_stack
+    open_preview = ("POST", "/api/previews", {"port": dev_server.port})
+
+    def listed_strict() -> bool:
+        (agent,) = [
+            a for a in stack.client.list_agents() if a["agent_id"] == stack.app.agent_id
+        ]
+        return agent["strict_mode"]
+
+    def set_mode(mode: str, *options: str) -> None:
+        result = stack.agent_cli("mode", mode, "--yes", *options)
+        assert result.returncode == 0, result.stderr
+        _wait_until(lambda: listed_strict() is (mode == "strict"), f"the relay to see {mode} mode")
+
+    at_first = stack.app.call(*open_preview)
+    listed_at_first = listed_strict()
+    set_mode("compatible")
+    with _tab(stack, dev_server.port) as tab:
+        page = tab.get("/hello")
+        set_mode("strict", "--keep-browsers")
+        ended = tab.get("/hello")
+        again = stack.app.call(*open_preview)
+
+    assert (at_first.status, at_first.body["detail"]["code"]) == (403, "strict_mode")
+    assert listed_at_first is True
+    assert page.text == "hello from the dev server"
+    assert ended.status_code == 403
+    assert (again.status, again.body["detail"]["code"]) == (403, "strict_mode")
+    assert [request["target"] for request in dev_server.seen] == ["/hello"]
+
+
+def test_refusing_browsers_at_the_computer_ends_an_open_page(preview_stack, dev_server):
+    """A browser may hold the page, and the agent cannot know: it ends every
+    page, and a phone can open the preview again."""
+    def browsers(choice: str) -> None:
+        result = preview_stack.agent_cli("devices", "browsers", choice)
+        assert result.returncode == 0, result.stderr
+
+    with _tab(preview_stack, dev_server.port) as tab:
+        assert tab.get("/hello").status_code == 200
+        browsers("refuse")
+        try:
+            _wait_until(lambda: tab.get("/hello").status_code == 403, "the open page to end")
+            with _tab(preview_stack, dev_server.port) as again:
+                # Longer than two rounds of the agent's check.
+                time.sleep(5)
+                assert again.get("/hello").status_code == 200
+        finally:
+            browsers("allow")
+
+
 def test_a_strict_agent_serves_previews_only_with_the_consent_and_keeps_every_other_path_closed(
     preview_stack, tapped_preview_agent, dev_server
 ):
@@ -379,19 +441,19 @@ def test_a_strict_agent_serves_previews_only_with_the_consent_and_keeps_every_ot
     launch = {"cli": f"custom_{uuid.uuid4().hex[:12]}", "resolved_command": "echo from-the-relay"}
 
     def open_refusal() -> tuple[int, str]:
-        answer = phone.agent_api("POST", "/api/previews", {"port": dev_server.port})
+        answer = phone.app.call("POST", "/api/previews", {"port": dev_server.port})
         return answer.status, answer.body["detail"]["code"]
 
-    assert phone.agent_api("PUT", PREVIEW_SETTING, {"allowed": True}).status == 200
-    session_id = phone.agent_api("POST", "/api/sessions", {}).body["session_id"]
+    assert phone.app.call("PUT", PREVIEW_SETTING, {"allowed": True}).status == 200
+    session_id = phone.app.call("POST", "/api/sessions", {}).body["session_id"]
     with tapped_preview_agent.strict():
         without_consent = [open_refusal()]
-        unasked = phone.agent_api("PUT", PREVIEW_SETTING, {"allowed": True})
+        unasked = phone.app.call("PUT", PREVIEW_SETTING, {"allowed": True})
         by_relay = asyncio.run(proxy_refusal(tap, "PUT", PREVIEW_SETTING, CONSENT))
         without_consent.append(open_refusal())
         dialled_without_consent = PREVIEW_SOCKET_PATH in tap.dialled
 
-        assert phone.agent_api("PUT", PREVIEW_SETTING, CONSENT).status == 200
+        assert phone.app.call("PUT", PREVIEW_SETTING, CONSENT).status == 200
         with _tab(phone, dev_server.port) as tab:
             assert tab.get("/hello").text == "hello from the dev server"
             assert PREVIEW_SOCKET_PATH in tap.dialled
@@ -412,7 +474,7 @@ def test_a_strict_agent_serves_previews_only_with_the_consent_and_keeps_every_ot
                 assert time.monotonic() < deadline, "the preview outlived the consent"
                 time.sleep(0.1)
         after = open_refusal()
-    phone.agent_api("DELETE", f"/api/sessions/{session_id}")
+    phone.app.call("DELETE", f"/api/sessions/{session_id}")
 
     assert without_consent == [(403, "strict_mode")] * 2
     assert (unasked.status, unasked.body["detail"]["code"]) == (409, "unencrypted_consent_required")
@@ -603,12 +665,7 @@ def test_an_hmr_socket_stays_open_through_ten_idle_minutes(preview_stack, vite_a
 def test_a_50_mb_preview_response_does_not_slow_terminal_echo(preview_stack, dev_server):
     """Preview bytes have a socket of their own with credit windows, so a
     big response does not queue terminal frames behind it."""
-    client = preview_stack.client
-    session_id = client.create_shell_session(preview_stack.agent_id, preview_stack.mobile_token)
-    session_url = (
-        f"{client.ws_base}/relay/ws/session/{preview_stack.agent_id}/{session_id}"
-        f"?token={preview_stack.mobile_token}"
-    )
+    app = preview_stack.app
 
     def download(tab: PreviewTab) -> tuple[int, str]:
         digest, size = hashlib.sha256(), 0
@@ -619,28 +676,21 @@ def test_a_50_mb_preview_response_does_not_slow_terminal_echo(preview_stack, dev
                 size += len(chunk)
         return size, digest.hexdigest()
 
-    async def echo(ws) -> float:
+    async def echo(connection) -> float:
         marker = f"E2E-PREVIEW-{uuid.uuid4().hex[:8]}".encode()
         started = time.monotonic()
-        await ws.send(FRAME_INPUT + marker)
-        seen = bytearray()
-        while marker not in seen:
-            frame = await asyncio.wait_for(ws.recv(), 15)
-            if isinstance(frame, bytes) and frame[:1] == FRAME_OUTPUT:
-                seen += frame[1:]
+        await connection.send(FRAME_INPUT + marker)
+        await connection.collect_output(marker)
         return time.monotonic() - started
 
     async def run(tab: PreviewTab) -> tuple[list[float], list[float], tuple[int, str]]:
-        async with websockets.connect(session_url, max_size=None, proxy=None) as ws:
-            while True:
-                frame = await asyncio.wait_for(ws.recv(), 15)
-                if isinstance(frame, bytes) and frame[:1] == FRAME_REPLAY_END:
-                    break
-            before = [await echo(ws) for _ in range(5)]
+        async with await app.attach(await app.create_session()) as connection:
+            await connection.read_replay()
+            before = [await echo(connection) for _ in range(5)]
             transfer = asyncio.ensure_future(asyncio.to_thread(download, tab))
             during = []
             while not transfer.done():
-                during.append(await echo(ws))
+                during.append(await echo(connection))
             return before, during, await transfer
 
     expected = hashlib.sha256(b"".join(_big_chunks())).hexdigest()

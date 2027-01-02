@@ -190,7 +190,7 @@ final class SessionListModel {
     /// Best-effort cold-start refresh (a session of a deleted/renamed type may
     /// predate the bus connection), then mirrors push-driven updates.
     func observeCustomTypes() async {
-        try? await customAgentTypesRepository.refreshCustomTypes()
+        try? await customAgentTypesRepository.refreshAgentTypes()
         for await types in customAgentTypesRepository.types() {
             customTypeNames = Self.typeNames(types)
         }

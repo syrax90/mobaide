@@ -2,8 +2,7 @@
  * Payload shapes carried by the user-scoped events channel (`ws/user-events`).
  *
  * Pinned by `tests/protocol_fixtures/dto/central/{TemplateDto,
- * TemplateDeletedPayload,CustomAgentTypeDto,CustomTypeDeletedPayload,
- * FirstAgentPairedPayload}.json`.
+ * TemplateDeletedPayload,FirstAgentPairedPayload}.json`.
  * `agent.status_changed`, `session.attention` and `session.attention_cleared`
  * have no fixture file; their shapes come from PROTOCOL.md and the Android/iOS
  * payload structs.
@@ -14,12 +13,6 @@ import { optionalWireString } from '../wireSchema';
 export const agentStatusChangedSchema = z.looseObject({
   agent_id: z.string(),
   online: z.boolean(),
-  /**
-   * On `online: true` only, and after each mode change. The event refetches
-   * the agent list, which carries the value; a value that is not a boolean is
-   * ignored rather than dropping the event.
-   */
-  strict_mode: z.boolean().optional().catch(undefined),
 });
 
 export const templateSchema = z.looseObject({
@@ -39,6 +32,7 @@ export const templateDeletedSchema = z.looseObject({
   updated_at: z.string(),
 });
 
+/** One row of a computer's own list (`CustomAgentTypeDto.json`). */
 export const customAgentTypeSchema = z.looseObject({
   /** 12 lowercase hex chars; the session kind is `custom_` + this id. */
   id: z.string(),
@@ -46,11 +40,6 @@ export const customAgentTypeSchema = z.looseObject({
   command: z.string(),
   created_at: z.string(),
   updated_at: z.string(),
-});
-
-/** Tombstone for `custom_type.deleted` — the key is `id`, not `type_id`. */
-export const customTypeDeletedSchema = z.looseObject({
-  id: z.string(),
 });
 
 /**

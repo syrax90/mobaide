@@ -155,9 +155,8 @@ The agent on your computer dials out to the relay, so it works behind any router
 
 These parts are not end-to-end encrypted. TLS protects them, but the relay can read them:
 
-- **Devices without a key:** a device that you paired with a typed code, or an app from before this feature. The app marks such a computer as "Not encrypted". Turn on **Encrypted devices only** for a computer to refuse these connections.
-- **Alerts:** the relay gets the session title and the workspace name of an alert. With **Encrypted devices only** on, it gets neither.
-- **Localhost preview** pages.
+- **Apps from before this feature.** By default your computer refuses them. They can connect only after you run `mobaide-agent mode compatible` on the computer. In that mode, the relay also gets the session title and the workspace name of an alert.
+- **Localhost preview** pages. By default they are off until you allow them for the computer.
 - **Mobaide Cloud** voice recordings. On-computer voice stays inside the encrypted channel.
 
 In a browser, the encryption code itself comes from the Mobaide server. If you do not want to trust the server for that, use the Android or iPhone app.

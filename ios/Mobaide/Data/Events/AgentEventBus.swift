@@ -152,11 +152,10 @@ actor AgentEventBus {
                 if await sessionManager.refresh() == .terminal { return nil }
             }
             guard let token = tokenStore.getAccessToken() else { return nil }
-            guard let base = tokenStore.getRelayServerUrl() else { return nil }
+            guard let base = tokenStore.getRelayServerUrl(), let agentId = tokenStore.getAgentId() else { return nil }
             return RelayRouting.agentWebSocketURLString(
                 relayServerURL: base,
-                path: "ws/events",
-                agentId: tokenStore.getAgentId(),
+                channel: .init(agentId: agentId, purpose: .events),
                 token: token
             )
         }

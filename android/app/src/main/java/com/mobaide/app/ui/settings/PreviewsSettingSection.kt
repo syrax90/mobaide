@@ -75,12 +75,8 @@ fun PreviewsSettingSection(
             onCheckedChange = onAllowedChange,
             modifier = Modifier.testTag(PREVIEWS_SETTING_CHECKBOX_TAG),
         )
-        when (state.saveError) {
-            PreviewsSaveError.None -> Unit
-            PreviewsSaveError.Failed ->
-                ErrorText(PreviewCopy.allowSaveFailed(state.agentName), PREVIEWS_SETTING_ERROR_TAG)
-            PreviewsSaveError.SecureChannelRequired ->
-                ErrorText(PreviewCopy.SECURE_FIRST_SETTING, PREVIEWS_SETTING_ERROR_TAG)
+        if (state.saveFailed) {
+            ErrorText(PreviewCopy.allowSaveFailed(state.agentName), PREVIEWS_SETTING_ERROR_TAG)
         }
         when (val open = state.open) {
             OpenPreviewsContent.Hidden -> Unit

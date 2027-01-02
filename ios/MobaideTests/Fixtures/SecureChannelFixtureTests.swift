@@ -77,6 +77,17 @@ private struct HandshakeVectorFile: Decodable {
     }
 }
 
+private struct LowOrderKeysFile: Decodable {
+    let handshake: String
+    let keys: [Key]
+
+    struct Key: Decodable {
+        let name: String
+        let public_key_hex: String
+        let message_2_hex: String
+    }
+}
+
 private struct RecordVectorFile: Decodable {
     let limits: [String: Int]
     let key_hex: String
@@ -302,6 +313,23 @@ final class SecureChannelFixtureTests: XCTestCase {
 
             assertRefused(try device.finish(message2: bad), rejected.name)
             assertRefused(try device.finish(message2: good), rejected.name)
+        }
+    }
+
+    func testAKeyThatGivesTheAllZeroSecretIsRefusedInTheAnswerAndAsThePinnedKey() throws {
+        let file = try loadHandshakes()
+        let lowOrder = try FixtureLoader.load(LowOrderKeysFile.self, path: "secure_channel/low_order_keys.json")
+        let base = try XCTUnwrap(file.handshakes.first { $0.name == lowOrder.handshake })
+        XCTAssertFalse(lowOrder.keys.isEmpty)
+
+        for key in lowOrder.keys {
+            let answered = try device(for: base, in: file)
+            _ = try answered.start(hello: base.hello)
+            let answer = try bytes(key.message_2_hex)
+            assertRefused(try answered.finish(message2: answer), key.name)
+
+            let pinned = try device(for: base, in: file, agentPublicKeyHex: key.public_key_hex)
+            assertRefused(try pinned.start(hello: base.hello), key.name)
         }
     }
 

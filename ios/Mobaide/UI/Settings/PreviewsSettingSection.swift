@@ -8,8 +8,6 @@ import SwiftUI
 @MainActor
 @Observable
 final class PreviewsSettingModel {
-    enum SaveError: Equatable { case failed, secureChannelRequired }
-
     /// One open preview. `session` names the session that opened it, or says
     /// that it is closed; nil while the agent has not sent its session list.
     struct OpenPreview: Equatable, Identifiable {
@@ -38,7 +36,7 @@ final class PreviewsSettingModel {
     private(set) var saving: Bool?
     /// The agent is in strict mode: nothing is saved until the user accepts that previews are not encrypted.
     private(set) var asking = false
-    private(set) var saveError: SaveError?
+    private(set) var saveFailed = false
     /// The preview that is closing; every Stop waits for it.
     private(set) var stoppingId: String?
     private var stopFailure: StopFailure?
@@ -72,8 +70,7 @@ final class PreviewsSettingModel {
         )
     }
 
-    /// The agent has the switch and has sent its value.
-    var visible: Bool { repository.previewsSettingOffered && repository.settings?.previews != nil }
+    var visible: Bool { repository.offersPreviewsSetting }
 
     var allowed: Bool { repository.settings?.previews?.allowed == true }
 
@@ -124,7 +121,7 @@ final class PreviewsSettingModel {
 
     private func send(_ on: Bool, acceptUnencrypted: Bool) {
         saving = on
-        saveError = nil
+        saveFailed = false
         Task {
             do {
                 try await repository.setPreviewsAllowed(on, acceptUnencrypted: acceptUnencrypted)
@@ -133,7 +130,7 @@ final class PreviewsSettingModel {
                     asking = true
                     return
                 }
-                saveError = PreviewCopy.isSecureFirst(error) ? .secureChannelRequired : .failed
+                saveFailed = true
             }
             saving = nil
         }
@@ -179,9 +176,7 @@ final class PreviewsSettingModel {
             } catch {
                 stopFailure = StopFailure(
                     id: preview.id,
-                    text: PreviewCopy.isSecureFirst(error)
-                        ? PreviewCopy.secureFirstSetting
-                        : PreviewCopy.stopErrorText(error, port: preview.port)
+                    text: PreviewCopy.stopErrorText(error, port: preview.port)
                 )
             }
             await loadOpenPreviews()
@@ -325,11 +320,7 @@ struct PreviewsSettingSection: View {
     }
 
     private var saveErrorText: String? {
-        switch model.saveError {
-        case .failed: PreviewCopy.allowSaveFailed(model.agentName)
-        case .secureChannelRequired: PreviewCopy.secureFirstSetting
-        case nil: nil
-        }
+        model.saveFailed ? PreviewCopy.allowSaveFailed(model.agentName) : nil
     }
 
     // SwiftUI writes this false before a button's action runs: the actions change the model.

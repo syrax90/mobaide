@@ -23,7 +23,10 @@ enum WebSocketEvent: Equatable, Sendable {
 /// - A generation counter (incremented by `forceReconnect()` and
 ///   `disconnect()`) drops every event from a superseded transport, so a stale
 ///   socket cannot emit a phantom `.disconnected` or trigger a reconnect, and a
-///   connect still waiting on `urlProvider` never opens a second socket.
+///   connect still waiting on `urlProvider` never opens a second socket. A
+///   scheduled reconnect belongs to its generation too.
+/// - `retryNow(agentId:)` ends a backoff sleep. A socket that is open or
+///   connecting stays: there is never a second one.
 /// - Close codes 4001/4010/4002 (and HTTP 401 at upgrade ≡ 4001) are terminal;
 ///   everything else — including 4011 admin-force-disconnect and 4012
 ///   agent-transient-offline — falls through to the backoff reconnect loop.
@@ -54,6 +57,8 @@ actor WebSocketCore {
     private var shouldReconnect = true
     private var generation = 0
     private var backoff = WebSocketCore.initialBackoff
+    /// The address of the last attempt.
+    private var url: URL?
 
     init(
         urlProvider: @escaping @Sendable () async throws -> String?,
@@ -97,6 +102,20 @@ actor WebSocketCore {
         await doConnect()
     }
 
+    /// The computer takes this device again: a socket of it that sleeps until
+    /// its next attempt connects at once. nil means every address. An attempt
+    /// that runs now can still fail for the old reason, so the wait after it
+    /// starts at the first delay again.
+    func retryNow(agentId: String?) async {
+        if let agentId {
+            guard let url, case .agent(let channel) = RelayRouting.webSocketRoute(of: url), channel.agentId == agentId
+            else { return }
+        }
+        backoff = Self.initialBackoff
+        guard reconnectTask != nil else { return }
+        await forceReconnect()
+    }
+
     @discardableResult
     func send(text: String) async -> Bool {
         guard let connection, await connection.send(text: text) else {
@@ -133,6 +152,7 @@ actor WebSocketCore {
             eventSink.yield(.disconnected)
             return
         }
+        self.url = url
         let transport = transportFactory.makeConnection(url: url)
         connection = transport
         consumeTask = Task { [weak self] in
@@ -186,7 +206,8 @@ actor WebSocketCore {
     }
 
     private func scheduleReconnect() async {
-        guard shouldReconnect, await isAuthenticated() else { return }
+        let myGeneration = generation
+        guard shouldReconnect, await isAuthenticated(), myGeneration == generation else { return }
         reconnectTask?.cancel()
         let delay = backoff
         reconnectTask = Task { [weak self, sleeper] in
@@ -196,13 +217,15 @@ actor WebSocketCore {
                 return
             }
             guard !Task.isCancelled else { return }
-            await self?.reconnectAfterBackoff()
+            await self?.reconnectAfterBackoff(of: myGeneration)
         }
     }
 
-    private func reconnectAfterBackoff() async {
+    private func reconnectAfterBackoff(of myGeneration: Int) async {
+        guard myGeneration == generation else { return }
+        reconnectTask = nil
         backoff = min(backoff * 2, Self.maxBackoff)
-        guard shouldReconnect, await isAuthenticated() else { return }
+        guard shouldReconnect, await isAuthenticated(), myGeneration == generation else { return }
         await doConnect()
     }
 }

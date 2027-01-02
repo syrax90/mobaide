@@ -143,7 +143,7 @@ class EnrolmentFlow(
             is EnrolResult.Failed -> {
                 pending = null
                 _state.value = EnrolDialogState.Failed(
-                    if (afterPairing) SecureChannelCopy.pairedNotEncrypted(result.message) else result.message,
+                    if (afterPairing) SecureChannelCopy.pairedNotEnrolled(result.message) else result.message,
                 )
             }
         }

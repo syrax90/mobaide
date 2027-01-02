@@ -5,11 +5,11 @@
  * Firefox and Safari refuse a write with no user gesture behind it, and an
  * unhandled rejection would surface somewhere unhelpful — inside xterm's parser
  * promise chain for the OSC 52 caller, or as an uncaught error in a click
- * handler for the copy buttons on the agent-credentials panel.
+ * handler for the copy buttons.
  *
  * Lives here rather than in `src/terminal/` because both consumers are real:
  * the terminal is the SPA's only lazy route, and the pairing screens must not
- * drag it into the main chunk to copy a token.
+ * drag it into the main chunk to copy a command.
  */
 export async function writeClipboardText(text: string): Promise<boolean> {
   try {

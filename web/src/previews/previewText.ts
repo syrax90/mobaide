@@ -24,12 +24,6 @@ export const PREVIEW_TEXT = {
     'Previews are off: this computer accepts only encrypted connections, and preview pages are not end-to-end encrypted. A browser cannot allow them. Use the agent settings in the Mobaide app on an enrolled phone, or run “mobaide-agent previews allow” on the computer.',
   off: 'Previews are turned off for this computer.',
   offAction: 'Agent settings',
-  secureFirstTitle: 'Secure this device first',
-  secureFirst:
-    'This computer already has a device with end-to-end encryption, so it opens previews only from encrypted devices. This device is not encrypted yet. Secure it once, then open the preview again.',
-  secured: 'This device is encrypted now. Open the preview again.',
-  secureFirstSetting:
-    'This computer already has a device with end-to-end encryption, so only encrypted devices can change its previews. Choose “Secure this computer” on this screen, then try again.',
   relayUnsupported: 'This server does not offer previews.',
   checking: 'Checking previews…',
   unreachable: 'Couldn’t reach the computer. Is it online?',
@@ -57,11 +51,6 @@ export const PREVIEW_TEXT = {
   stopFailed: (port: number) => `Couldn’t stop the preview of port ${String(port)}. Try again.`,
 } as const;
 
-/** The computer has enrolled devices, and this one is not encrypted: the user must secure it first. */
-export function isSecureFirst(error: unknown): boolean {
-  return previewErrorCode(error) === 'secure_channel_required';
-}
-
 /** A Stop that failed; null when the preview was closed already, which is what the user asked for. */
 export function previewStopErrorText(error: unknown, port: number): string | null {
   return previewErrorCode(error) === 'grant_not_found' ? null : PREVIEW_TEXT.stopFailed(port);
@@ -83,8 +72,6 @@ export function previewErrorText(error: unknown, port: number | null): string {
       return PREVIEW_TEXT.portOutOfRange;
     case 'too_many_grants':
       return '8 previews are open on this computer. Stop one first.';
-    case 'secure_channel_required':
-      return PREVIEW_TEXT.secureFirst;
     case 'grant_not_found':
       return 'That preview closed. Open it again.';
     case 'agent_offline':

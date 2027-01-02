@@ -13,6 +13,8 @@ struct QrScannerView: View {
     let onCancel: () -> Void
     /// The paste box under the camera. A pasted code takes the same path as a scan.
     var showsPasteBox = true
+    /// The user asked for the paste box, so it takes the focus.
+    var pasteFirst = false
 
     @State private var status = AVCaptureDevice.authorizationStatus(for: .video)
 
@@ -23,7 +25,7 @@ struct QrScannerView: View {
             content
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if showsPasteBox {
-                        CodePasteBox(onSubmit: onScan)
+                        CodePasteBox(onSubmit: onScan, takesFocus: pasteFirst)
                     }
                 }
                 .navigationTitle(title)

@@ -209,7 +209,7 @@ struct CloudVoicePanel: View {
                 .font(.caption)
                 .foregroundStyle(colors.textMuted)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(CloudVoiceCopy.settingsPrivacyNote)
+                    Text(CloudVoiceCopy.cloudRetention)
                         .font(.caption)
                         .foregroundStyle(colors.textMuted)
                     PrivacyPolicyLink()
@@ -324,6 +324,10 @@ struct VoiceEngineSetting: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(CloudVoiceCopy.engineLabel)
+            Text("\(CloudVoiceCopy.cloudEncryptionNote) \(CloudVoiceCopy.localEncryptionNote)")
+                .font(.caption)
+                .foregroundStyle(colors.textMuted)
+                .accessibilityIdentifier("voice_encryption_note")
             if voice.engineSaveFailed {
                 Text(CloudVoiceCopy.settingSaveFailed)
                     .font(.caption)

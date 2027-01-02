@@ -4,7 +4,6 @@ import {
   TRUST_PIN_MISMATCH_CODE,
   WAIT_FOR_ONLINE_TIMEOUT_SECONDS,
   claimErrorMessage,
-  deviceCodeErrorMessage,
   expiredMessage,
   expiresInMessage,
   trustPinMismatchMessage,
@@ -81,42 +80,9 @@ describe('claimErrorMessage', () => {
   });
 });
 
-describe('deviceCodeErrorMessage', () => {
-  it.each([
-    [410, 'expired or was already used'],
-    [429, 'Too many pairing attempts'],
-  ])('names a remedy for %i', (status, fragment) => {
-    expect(deviceCodeErrorMessage(apiError(status, 'raw server detail'))).toContain(
-      fragment,
-    );
-  });
-
-  it('reads the account-pin refusal off the code, not the status', () => {
-    // 409 already means "that machine belongs to another account" here, so
-    // only the discriminator separates the two.
-    const pinned = apiError(409, 'raw server detail', TRUST_PIN_MISMATCH_CODE);
-
-    expect(deviceCodeErrorMessage(pinned)).toBe(trustPinMismatchMessage());
-    expect(deviceCodeErrorMessage(pinned)).not.toContain('different account');
-  });
-
-  it('passes an unmapped status detail through', () => {
-    expect(deviceCodeErrorMessage(apiError(418, 'teapot'))).toBe('teapot');
-  });
-
-  it('falls back to a generic line when an unmapped status carries no detail', () => {
-    expect(deviceCodeErrorMessage(apiError(500, ''))).toBe('Pairing failed.');
-  });
-
-  it('handles a thrown non-Error', () => {
-    expect(deviceCodeErrorMessage('nope')).toBe('Pairing failed.');
-  });
-});
-
 describe('trustPinMismatchMessage', () => {
-  it('is reachable from the QR claim path too', () => {
-    // The account pin is enforced in the shared completion path, so a QR
-    // claim can hit it as readily as a device-code confirm.
+  it('is read off the code of a claim refusal, not its status', () => {
+    // Without the code, a 409 has another meaning and another remedy.
     expect(
       claimErrorMessage(apiError(409, 'raw detail', TRUST_PIN_MISMATCH_CODE)),
     ).toBe(trustPinMismatchMessage());

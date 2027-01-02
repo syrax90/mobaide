@@ -1248,6 +1248,7 @@ class TestAgentStart:
     @pytest.fixture
     def make_app(self, tmp_path, monkeypatch):
         monkeypatch.setenv("MOBAIDE_AGENT_PREFIX", str(tmp_path / "prefix"))
+        monkeypatch.setattr(agent_app, "state_prefix", lambda *_a, **_kw: tmp_path / "prefix")
         monkeypatch.setattr(rs, "WRITE_INTERVAL", 0.01)
         (tmp_path / "project").mkdir()
 

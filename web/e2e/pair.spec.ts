@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
-import { PENDING_AGENT, signIn, stubRelay } from './fixtures';
+import { FakeAgent } from './fakeAgent';
+import { AGENTS, PENDING_AGENT, signIn, stubRelay } from './fixtures';
 
 const FP = 'f'.repeat(64);
 
@@ -33,9 +34,75 @@ test('a pairing link opened while signed out survives login and claims', async (
   await expect(page.getByRole('heading', { name: /Waiting for/ })).toBeVisible();
   relay.bringPendingAgentOnline();
 
+  // A `MOBA1` code names no key: the computer is in the account, and this
+  // browser still has no access to it.
   await expect(
-    page.getByRole('heading', { name: new RegExp(`${PENDING_AGENT.name}.*online`) }),
+    page.getByRole('heading', {
+      name: new RegExp(`${PENDING_AGENT.name}.* is paired, but this browser has no access to it yet`),
+    }),
   ).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('button', { name: 'Approve from another device' })).toBeVisible();
+  expect(relay.strayAgentTraffic).toEqual([]);
+});
+
+test('"Add an agent" needs only the pasted link, and enrols this browser', async ({ page }) => {
+  const relay = await stubRelay(page, undefined, { pendingPairing: true, agents: AGENTS });
+  await FakeAgent.start(page, { agentId: AGENTS[0]?.agent_id });
+  const agent = await FakeAgent.start(page, {
+    agentId: PENDING_AGENT.agent_id,
+    enrolled: false,
+    sessions: [
+      {
+        session_id: 's1',
+        state: 'running',
+        created_at: '2026-09-01T10:00:00+00:00',
+        pid: 4242,
+        command: ['claude'],
+        cwd: '/srv/p1',
+        title: 'First session here',
+        project_name: 'p1',
+        kind: 'claude',
+        kind_label: null,
+        attention: null,
+        exit_reason: null,
+      },
+    ],
+  });
+  const relayWrites: string[] = [];
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url());
+    // The tokens of the account and of its agents are renewed all the time.
+    if (request.method() !== 'GET' && !/^\/api\/(auth|mobile)\/|\/token$/.test(pathname)) {
+      relayWrites.push(`${request.method()} ${pathname}`);
+    }
+  });
+  await page.goto('/agents');
+  await signIn(page);
+
+  await page.getByRole('link', { name: 'Add an agent' }).click();
+
+  await expect(page.getByRole('heading', { level: 1, name: 'Add an agent' })).toBeVisible();
+  await expect(page.getByText('mobaide-agent show-qr', { exact: true })).toBeVisible();
+  await page
+    .getByLabel('Pairing code or link')
+    .fill(`http://localhost:4173/pair#${fragmentFor(agent.pairingCode('nonce-e2e'))}`);
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await page
+    .getByRole('dialog', { name: 'Pair this agent?' })
+    .getByRole('button', { name: 'Pair' })
+    .click();
+  await expect(page.getByRole('heading', { name: /Waiting for/ })).toBeVisible();
+  relay.bringPendingAgentOnline();
+
+  await expect(
+    page.getByRole('heading', { name: new RegExp(`${PENDING_AGENT.name}.* is secured`) }),
+  ).toBeVisible({ timeout: 30_000 });
+  await page.getByRole('link', { name: 'Open sessions' }).click();
+  await expect(page.getByText('First session here')).toBeVisible();
+
+  // One claim: no code to type at the computer, and no credentials made by hand.
+  expect(relayWrites).toEqual(['POST /api/pairing/claim']);
+  expect(relay.strayAgentTraffic).toEqual([]);
 });
 
 test('the pairing nonce never stays in the address bar or in history', async ({

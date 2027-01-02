@@ -11,7 +11,7 @@ import kotlinx.serialization.encoding.Encoder
 
 /**
  * Open session-kind vocabulary (proto-v7). The built-in kinds are singletons;
- * any other wire string — account-scoped custom agent types (`custom_<12hex>`)
+ * any other wire string — custom agent types of the computer (`custom_<12hex>`)
  * or kinds added by a newer server — is preserved verbatim in [Custom] instead
  * of being coerced to Claude, so per-kind behavior (labels, key bars, shortcut
  * scoping) never mislabels a non-Claude session.

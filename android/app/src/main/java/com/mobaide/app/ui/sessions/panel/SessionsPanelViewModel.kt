@@ -246,8 +246,9 @@ class SessionsPanelViewModel @Inject constructor(
             } else {
                 val lists = others[agent.agent_id]?.takeIf { agent.online }
                 // The same words the agent list and the "no connection" chips show.
-                val block = security.stateOf(agent.agent_id, agent.agent_protocol_version, agent.online)
-                    .takeIf { it.isBlocking }
+                val block = security.takeIf { it.ready }
+                    ?.stateOf(agent.agent_id, agent.agent_protocol_version, agent.online)
+                    ?.takeIf { it.isBlocking }
                     ?.let(SecureChannelCopy::line)
                 node(
                     agent.agent_id, agent, current = false, online = agent.online,
@@ -355,13 +356,15 @@ class SessionsPanelViewModel @Inject constructor(
         // Each other online agent's channel is held while the drawer is open.
         // "Online" is the account list's flag (kept fresh by the user events),
         // never a socket's state: an offline agent's socket is accepted, then
-        // closed, and would read as connected for a moment.
+        // closed, and would read as connected for a moment. A computer without
+        // a pinned key takes no connection, so its channel would only retry.
         viewModelScope.launch {
-            combine(panelOpen, agentRepository.observeAgents()) { open, agents ->
+            combine(panelOpen, agentRepository.observeAgents(), secureChannelManager.snapshot) { open, agents, security ->
                 if (!open) {
                     emptySet()
                 } else {
-                    agents.filter { it.online && it.agent_id != connectedAgentId }.mapTo(HashSet()) { it.agent_id }
+                    agents.filter { it.online && it.agent_id != connectedAgentId && it.agent_id in security.pins }
+                        .mapTo(HashSet()) { it.agent_id }
                 }
             }.distinctUntilChanged().collect { holdOnly(it) }
         }

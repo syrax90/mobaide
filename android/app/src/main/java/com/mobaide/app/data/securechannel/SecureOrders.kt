@@ -41,6 +41,7 @@ object SecureOrderPaths {
     const val DEVICES = "/api/secure/devices"
     const val REMOVE = "/api/secure/devices/remove"
     const val SETTINGS = "/api/secure/settings"
+    const val UNINSTALL = "/api/secure/uninstall"
 }
 
 sealed interface OrderResult {
@@ -109,8 +110,7 @@ data class ComputerRemoval(
  * channels, also to an agent that is not the connected one, and keeps the
  * orders that do not reach their agent ("Secure channel order queue").
  *
- * A call goes only to an agent with a pinned key of this account: an agent
- * with no pin gets nothing, never a plaintext call.
+ * A call goes only to an agent with a pinned key of this account.
  *
  * The queue is stored for each account. The orders of one agent go out in
  * order, one at a time, each with its stored request ID: when a request
@@ -210,7 +210,7 @@ class SecureOrders(
             dialer.paramsFor(agentId, Purpose.REQUESTS)
         } catch (e: SecureChannelBlockedException) {
             return@withContext SecureResponse.detail(503, SecureRequestInterceptor.blockDetail(e.reason))
-        } ?: return@withContext SecureResponse.detail(503, NOT_PINNED_DETAIL)
+        }
         val request = SecureRequest(method, path, body = body)
         var answer = execute(agentId, params, request, requestId, freshToken = false)
         // The relay refused the token at the upgrade: the agent saw nothing, so the same ID can go again.
@@ -518,7 +518,6 @@ class SecureOrders(
     fun newRequestId(): String = randomBytes(REQUEST_ID_BYTES).toByteString().hex()
 
     companion object {
-        const val NOT_PINNED_DETAIL = "This device has no key for this computer."
         const val QUEUE_FULL_DETAIL =
             "This change was not saved: too many changes wait for computers that are offline. Try again later."
         const val NOT_KEPT_DETAIL = "The change could not be saved on this device. Try again when the computer is online."

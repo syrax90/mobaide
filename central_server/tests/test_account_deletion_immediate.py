@@ -66,6 +66,7 @@ class _RoutingTracker:
         self.calls: list[tuple[str, str]] = []
         self.disconnect_user_calls = 0
         self.disconnect_agent_calls = 0
+        self.removed_agent_reasons: list[str] = []
 
     async def disconnect_user(self, user_id: str, code: int, reason: str) -> int:
         self.calls.append(("disconnect_user", user_id))
@@ -75,6 +76,11 @@ class _RoutingTracker:
     async def disconnect_agent(self, agent_id: str, code: int, reason: str) -> int:
         self.calls.append(("disconnect_agent", agent_id))
         self.disconnect_agent_calls += 1
+        return 0
+
+    async def disconnect_removed_agent(self, agent_id: str, reason: str) -> int:
+        self.calls.append(("disconnect_removed_agent", agent_id))
+        self.removed_agent_reasons.append(reason)
         return 0
 
 
@@ -263,11 +269,15 @@ class TestImmediateDeletionHappyPath:
         )
 
         assert routing_tracker.disconnect_user_calls == 1
-        assert routing_tracker.disconnect_agent_calls == 2
         agent_targets = {
-            c[1] for c in routing_tracker.calls if c[0] == "disconnect_agent"
+            c[1] for c in routing_tracker.calls
+            if c[0] == "disconnect_removed_agent"
         }
         assert agent_targets == {agent_a_id, agent_b_id}
+        assert routing_tracker.removed_agent_reasons == ["user_deleted"] * 2
+        # A plain disconnect would leave the agents dialling with dead
+        # credentials.
+        assert routing_tracker.disconnect_agent_calls == 0
 
     async def test_revokes_refresh_tokens_before_purge(
         self,

@@ -69,24 +69,14 @@ object PreviewCopy {
 
     fun stopFailed(port: Int) = "Couldn’t stop the preview of port $port. Try again."
 
-    const val SECURE_FIRST_TITLE = "Secure this device first"
-    const val SECURE_FIRST =
-        "This computer already has a device with end-to-end encryption, so it opens previews only from " +
-            "encrypted devices. This device is not encrypted yet. Secure it once, then open the preview again."
-    const val SECURED = "This device is encrypted now. Open the preview again."
-    const val SECURE_FIRST_SETTING =
-        "This computer already has a device with end-to-end encryption, so only encrypted devices can " +
-            "change its previews. Choose “Secure this computer” on this screen, then try again."
-
     /** One short text for each refusal of the agent and the relay; the server's own message otherwise. */
     fun errorText(error: Throwable, port: Int?): String {
-        val detail = detailOf(error)
+        val detail = (error as? ApiException)?.let { extractDetail(it.errorBody) }
         return when (codeOf(detail)) {
             "no_listener" -> if (port == null) "Nothing listens on that port." else "Nothing listens on port $port."
             "port_is_agent" -> "That port belongs to the Mobaide agent itself."
             "port_out_of_range" -> PORT_OUT_OF_RANGE
             "too_many_grants" -> "8 previews are open on this computer. Stop one first."
-            "secure_channel_required" -> SECURE_FIRST
             "grant_not_found" -> "That preview closed. Open it again."
             "agent_offline" -> "The computer is offline."
             "preview_disabled" -> "Previews are off on this server."
@@ -104,10 +94,6 @@ object PreviewCopy {
     /** A Stop that failed; null when the preview was closed already, which is what the user asked for. */
     fun stopErrorText(error: Throwable, port: Int): String? =
         if (codeOf(detailOf(error)) == "grant_not_found") null else stopFailed(port)
-
-    /** True when [error] is the agent's `secure_channel_required` refusal. */
-    fun isSecureChannelRequired(error: Throwable): Boolean =
-        codeOf(detailOf(error)) == "secure_channel_required"
 
     /** True when the agent is in strict mode and asks for the user's consent to previews first. */
     fun isConsentRequired(error: Throwable): Boolean =

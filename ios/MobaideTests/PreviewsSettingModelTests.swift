@@ -113,7 +113,6 @@ final class PreviewsSettingModelTests: XCTestCase {
     func testARefusedStopSaysWhyUntilItsPreviewIsGone() async throws {
         let (model, connection) = try await makeModel(PreviewTestStack())
         let cases: [(status: Int, code: String, text: String?)] = [
-            (403, "secure_channel_required", PreviewCopy.secureFirstSetting),
             (500, "internal", PreviewCopy.stopFailed(5173)),
             // Closed already, from another device or by its time limit.
             (404, "grant_not_found", nil),
@@ -167,7 +166,7 @@ final class PreviewsSettingModelTests: XCTestCase {
         XCTAssertEqual(try sent(), [["allowed": true], ["allowed": true], ["allowed": true, "accept_unencrypted": true]])
         XCTAssertTrue(model.allowed)
         XCTAssertFalse(model.asking)
-        XCTAssertNil(model.saveError)
+        XCTAssertFalse(model.saveFailed)
     }
 
     func testStrictModeIsTheReasonShownUnlessTheSwitchOffSaysIt() async throws {

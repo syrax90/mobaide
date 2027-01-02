@@ -44,9 +44,6 @@ data class ComputerDeviceRow(
 )
 
 sealed interface ComputerDevicesContent {
-    /** The computer is not encrypted on this device: the section shows only a hint. */
-    data object NotEncrypted : ComputerDevicesContent
-
     data object Offline : ComputerDevicesContent
 
     data object Loading : ComputerDevicesContent
@@ -83,13 +80,11 @@ sealed interface StrictModeConfirm {
 }
 
 data class ComputerDevicesUiState(
-    /** False when no computer is connected: the section is not shown. */
+    /** False when no computer is connected, or this device has no access to it: the section is not shown. */
     val visible: Boolean = false,
     val content: ComputerDevicesContent = ComputerDevicesContent.Loading,
     val removeTarget: ComputerDeviceRow? = null,
     val strictConfirm: StrictModeConfirm? = null,
-    /** The question before strict mode goes off. */
-    val strictOffConfirm: Boolean = false,
     /** An order is on its way: the controls wait. */
     val busy: Boolean = false,
 )
@@ -126,9 +121,8 @@ class ComputerDevicesViewModel @Inject constructor(
     }.distinctUntilChanged()
 
     val uiState: StateFlow<ComputerDevicesUiState> = combine(reachable, repository.lists, local) { (pinned, online), lists, local ->
-        val id = agentId ?: return@combine ComputerDevicesUiState()
+        val id = agentId?.takeIf { pinned } ?: return@combine ComputerDevicesUiState()
         val content = when {
-            !pinned -> ComputerDevicesContent.NotEncrypted
             !online -> ComputerDevicesContent.Offline
             else -> contentOf(lists[id], local)
         }
@@ -137,7 +131,6 @@ class ComputerDevicesViewModel @Inject constructor(
             content = content,
             removeTarget = local.removeTarget,
             strictConfirm = local.strictConfirm,
-            strictOffConfirm = local.strictOffConfirm,
             busy = local.busy,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ComputerDevicesUiState())
@@ -202,13 +195,9 @@ class ComputerDevicesViewModel @Inject constructor(
     /**
      * Strict mode goes on only after a question that names the account
      * devices this computer will refuse, and offers to refuse browsers too
-     * while the computer allows them; it goes off only after a question too.
+     * while the computer allows them. Only the computer can turn it off.
      */
-    fun setStrictMode(strict: Boolean) {
-        if (!strict) {
-            local.update { it.copy(strictOffConfirm = true) }
-            return
-        }
+    fun askStrictMode() {
         val id = agentId ?: return
         val list = (repository.lists.value[id] as? SecureDeviceListState.Loaded)?.list ?: return
         val refuseBrowsers = if (list.refuse_browsers) null else true
@@ -244,34 +233,36 @@ class ComputerDevicesViewModel @Inject constructor(
 
     fun confirmStrictMode() {
         val ready = local.value.strictConfirm as? StrictModeConfirm.Ready ?: return
-        local.update { it.copy(strictConfirm = null) }
-        sendStrictMode(true, refuseBrowsers = ready.refuseBrowsers == true)
-    }
-
-    fun confirmStrictModeOff() {
-        if (!local.value.strictOffConfirm) return
-        local.update { it.copy(strictOffConfirm = false) }
-        sendStrictMode(false)
+        turnOnStrictMode(refuseBrowsers = ready.refuseBrowsers == true)
     }
 
     fun dismissStrictMode() {
         strictCheckJob?.cancel()
-        local.update { it.copy(strictConfirm = null, strictOffConfirm = false) }
+        local.update { it.copy(strictConfirm = null) }
     }
 
     /**
      * Like the browser setting: the switches show the new values at once, and
      * go back when the order fails. [refuseBrowsers] goes in the same order.
      */
-    private fun sendStrictMode(strict: Boolean, refuseBrowsers: Boolean = false) {
+    private fun turnOnStrictMode(refuseBrowsers: Boolean) {
         val id = agentId ?: return
         local.update {
-            it.copy(strictMode = strict, allowBrowsers = if (refuseBrowsers) false else it.allowBrowsers, busy = true)
+            it.copy(
+                strictConfirm = null,
+                turningStrictOn = true,
+                allowBrowsers = if (refuseBrowsers) false else it.allowBrowsers,
+                busy = true,
+            )
         }
         viewModelScope.launch {
-            val error = repository.setStrictMode(id, strict, refuseBrowsers)
+            val error = repository.turnOnStrictMode(id, refuseBrowsers)
             local.update {
-                it.copy(strictMode = null, allowBrowsers = if (refuseBrowsers) null else it.allowBrowsers, busy = false)
+                it.copy(
+                    turningStrictOn = false,
+                    allowBrowsers = if (refuseBrowsers) null else it.allowBrowsers,
+                    busy = false,
+                )
             }
             error?.let { _messages.send(it) }
         }
@@ -284,7 +275,7 @@ class ComputerDevicesViewModel @Inject constructor(
         is SecureDeviceListState.Loaded -> ComputerDevicesContent.Loaded(
             devices = rowsOf(state.list),
             allowBrowsers = local.allowBrowsers ?: !state.list.refuse_browsers,
-            strictMode = state.list.strict_mode?.let { local.strictMode ?: it },
+            strictMode = state.list.strict_mode?.let { it || local.turningStrictOn },
         )
     }
 
@@ -293,10 +284,9 @@ class ComputerDevicesViewModel @Inject constructor(
         val busy: Boolean = false,
         /** The value of the switch while its order is on its way. */
         val allowBrowsers: Boolean? = null,
-        /** The value of the strict mode switch while its order is on its way. */
-        val strictMode: Boolean? = null,
+        /** The order that turns strict mode on is on its way. */
+        val turningStrictOn: Boolean = false,
         val strictConfirm: StrictModeConfirm? = null,
-        val strictOffConfirm: Boolean = false,
     )
 
     companion object {

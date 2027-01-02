@@ -32,8 +32,10 @@ private struct GitChangesContent: View {
     @Environment(Router.self) private var router
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.mobaideColors) private var colors
+    private let container: AppContainer
 
     init(container: AppContainer, sessionId: String, openCommit: Bool, openSync: Bool, openRebase: Bool) {
+        self.container = container
         let sessionRepository = container.sessionRepository
         _model = State(initialValue: GitChangesModel(
             sessionId: sessionId,
@@ -103,11 +105,6 @@ private struct GitChangesContent: View {
             .sheet(isPresented: rebasePresented) {
                 GitRebaseSheet(model: model)
             }
-            .fullScreenCover(item: $model.conflictTarget) { target in
-                GitConflictScreen(target: target) { message in
-                    Task { await model.resolverClosed(message: message) }
-                }
-            }
             // `presenting:` hands the path to the action closure: SwiftUI
             // clears `isPresented` before that closure runs.
             .alert(
@@ -143,6 +140,14 @@ private struct GitChangesContent: View {
                 if !newValue { editMode = .inactive }
             }
             .holdsSessionWatch(model.sessionId)
+            .secureChannelGate(container, title: "Changes", closeSheets: model.closeSheets)
+            // Outside the gate, which takes down what its content presents: the
+            // resolver may hold the only copy of the user's edits.
+            .fullScreenCover(item: $model.conflictTarget) { target in
+                GitConflictScreen(target: target) { message in
+                    Task { await model.resolverClosed(message: message) }
+                }
+            }
     }
 
     private var restorePresented: Binding<Bool> {

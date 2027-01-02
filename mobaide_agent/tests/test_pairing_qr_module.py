@@ -1,7 +1,7 @@
 """Tests for ``mobaide.agent.pairing_qr``.
 
-Pure-function tests for ``compute_trust_key_fp``, ``encode_qr_payload``,
-``parse_qr_payload``, plus the ``PendingPairing`` JSON persistence
+Pure-function tests for ``compute_trust_key_fp``, ``encode_qr_payload_v2``
+and the two parsers, plus the ``PendingPairing`` JSON persistence
 lifecycle (``save`` / ``load`` / ``clear``). The agent's QR-rendering
 ``segno`` integration is exercised for the encoding-dispatch behaviour
 (half-block path on UTF-8 streams, ASCII fallback on cp1252 and on
@@ -22,14 +22,13 @@ import pytest
 
 from mobaide.agent.pairing_qr import (
     DEFAULT_PAIRING_WEB_ORIGIN,
-    PAIRING_QR_VERSION_ENV,
     PAIRING_WEB_ORIGIN_ENV,
+    PairingKeysUnusable,
     ParsedQrPayload,
     ParsedQrPayloadV2,
     PendingPairing,
     clear_pending_pairing,
     compute_trust_key_fp,
-    encode_qr_payload,
     encode_qr_payload_v2,
     format_pairing_link,
     load_pending_pairing,
@@ -68,7 +67,6 @@ def _case_ids(cases: list[dict]) -> list[str]:
     return [case["name"] for case in cases]
 
 
-_ENCODE_CASES = _fixture_cases("encode_cases")
 _PARSE_CASES = _fixture_cases("parse_cases")
 _LINK_CASES = _fixture_cases("link_cases")
 
@@ -131,12 +129,7 @@ def _far_future_payload() -> str:
     # exp_unix far enough in the future that ``load_pending_pairing``
     # never auto-expires it during the test run.
     far = int(time.time()) + 10_000
-    return encode_qr_payload(
-        "https://relay.test",
-        "nonce-abc",
-        "ff" * 32,
-        far,
-    )
+    return f"MOBA1|https://relay.test|nonce-abc|{'ff' * 32}|{far}"
 
 
 class TestComputeTrustKeyFp:
@@ -152,21 +145,6 @@ class TestComputeTrustKeyFp:
         )
 
         assert compute_trust_key_fp(zero_b64) == expected
-
-
-class TestEncodeQrPayload:
-    @pytest.mark.parametrize(
-        "case", _ENCODE_CASES, ids=_case_ids(_ENCODE_CASES)
-    )
-    def test_matches_shared_golden(self, case):
-        out = encode_qr_payload(
-            case["relay_url"],
-            case["nonce"],
-            case["trust_key_fp"],
-            case["exp_unix"],
-        )
-
-        assert out == case["expect"]
 
 
 class TestParseQrPayload:
@@ -265,38 +243,13 @@ class TestQrPayloadV2:
 
 
 class TestPairingDisplayPayload:
-    """What a pairing QR on this computer shows: version 2, with the agent key
-    and a one-time secret of its own, unless the setting turns version 1 back."""
-
-    @pytest.fixture(autouse=True)
-    def _no_setting_from_the_host(self, monkeypatch):
-        monkeypatch.delenv(PAIRING_QR_VERSION_ENV, raising=False)
+    """What a pairing QR on this computer shows: always version 2, with the
+    agent key and a one-time secret of its own, so the scan enrols the device."""
 
     def _show(self, tmp_path, payload: str) -> str:
-        return pairing_display_payload(
-            payload, prefix=tmp_path, secure_dir=tmp_path / "secure_channel"
-        )
+        return pairing_display_payload(payload, secure_dir=tmp_path / "secure_channel")
 
-    @pytest.mark.parametrize("setting", ["1", " 1 "])
-    def test_only_the_setting_1_shows_version_1_and_makes_no_key(
-        self, monkeypatch, tmp_path, setting
-    ):
-        monkeypatch.setenv(PAIRING_QR_VERSION_ENV, setting)
-        payload = _far_future_payload()
-
-        assert self._show(tmp_path, payload) == payload
-        assert not (tmp_path / "secure_channel").exists()
-
-    @pytest.mark.parametrize("setting", ["", "2", "3", "v1", "01"])
-    def test_any_other_setting_keeps_version_2(self, monkeypatch, tmp_path, setting):
-        # A typo must not quietly drop the secure channel enrolment.
-        monkeypatch.setenv(PAIRING_QR_VERSION_ENV, setting)
-
-        assert self._show(tmp_path, _far_future_payload()).startswith("MOBA2|")
-
-    def test_by_default_version_2_adds_the_agent_key_and_a_secret_that_works_once(
-        self, tmp_path
-    ):
+    def test_the_code_adds_the_agent_key_and_a_secret_that_works_once(self, tmp_path):
         from mobaide.secure_channel.store import (
             consume_pairing_secret,
             load_agent_key,
@@ -321,32 +274,30 @@ class TestPairingDisplayPayload:
         assert consume_pairing_secret(secure_dir, first.pairing_secret) is False
         assert consume_pairing_secret(secure_dir, second.pairing_secret) is True
 
-    def test_the_agent_env_file_turns_version_1_back_and_the_process_wins(
-        self, monkeypatch, tmp_path
-    ):
-        env_file = tmp_path / "mobaide_agent" / ".env"
-        env_file.parent.mkdir()
-        env_file.write_text(f"{PAIRING_QR_VERSION_ENV}=1\n", encoding="utf-8")
-        payload = _far_future_payload()
+    def test_the_removed_setting_brings_no_version_1_code_back(self, monkeypatch, tmp_path):
+        # A user who set it before the update must still get an enrolment.
+        monkeypatch.setenv("MOBAIDE_AGENT_PAIRING_QR_VERSION", "1")
 
-        assert self._show(tmp_path, payload) == payload
-        monkeypatch.setenv(PAIRING_QR_VERSION_ENV, "2")
-        assert self._show(tmp_path, payload).startswith("MOBA2|")
+        assert self._show(tmp_path, _far_future_payload()).startswith("MOBA2|")
 
-    def test_an_unusable_key_store_shows_version_1_and_keeps_the_key_file(
-        self, monkeypatch, tmp_path, capsys
-    ):
-        monkeypatch.setenv(PAIRING_QR_VERSION_ENV, "2")
+    def test_an_unusable_key_store_shows_no_code_and_keeps_the_key_file(self, tmp_path):
         secure_dir = tmp_path / "secure_channel"
         secure_dir.mkdir()
         (secure_dir / "agent_key.json").write_text("{not json", encoding="utf-8")
-        payload = _far_future_payload()
 
-        assert self._show(tmp_path, payload) == payload
+        with pytest.raises(PairingKeysUnusable, match="mobaide-agent key replace"):
+            self._show(tmp_path, _far_future_payload())
+
         assert (secure_dir / "agent_key.json").read_text(encoding="utf-8") == (
             "{not json"
         )
         assert not (secure_dir / "pairing_secrets.json").exists()
+
+    def test_a_malformed_code_of_the_relay_is_not_shown(self, tmp_path):
+        with pytest.raises(PairingKeysUnusable):
+            self._show(tmp_path, "MOBA1|https://relay.test|nonce-abc")
+
+        assert not (tmp_path / "secure_channel").exists()
 
 
 class TestPairingWebOrigin:
@@ -421,9 +372,21 @@ class TestWritePairingHints:
 
         assert any(line.startswith(link) for line in lines)
         # Pasteable artifact first, link second — `gh auth login`'s order.
-        assert lines.index(self._PAYLOAD) < next(
+        link_line = next(
             index for index, line in enumerate(lines) if line.startswith(link)
         )
+        assert lines.index(self._PAYLOAD) < link_line
+        assert "copy the link and paste it into the app" in lines[link_line + 1]
+
+    def test_says_that_browsers_are_refused_only_when_they_are(self, monkeypatch):
+        monkeypatch.delenv(PAIRING_WEB_ORIGIN_ENV, raising=False)
+        stream = io.StringIO()
+
+        write_pairing_hints(self._PAYLOAD, browsers_refused=True, stream=stream)
+
+        assert "Browsers are refused on this computer" in stream.getvalue()
+        assert stream.getvalue().isascii()
+        assert "Browsers are refused" not in self._render(monkeypatch)
 
     def test_output_is_pure_ascii(self, monkeypatch):
         # A Windows service redirects stdout to a cp437/cp1252 log file, and a
@@ -459,6 +422,7 @@ class TestWritePairingHints:
 
         assert "cannot render" in out
         assert "nonce-abc" not in out
+        assert "copy the link" not in out
 
     def test_still_prints_an_ascii_payload_on_a_cp1252_stream(self, monkeypatch):
         monkeypatch.delenv(PAIRING_WEB_ORIGIN_ENV, raising=False)
@@ -511,9 +475,7 @@ class TestPendingPairingLifecycle:
         # exp_unix in the past → load returns None even though the file
         # is structurally fine.
         past = int(time.time()) - 10
-        expired_qr = encode_qr_payload(
-            "https://relay.test", "n1", "ff" * 32, past,
-        )
+        expired_qr = f"MOBA1|https://relay.test|nonce-abc|{'ff' * 32}|{past}"
         pending = _pending_for_now(expired_qr)
 
         save_pending_pairing(layout, pending)

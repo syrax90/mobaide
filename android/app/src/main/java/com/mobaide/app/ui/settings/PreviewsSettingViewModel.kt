@@ -28,8 +28,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-enum class PreviewsSaveError { None, Failed, SecureChannelRequired }
-
 /**
  * One open preview. [session] names the session that opened it, or says that
  * it is closed; null while the agent has not sent its session list.
@@ -57,7 +55,7 @@ data class PreviewsSettingUiState(
     val saving: Boolean? = null,
     /** The agent is in strict mode: nothing is saved until the user accepts that previews are not encrypted. */
     val asking: Boolean = false,
-    val saveError: PreviewsSaveError = PreviewsSaveError.None,
+    val saveFailed: Boolean = false,
     val open: OpenPreviewsContent = OpenPreviewsContent.Hidden,
     /** The preview that is closing; every Stop waits for it. */
     val stoppingId: String? = null,
@@ -76,7 +74,7 @@ private data class StopState(
 private data class Save(
     val value: Boolean? = null,
     val asking: Boolean = false,
-    val error: PreviewsSaveError = PreviewsSaveError.None,
+    val failed: Boolean = false,
 )
 
 /**
@@ -117,7 +115,7 @@ class PreviewsSettingViewModel @Inject constructor(
             strictOptIn = support.strictOptIn,
             saving = pending.value,
             asking = pending.asking,
-            saveError = pending.error,
+            saveFailed = pending.failed,
         )
     }
 
@@ -180,22 +178,11 @@ class PreviewsSettingViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val text = if (PreviewCopy.isSecureChannelRequired(e)) {
-                    PreviewCopy.SECURE_FIRST_SETTING
-                } else {
-                    PreviewCopy.stopErrorText(e, row.port)
-                }
-                stop.update { it.copy(errorId = row.id, error = text) }
+                stop.update { it.copy(errorId = row.id, error = PreviewCopy.stopErrorText(e, row.port)) }
             }
             loadOpenPreviews()
             stop.update { it.copy(stoppingId = null) }
         }
-    }
-
-    /** This device is encrypted now: a text that asks the user to secure the computer is over. */
-    fun onEncrypted() {
-        save.update { if (it.error == PreviewsSaveError.SecureChannelRequired) it.copy(error = PreviewsSaveError.None) else it }
-        stop.update { if (it.error == PreviewCopy.SECURE_FIRST_SETTING) it.copy(errorId = null, error = null) else it }
     }
 
     private suspend fun loadOpenPreviews() {
@@ -262,10 +249,10 @@ class PreviewsSettingViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                when {
-                    !acceptUnencrypted && PreviewCopy.isConsentRequired(e) -> Save(value = allowed, asking = true)
-                    PreviewCopy.isSecureChannelRequired(e) -> Save(error = PreviewsSaveError.SecureChannelRequired)
-                    else -> Save(error = PreviewsSaveError.Failed)
+                if (!acceptUnencrypted && PreviewCopy.isConsentRequired(e)) {
+                    Save(value = allowed, asking = true)
+                } else {
+                    Save(failed = true)
                 }
             }
         }

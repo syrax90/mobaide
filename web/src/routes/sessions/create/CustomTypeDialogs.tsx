@@ -9,9 +9,7 @@ import { validateCustomAgentType } from '../../../api/customAgentTypeRepository'
  * types on the agent"). Android, iOS and web show the same words.
  */
 export const CUSTOM_TYPES_COPY = {
-  addHintAccount: 'Name + launch command, synced to your account',
-  addHintLocal: 'Name + launch command, saved on this computer',
-  reAddHint: 'Custom agents are now saved on each computer. Add yours again here.',
+  addHint: 'Name + launch command, saved on this computer',
 } as const;
 
 /** The line that says a type belongs to one computer. */
@@ -27,24 +25,23 @@ export function deleteLocalTypeLine(name: string, computerName: string): string 
 interface CreateCustomTypeDialogProps {
   busy: boolean;
   error: string | null;
-  /** The computer that keeps the type; `null` for the account list. */
-  computerName?: string | null;
+  /** The computer that keeps the type. */
+  computerName: string;
   onSubmit: (input: { name: string; command: string }) => void;
   onCancel: () => void;
 }
 
 /**
- * The custom agent type editor's create half: the account list, or the list
- * of the computer when it keeps its own (`computerName`).
+ * The custom agent type editor's create half.
  *
- * The card that opens this is always enabled — the 20-type cap is not checked
- * client-side because the cached list can be stale, so the server's 409 is the
- * authority and lands in `error`. Both mobile clients do the same.
+ * The 20-type cap is not checked client-side because the cached list can be
+ * stale, so the computer's 409 is the authority and lands in `error`. Both
+ * mobile clients do the same.
  */
 export function CreateCustomTypeDialog({
   busy,
   error,
-  computerName = null,
+  computerName,
   onSubmit,
   onCancel,
 }: CreateCustomTypeDialogProps) {
@@ -57,7 +54,7 @@ export function CreateCustomTypeDialog({
   return (
     <Modal labelledBy="custom-type-title" dismissible={!busy} onClose={onCancel}>
       <h2 id="custom-type-title">Add custom agent</h2>
-      {computerName !== null && <p className="page-note">{savedOnComputerLine(computerName)}</p>}
+      <p className="page-note">{savedOnComputerLine(computerName)}</p>
       <TextField
         label="Name"
         value={name}
@@ -98,8 +95,8 @@ interface DeleteCustomTypeDialogProps {
   name: string;
   busy: boolean;
   error: string | null;
-  /** The computer that keeps the type; `null` for the account list. */
-  computerName?: string | null;
+  /** The computer that keeps the type. */
+  computerName: string;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -108,7 +105,7 @@ export function DeleteCustomTypeDialog({
   name,
   busy,
   error,
-  computerName = null,
+  computerName,
   onConfirm,
   onCancel,
 }: DeleteCustomTypeDialogProps) {
@@ -122,14 +119,7 @@ export function DeleteCustomTypeDialog({
       onClose={onCancel}
     >
       <h2 id="delete-type-title">Delete agent type?</h2>
-      {computerName === null ? (
-        <p>
-          Delete &quot;{name}&quot;? Saved shortcuts for this agent type will also be deleted.
-          Running sessions are not affected.
-        </p>
-      ) : (
-        <p>{deleteLocalTypeLine(name, computerName)}</p>
-      )}
+      <p>{deleteLocalTypeLine(name, computerName)}</p>
       {error !== null && <p className="field-error">{error}</p>}
       <div className="button-row">
         <button

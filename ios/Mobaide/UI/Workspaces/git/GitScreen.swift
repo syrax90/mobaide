@@ -31,8 +31,10 @@ private struct GitContent: View {
     // its title and toolbar, which the ambient `\.editMode` binding does not
     // reliably propagate to the view that installs the toolbar.
     @State private var editMode: EditMode = .inactive
+    private let container: AppContainer
 
     init(container: AppContainer, workspaceName: String) {
+        self.container = container
         _model = State(initialValue: GitScreenModel(
             workspaceName: workspaceName,
             agentAPI: container.agentAPI,
@@ -123,6 +125,7 @@ private struct GitContent: View {
             .onChange(of: model.hasDeletableItems) { _, newValue in
                 if !newValue { editMode = .inactive }
             }
+            .secureChannelGate(container, title: "Git", closeSheets: { model.newBranch = nil })
     }
 
     private var busyAlerts: BusyAlerts {

@@ -98,6 +98,26 @@ def _delete_session(client, device, agent_id: str, token: str, session_id: str) 
     )
 
 
+def test_a_new_install_is_strict_and_the_first_scan_connects_the_device(e2e_stack):
+    """No test sets a mode on the agent of the stack: it starts as an install
+    leaves it, and one pairing code paired it."""
+    client, agent_id = e2e_stack.client, e2e_stack.agent_id
+    stored = json.loads(
+        (e2e_stack.agent_prefix / "secure_channel" / "settings.json").read_text(encoding="utf-8")
+    )
+    device_token = client.mint_mobile_token(agent_id)
+
+    version = e2e_stack.app.call("GET", "/api/version")
+    listed = e2e_stack.app.call("GET", DEVICES).body
+    plaintext = client.proxy_request(agent_id, device_token, "GET", "/api/version")
+
+    assert stored["mode"] == "strict"
+    assert version.status == 200
+    assert listed["strict_mode"] is True
+    assert e2e_stack.device.key.public_key.hex() in {d["device_key"] for d in listed["devices"]}
+    assert (plaintext.status_code, plaintext.json()) == (403, {"detail": SECURE_CHANNEL_REQUIRED})
+
+
 def test_a_strict_agent_refuses_what_a_relay_sends_by_itself(e2e_stack, tapped_agent):
     """The tap is the relay of this test: it sends the agent the messages of
     the plaintext paths and hosts the secure connections itself. No hint of
@@ -356,7 +376,7 @@ def test_the_mode_command_at_the_computer_reaches_the_running_agent_and_the_rela
     assert max(got["on"][1], got["off"][1]) < 5
 
 
-def test_an_order_changes_the_mode_at_once_and_a_browser_cannot_weaken_it(
+def test_an_order_turns_strict_mode_on_at_once_and_no_order_turns_it_off(
     e2e_stack, tapped_agent
 ):
     client, tap, phone = e2e_stack.client, tapped_agent.tap, tapped_agent.device
@@ -385,12 +405,11 @@ def test_an_order_changes_the_mode_at_once_and_a_browser_cannot_weaken_it(
             got["on"] = await phone_conn.request("PUT", SETTINGS, {"strict_mode": True})
             got["right_after"] = await asyncio.to_thread(old_app_request)
             got["on_notice"] = await tap.await_control(since=since, type="secure_mode", timeout=5)
-            got["weaken"] = await browser_conn.request("PUT", SETTINGS, {"strict_mode": False})
+            got["browser_off"] = await browser_conn.request("PUT", SETTINGS, {"strict_mode": False})
+            got["phone_off"] = await phone_conn.request("PUT", SETTINGS, {"strict_mode": False})
             got["still"] = await phone_conn.request("GET", DEVICES)
-            since = tap.mark()
-            got["off"] = await phone_conn.request("PUT", SETTINGS, {"strict_mode": False})
-            got["off_notice"] = await tap.await_control(since=since, type="secure_mode", timeout=5)
-            got["after_off"] = await asyncio.to_thread(old_app_request)
+            got["still_refused"] = await asyncio.to_thread(old_app_request)
+            await asyncio.to_thread(tapped_agent.set_mode, "compatible")
             got["browser_on"] = await browser_conn.request("PUT", SETTINGS, {"strict_mode": True})
         return got
 
@@ -409,14 +428,16 @@ def test_an_order_changes_the_mode_at_once_and_a_browser_cannot_weaken_it(
         {"detail": SECURE_CHANNEL_REQUIRED},
     )
     assert got["on_notice"] == {"type": "secure_mode", "strict": True}
-    assert (got["weaken"].status, got["weaken"].body) == (
+    assert (got["browser_off"].status, got["browser_off"].body) == (
         403,
         {"detail": "browsers_cannot_weaken"},
     )
+    assert (got["phone_off"].status, got["phone_off"].body) == (
+        403,
+        {"detail": "strict_mode_off_only_at_computer"},
+    )
     assert got["still"].body["strict_mode"] is True
-    assert (got["off"].status, got["off"].body["strict_mode"]) == (200, False)
-    assert got["off_notice"] == {"type": "secure_mode", "strict": False}
-    assert got["after_off"].status_code == 200
+    assert got["still_refused"].status_code == 403
     # A browser can make the mode stricter.
     assert (got["browser_on"].status, got["browser_on"].body["strict_mode"]) == (200, True)
     assert strict_after_browser is True

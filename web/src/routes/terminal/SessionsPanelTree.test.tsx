@@ -36,7 +36,7 @@ vi.mock('../../api/workspaceRepository', async (importOriginal) => ({
 }));
 
 vi.mock('../../api/customAgentTypeRepository', () => ({
-  listCustomAgentTypes: () => Promise.resolve([]),
+  listAgentCustomAgentTypes: () => Promise.resolve({ types: [] }),
 }));
 
 // Before any persisted store is imported.
@@ -66,7 +66,6 @@ const agent = (agentId: string, name: string, online: boolean): Agent => ({
   lastSeenAt: null,
   agentVersion: null,
   agentProtocolVersion: null,
-  supportsUninstall: false,
   supportsDeviceOrders: false,
   strictMode: false,
 });

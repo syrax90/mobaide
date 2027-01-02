@@ -17,13 +17,11 @@ export class ApiError extends Error {
   /**
    * The whole parsed payload, not just `detail`.
    *
-   * The relay's marker bodies put their discriminator *beside* `detail`, not
-   * inside it — `{"agent_update_required": true, "detail": "…"}`,
+   * Marker bodies can put their discriminator *beside* `detail`, not inside it —
    * `{"codex_auth_required": true, "detail": "…"}`,
    * `{"detail": "…", "codex_cli_missing": true, "searched_paths": [...]}`.
-   * `_ProxyRejection` in `central_server/relay/mobile_proxy.py` exists
-   * specifically to keep them unwrapped. Narrowing to `detail` would drop every
-   * one of them before a caller could read it.
+   * Narrowing to `detail` would drop every one of them before a caller could
+   * read it.
    */
   readonly body: unknown;
 

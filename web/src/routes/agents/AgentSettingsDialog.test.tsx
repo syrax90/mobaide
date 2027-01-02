@@ -84,7 +84,6 @@ const AGENT: Agent = {
   lastSeenAt: null,
   agentVersion: null,
   agentProtocolVersion: null,
-  supportsUninstall: false,
   supportsDeviceOrders: false,
   strictMode: false,
 };
@@ -236,21 +235,16 @@ describe('AgentSettingsDialog "Allow previews"', () => {
 
   it.each([
     [
-      'secure_channel_required from the agent',
-      { detail: { code: 'secure_channel_required', message: 'Use an encrypted device.' } },
-      'end-to-end encryption',
-    ],
-    ['secure_channel_required from the relay', { detail: 'secure_channel_required' }, 'end-to-end encryption'],
-    [
       'browsers_cannot_weaken',
       { detail: { code: 'browsers_cannot_weaken', message: 'Use a phone.' } },
       'mobaide-agent previews allow',
     ],
     ['any other refusal', { detail: { code: 'internal', message: 'boom' } }, `Couldn’t save this setting on ${AGENT.name}`],
-  ])('explains a save refused with %s', async (_label, body, text) => {
+  ])('explains a save refused with %s, and keeps the setting', async (_label, body, text) => {
     agentApi.version = () => Promise.resolve(WITH_PREVIEWS_SWITCH);
     agentApi.settings = () => Promise.resolve(ALLOWED);
-    agentApi.allowPreviews = () => Promise.reject(toApiError(new Response(null, { status: 403 }), body));
+    agentApi.allowPreviews = () =>
+      Promise.reject(toApiError(new Response(null, { status: 403 }), body));
     render(dialog(AGENT));
     await advance(1);
 
@@ -455,7 +449,6 @@ describe('AgentSettingsDialog open previews', () => {
   });
 
   it.each([
-    ['secure_channel_required', 403, PREVIEW_TEXT.secureFirstSetting],
     ['internal', 500, PREVIEW_TEXT.stopFailed(5173)],
     // Closed already, from another device or by its time limit.
     ['grant_not_found', 404, null],
@@ -473,29 +466,5 @@ describe('AgentSettingsDialog open previews', () => {
     // The error goes with its preview: a Stop whose answer was lost still closed it.
     await push('previews.changed', { enabled: true, reason: null, grants: [OF_LIVE_SESSION] });
     expect(screen.queryByRole('alert')).toBeNull();
-  });
-
-  it.each([
-    ['secure_channel_required', []],
-    ['internal', [PREVIEW_TEXT.allowSaveFailed(AGENT.name), PREVIEW_TEXT.stopFailed(5173)]],
-  ])('keeps after this device is encrypted, of the refusals with %s: %j', async (code, kept) => {
-    const refuse = () =>
-      Promise.reject(toApiError(new Response(null, { status: 403 }), { detail: { code, message: 'No.' } }));
-    agentApi.allowPreviews = refuse;
-    agentApi.stopPreview = refuse;
-    await show();
-    fireEvent.click(screen.getByRole('checkbox', { name: PREVIEW_TEXT.allowLabel }));
-    fireEvent.click(stopButton(5173) as HTMLElement);
-    await advance(1);
-    expect(screen.getAllByRole('alert')).toHaveLength(2);
-
-    act(() => {
-      useSecureChannelStore.setState({
-        keys: 'ready',
-        pinned: new Map([[AGENT.agentId, 'fingerprint']]),
-      });
-    });
-
-    expect(screen.queryAllByRole('alert').map((alert) => alert.textContent)).toEqual(kept);
   });
 });

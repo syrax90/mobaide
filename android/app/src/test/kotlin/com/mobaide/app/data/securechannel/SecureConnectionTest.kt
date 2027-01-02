@@ -1,6 +1,7 @@
 package com.mobaide.app.data.securechannel
 
 import com.mobaide.app.testing.ProtocolFixtures
+import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -8,6 +9,9 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.Request
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.decodeHex
 import okio.ByteString.Companion.toByteString
@@ -70,6 +74,7 @@ class SecureConnectionTest {
         scope: TestScope,
         pairingSecret: String? = null,
         private val purpose: Purpose = Purpose.REQUESTS,
+        pinnedKey: ByteArray? = null,
     ) {
         val agent = TestAgent()
         val transport = FakeTransport()
@@ -84,7 +89,7 @@ class SecureConnectionTest {
                 agentId = AGENT,
                 sessionId = sessionId,
                 deviceKey = X25519KeyPair.generate(),
-                agentKey = agent.publicKey,
+                agentKey = pinnedKey ?: agent.publicKey,
                 hello = DeviceHello("Pixel 9"),
                 deviceId = DEVICE_ID,
                 pairingSecret = pairingSecret,
@@ -105,8 +110,10 @@ class SecureConnectionTest {
             return agent.open(transport.sent[1])
         }
 
-        fun fromAgent(message: String) {
-            agent.seal(message).forEach { connection.onFrame(it.toByteString()) }
+        fun fromAgent(message: String) = fromAgent(message.toByteArray())
+
+        fun fromAgent(message: ByteArray) {
+            agent.channel.seal(message).forEach { connection.onFrame(it.toByteString()) }
         }
 
         fun open() {
@@ -171,13 +178,15 @@ class SecureConnectionTest {
 
     @Test
     fun anOpenResultThatIsNotTheContract_closesWith4021() = runTest {
-        for (result in listOf("not json", "[true]", """{"ok":"true"}""", """{"error":"x"}""")) {
+        val notUtf8 = """{"ok":true,"note":"""".toByteArray() + 0xff.toByte() + """"}""".toByteArray()
+        val notTheContract = listOf("not json", "[true]", """{"ok":"true"}""", """{"error":"x"}""").map { it.toByteArray() }
+        for (result in notTheContract + notUtf8) {
             val h = Harness(this)
             h.handshake()
 
             h.fromAgent(result)
 
-            assertEquals(result, listOf<SecureEnd>(SecureEnd.RecordInvalid), h.events.ends)
+            assertEquals(result.toString(Charsets.UTF_8), listOf<SecureEnd>(SecureEnd.RecordInvalid), h.events.ends)
             assertEquals(0, h.events.opens)
             assertEquals(listOf(SecureCloseCodes.RECORD_INVALID), h.transport.closes.map { it.first })
         }
@@ -199,6 +208,18 @@ class SecureConnectionTest {
         assertEquals(0, h.events.handshakes)
         assertEquals(listOf(SecureCloseCodes.HANDSHAKE_FAILED), h.transport.closes.map { it.first })
         assertEquals(1, h.transport.sent.size)
+    }
+
+    @Test
+    fun aPinnedKeyThatTheHandshakeCannotUse_failsTheHandshake() = runTest {
+        // The key agreement with this key gives the all-zero secret.
+        val h = Harness(this, pinnedKey = ByteArray(32))
+
+        h.connection.start()
+
+        assertEquals(listOf<SecureEnd>(SecureEnd.HandshakeFailed), h.events.ends)
+        assertEquals(listOf(SecureCloseCodes.HANDSHAKE_FAILED), h.transport.closes.map { it.first })
+        assertTrue(h.transport.sent.isEmpty())
     }
 
     @Test
@@ -286,6 +307,26 @@ class SecureConnectionTest {
     }
 
     @Test
+    fun aSleepingDevice_thatOnlyTheRecordsOfTheAgentWake_stillConfirmsThemEvery30Seconds() = runTest {
+        val h = Harness(this)
+        h.open()
+        var read = h.transport.sent.size
+
+        repeat(6) {
+            // The record wakes the device for a moment: too short for a timer to end.
+            h.sleptMs += 30_000
+            h.connection.onFrame(h.agent.channel.ping().toByteString())
+            runCurrent()
+
+            h.transport.sent.drop(read).forEach { assertNull(h.agent.channel.open(it)) }
+            read = h.transport.sent.size
+            assertEquals(h.agent.channel.recordsSent, h.agent.channel.recordsAcked)
+        }
+
+        assertTrue(h.events.ends.isEmpty())
+    }
+
+    @Test
     fun aSocketThatClosedByItself_andACloseByTheOwner_reportNothing() = runTest {
         val gone = Harness(this)
         gone.open()
@@ -311,6 +352,48 @@ class SecureConnectionTest {
         h.connection.start()
 
         assertEquals(listOf<SecureEnd>(SecureEnd.SendFailed), h.events.ends)
+    }
+
+    @Test
+    fun aMessageOfAJsonStreamThatIsNotUtf8OrNotJson_closesWith4021_andReachesNobody() = runTest {
+        val notUtf8 = """{"type":"""".toByteArray() + 0xff.toByte() + """"}""".toByteArray()
+        for (message in listOf(notUtf8, "not json".toByteArray(), "word".toByteArray(), """{"type":""".toByteArray())) {
+            val relay = AgentSocketFactory(backgroundScope, AGENT, purpose = Purpose.EVENTS)
+            val texts = ArrayList<String>()
+            val closes = ArrayList<Int>()
+            SecureSocketOpener(mockk(relaxed = true), backgroundScope, nowMs = { testScheduler.currentTime }).open(
+                relay,
+                Request.Builder().url("https://relay.test/relay/ws/secure/$AGENT/events").build(),
+                SecureConnectionParams(
+                    purpose = Purpose.EVENTS,
+                    agentId = AGENT,
+                    sessionId = "",
+                    deviceKey = X25519KeyPair.generate(),
+                    agentKey = relay.agent.publicKey,
+                    hello = DeviceHello("Pixel 9"),
+                    deviceId = DEVICE_ID,
+                ),
+                object : WebSocketListener() {
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        texts += text
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        closes += code
+                    }
+                },
+            )
+            runCurrent()
+            val socket = relay.sockets.single()
+            socket.fromAgent("""{"type":"sessions.changed"}""")
+
+            socket.fromAgent(message)
+
+            val case = message.toString(Charsets.UTF_8)
+            assertEquals(case, listOf("""{"type":"sessions.changed"}"""), texts)
+            assertEquals(case, listOf(SecureCloseCodes.RECORD_INVALID), closes)
+            assertEquals(case, listOf(SecureCloseCodes.RECORD_INVALID), socket.closes)
+        }
     }
 }
 

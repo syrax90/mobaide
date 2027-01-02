@@ -2,7 +2,7 @@ import XCTest
 @testable import Mobaide
 
 /// The "Allow previews" switch in `AgentSettingsRepository`: the probe that
-/// offers it, the write and its answer, and the refusal that gets its own text.
+/// offers it, the write and its answer.
 @MainActor
 final class AgentSettingsRepositoryPreviewsTests: XCTestCase {
     override func setUp() {
@@ -22,8 +22,9 @@ final class AgentSettingsRepositoryPreviewsTests: XCTestCase {
         let agentAPI = AgentAPI(
             agent: { RelayRouting.AgentAddress(relayServerURL: "https://relay.test", agentId: "agent-1") },
             tokens: FakeAgentTokens(),
-            client: HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self])),
-            secure: nil
+            secure: HTTPBackedAgentChannel(
+                client: HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
+            )
         )
         return AgentSettingsRepository(agentAPI: agentAPI, agentEventBus: bus, sessionManager: session.sessionManager)
     }
@@ -49,26 +50,5 @@ final class AgentSettingsRepositoryPreviewsTests: XCTestCase {
         XCTAssertEqual(request.url?.absoluteString, "https://relay.test/proxy/agent-1/api/agent/settings/previews")
         XCTAssertEqual(try WireJSON.decoder().decode(JSONValue.self, from: StubURLProtocol.bodies[1]), ["allowed": false])
         XCTAssertEqual(repo.settings?.previews, PreviewsSettings(allowed: false))
-    }
-
-    func testOnlyASecureChannelRefusalIsToldApartFromOtherSaveFailures() async {
-        let repo = makeRepo()
-        let cases: [(status: Int, body: String, secureChannel: Bool)] = [
-            (403, #"{"detail":{"code":"secure_channel_required","message":"Use the secure channel."}}"#, true),
-            (500, #"{"detail":{"code":"storage_error","message":"Could not write."}}"#, false),
-            (502, "", false),
-        ]
-        for (status, body, secureChannel) in cases {
-            StubURLProtocol.reset()
-            StubURLProtocol.enqueue(status: status, body: body)
-
-            do {
-                try await repo.setPreviewsAllowed(true)
-                XCTFail("expected HTTP \(status) to throw")
-            } catch {
-                XCTAssertEqual(PreviewCopy.errorCode(error) == "secure_channel_required", secureChannel, "HTTP \(status)")
-            }
-        }
-        XCTAssertNil(repo.settings, "a refused save changes nothing")
     }
 }

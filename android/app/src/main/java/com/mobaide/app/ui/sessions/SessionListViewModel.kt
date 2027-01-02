@@ -183,21 +183,7 @@ class SessionListViewModel @Inject constructor(
             }
         }
 
-        // Best-effort cold-start seed for the label fallback; steady-state
-        // freshness comes from UserEventBus's connect-time reconcile.
-        viewModelScope.launch {
-            try {
-                customAgentTypesRepository.refreshTypes()
-            } catch (_: Exception) {
-                // Custom sessions fall back to their kind_label snapshot.
-            }
-        }
-
-        // One-shot probe of the agent's running version vs. the rolled-out
-        // manifest pointer — drives the AgentOutdatedBanner. Failure is
-        // silent: the banner simply does not appear until a future probe
-        // succeeds (e.g. on pull-to-refresh).
-        viewModelScope.launch { agentVersionMonitor.probe() }
+        probeAgentVersion()
 
         viewModelScope.launch {
             agentVersionMonitor.outdated.collect { outdated ->
@@ -231,6 +217,15 @@ class SessionListViewModel @Inject constructor(
                 // Auto scan may not be configured — ignore.
             }
         }
+        probeAgentVersion()
+    }
+
+    /**
+     * Compares the agent's version with the rolled-out release, for the
+     * AgentOutdatedBanner. A failure is silent: the banner waits for the next
+     * probe (a pull to refresh, or the computer that takes this device again).
+     */
+    fun probeAgentVersion() {
         viewModelScope.launch { agentVersionMonitor.probe() }
     }
 

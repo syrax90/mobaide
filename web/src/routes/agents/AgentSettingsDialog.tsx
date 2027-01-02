@@ -10,7 +10,7 @@ import {
 import { useAgentEvents } from '../../realtime/useAgentEvents';
 import { useAgentEncryption } from '../../securechannel/encryptionState';
 import { useVoiceReprobeOnline, voiceQueryFailed } from '../../voice/useVoiceStatus';
-import { AgentEncryptionDetails, encryptionLine } from './AgentEncryption';
+import { AgentEncryptionDetails, encryptionLine, useAgentBlock } from './AgentEncryption';
 import { AgentSettingsSection } from './AgentSettingsSection';
 import { AntigravityKeySetting } from './AntigravityKeySetting';
 import { PreviewsSetting } from './PreviewsSetting';
@@ -70,8 +70,13 @@ export function AgentSettingsDialog({ agent, onClose }: AgentSettingsDialogProps
   // the agent list says the agent came back online.
   useVoiceReprobeOnline(agent.agentId, agent.online);
 
+  const blocked = useAgentBlock(agent.agentId) !== null;
+
   let body;
-  if (capability.isPending && !probeFailed) {
+  if (blocked) {
+    // The encryption section below says why, and what to do.
+    body = null;
+  } else if (capability.isPending && !probeFailed) {
     body = (
       <p className="page-note" role="status">
         Checking {agent.name}…
@@ -105,7 +110,6 @@ export function AgentSettingsDialog({ agent, onClose }: AgentSettingsDialogProps
             agentId={agent.agentId}
             agentName={agent.name}
             status={previews}
-            encrypted={encryption.kind === 'encrypted'}
           />
         )}
         <KeepAwakeSetting

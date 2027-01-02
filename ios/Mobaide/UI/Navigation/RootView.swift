@@ -23,6 +23,8 @@ struct RootView: View {
         Group {
             if case .incompatibleServer(let info) = authStateModel.state {
                 IncompatibleServerScreen(info: info)
+            } else if let container {
+                stack.modifier(SecureAccessHost(container: container))
             } else {
                 stack
             }

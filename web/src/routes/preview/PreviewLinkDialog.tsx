@@ -37,7 +37,7 @@ export function PreviewLinkDialog({
       <div className="preview-body">
         <code className="chat-info-value">{href}</code>
         <p className="page-note">{PREVIEW_TEXT.linkHint(link.port)}</p>
-        <PreviewOpenStatus agentId={agentId} state={opener.state} />
+        <PreviewOpenStatus state={opener.state} />
       </div>
       <div className="button-row">
         <button

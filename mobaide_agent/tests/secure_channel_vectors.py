@@ -16,7 +16,9 @@ import json
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
+from mobaide.secure_channel import noise
 from mobaide.secure_channel.channel import (
     CHANNEL_LABEL,
     CHANNEL_VERSION,
@@ -82,9 +84,38 @@ RECORDS_DESCRIPTION = (
     "every call."
 )
 
+LOW_ORDER_KEYS_DESCRIPTION = (
+    "Every X25519 public key that gives the all-zero shared secret with any "
+    "private key (RFC 7748, section 6.1): the seven values below 2^255, and "
+    "each of them with the highest bit set, which X25519 ignores. The keys, the "
+    "purpose, the IDs and the hello are those of the handshake named by "
+    "'handshake' in handshake.json. message_1_hex comes from a device with "
+    "public_key_hex as its ephemeral key, and message_2_hex answers that "
+    "handshake from an agent with public_key_hex as its ephemeral key. Both "
+    "authenticate for a side that takes the all-zero secret, so only the check "
+    "for that secret can refuse them. The agent must refuse message_1_hex. A "
+    "device must refuse message_2_hex, and it must not start a handshake with "
+    "public_key_hex as the pinned agent key."
+)
+
+_P = 2**255 - 19
 LOW_ORDER_POINT = bytes.fromhex(
     "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"
 )
+LOW_ORDER_KEYS = {
+    "zero": bytes(32),
+    "one": (1).to_bytes(32, "little"),
+    "order_8_first": LOW_ORDER_POINT,
+    "order_8_second": bytes.fromhex(
+        "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157"
+    ),
+    "p_minus_one": (_P - 1).to_bytes(32, "little"),
+    "p": _P.to_bytes(32, "little"),
+    "p_plus_one": (_P + 1).to_bytes(32, "little"),
+}
+LOW_ORDER_KEYS |= {
+    f"{name}_high_bit": key[:31] + bytes([key[31] | 0x80]) for name, key in LOW_ORDER_KEYS.items()
+}
 
 AGENT_ID = "agent-test-0001"
 SESSION_ID = "session-test-0001"
@@ -460,6 +491,55 @@ def build_handshake_vectors() -> dict:
         "rejected_message_2_handshake": base["name"],
         "rejected_message_2": rejected_message_2,
         "device_names": device_names,
+    }
+
+
+def _all_zero_secret_for(private_key: bytes):
+    """Handshake code that computes the all-zero secret for one private key, as
+    a peer computes it for a side whose public key has a low order."""
+    real = noise.dh
+    return patch.object(
+        noise,
+        "dh",
+        lambda private, public: bytes(32) if private == private_key else real(private, public),
+    )
+
+
+def build_low_order_key_vectors() -> dict:
+    handshake = next(
+        case for case in build_handshake_vectors()["handshakes"] if case["name"] == "session_io"
+    )
+    prologue = bytes.fromhex(handshake["prologue_hex"])
+    keys = []
+    for name, public_key in LOW_ORDER_KEYS.items():
+        with _all_zero_secret_for(DEVICE_EPHEMERAL.private_key):
+            message_1 = InitiatorHandshake(
+                static=DEVICE_STATIC,
+                remote_static=AGENT_STATIC.public_key,
+                prologue=prologue,
+                ephemeral=KeyPair(DEVICE_EPHEMERAL.private_key, public_key),
+            ).write_message_1(bytes.fromhex(handshake["device_hello_hex"]))
+        with _all_zero_secret_for(AGENT_EPHEMERAL.private_key):
+            responder = ResponderHandshake(
+                static=AGENT_STATIC,
+                prologue=prologue,
+                ephemeral=KeyPair(AGENT_EPHEMERAL.private_key, public_key),
+            )
+            responder.read_message_1(bytes.fromhex(handshake["message_1_hex"]))
+            message_2 = responder.write_message_2(b"")
+        keys.append(
+            {
+                "name": name,
+                "public_key_hex": public_key.hex(),
+                "message_1_hex": message_1.hex(),
+                "message_2_hex": message_2.hex(),
+            }
+        )
+    return {
+        "test_only": TEST_ONLY,
+        "description": LOW_ORDER_KEYS_DESCRIPTION,
+        "handshake": handshake["name"],
+        "keys": keys,
     }
 
 
@@ -1116,6 +1196,7 @@ def build_approval_ticket_vectors() -> dict:
 def build_vectors() -> dict[str, dict]:
     return {
         "handshake.json": build_handshake_vectors(),
+        "low_order_keys.json": build_low_order_key_vectors(),
         "records.json": build_record_vectors(),
         "device_link.json": build_device_link_vectors(),
         "approval_ticket.json": build_approval_ticket_vectors(),

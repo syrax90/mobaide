@@ -171,31 +171,14 @@ def test_enrolled_device_works_entirely_over_the_secure_channel(e2e_stack):
     assert marker in echoed
 
 
-def test_unenrolled_device_keeps_plaintext_and_is_refused_on_the_secure_route(e2e_stack):
-    client, agent_id = e2e_stack.client, e2e_stack.agent_id
+def test_unenrolled_device_is_refused_on_the_secure_route(e2e_stack):
+    client, agent_id, owner = e2e_stack.client, e2e_stack.agent_id, e2e_stack.app
     stranger = MockDevice(name="e2e-not-enrolled")
     # An agent public key is no secret; knowing it enrols nobody.
     stranger.pinned[agent_id] = e2e_stack.device.pinned[agent_id]
     token = client.mint_mobile_token(agent_id, device=stranger)
 
-    def plaintext_session_ids() -> set[str]:
-        resp = client.proxy_request(agent_id, token, "GET", "/api/sessions")
-        resp.raise_for_status()
-        return {session["session_id"] for session in resp.json()}
-
-    session_id = client.create_shell_session(agent_id, token)
-    marker = _unique("COMPAT-PING")
-    echoed = asyncio.run(
-        client.drive_session(
-            agent_id, session_id, token, frame=FRAME_INPUT + marker, expect=marker
-        )
-    )
-    client.proxy_request(
-        agent_id, token, "DELETE", f"/api/sessions/{session_id}"
-    ).raise_for_status()
-    assert marker in echoed
-
-    before = plaintext_session_ids()
+    before = asyncio.run(_session_ids(client, owner.device, agent_id, owner.token))
     with pytest.raises(SecureOpenRefused) as refused:
         asyncio.run(
             client.secure_connect(
@@ -210,7 +193,8 @@ def test_unenrolled_device_keeps_plaintext_and_is_refused_on_the_secure_route(e2
     assert refused.value.error == "device_not_enrolled"
     assert refused.value.close_code == DEVICE_NOT_ENROLLED
     # The request that rode behind the refused open request ran nothing.
-    assert plaintext_session_ids() == before
+    after = asyncio.run(_session_ids(client, owner.device, agent_id, owner.token))
+    assert after == before
 
 
 def test_request_channel_runs_a_request_id_once_and_takes_no_launch_command(e2e_stack):
@@ -562,13 +546,8 @@ def test_devices_remove_closes_open_connections_and_refuses_the_device(e2e_stack
 def test_agent_restart_keeps_the_agent_key_and_the_device_list(e2e_stack, spawn_agent):
     client = e2e_stack.client
     device = MockDevice(name="e2e-restart-device", platform="web")
-    agent = spawn_agent("e2e-secure-restart", claimed_by=device)
-    # Without the version 2 setting an old app must still read the code.
-    assert agent.pairing_code.startswith("MOBA1|")
-    token = client.mint_mobile_token(agent.agent_id, device=device)
-    asyncio.run(
-        client.enrol(device, e2e_stack.enrolment_code(agent.prefix), mobile_token=token)
-    )
+    agent = spawn_agent("e2e-secure-restart", device=device)
+    token = agent.app.token
 
     async def restart_under_an_open_connection() -> int:
         async with await client.secure_connect(

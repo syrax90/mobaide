@@ -1,33 +1,28 @@
 /**
- * The custom agent types that apply to one computer (PROTOCOL.md "Custom agent
- * types on the agent").
- *
- * An agent with `capabilities.custom_agent_types.local` keeps its own list:
- * the client reads it from that agent, and `custom_agent_types.changed` keeps
- * it fresh. Any other agent uses the account list on the relay, as before, kept
- * fresh by the `custom_type.*` user events.
+ * The custom agent types of one computer (PROTOCOL.md "Custom agent types on
+ * the agent"): the client reads the computer's own list, and
+ * `custom_agent_types.changed` keeps it fresh. A computer without
+ * `capabilities.custom_agent_types.local` has no list to show until its
+ * Mobaide is updated.
  */
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchAgentCapabilities } from '../../api/agentCapabilities';
 import {
   listAgentCustomAgentTypes,
-  listCustomAgentTypes,
   type CustomAgentType,
 } from '../../api/customAgentTypeRepository';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
 import { customAgentTypesLocal, type AgentVersionInfo } from '../../protocol/dto/agentVersion';
-import { useSecureChannelStore } from '../../securechannel/runtime';
 
 /**
- * `agent`: the computer's own list. `account`: the relay's list (an older
- * agent, or a probe that failed). `unknown`: the probe has not answered yet,
- * or it failed for a computer with a pinned key.
+ * `agent`: the computer keeps its own list. `updateNeeded`: its Mobaide is
+ * too old for one. `unknown`: the probe has not answered, or it failed.
  */
-export type CustomTypesScope = 'agent' | 'account' | 'unknown';
+export type CustomTypesScope = 'agent' | 'updateNeeded' | 'unknown';
 
 export interface CustomTypesView {
   scope: CustomTypesScope;
-  /** `undefined` while the list of the scope is not loaded, and while the scope is unknown. */
+  /** `undefined` while the list is not loaded, and for a computer without one. */
   types: readonly CustomAgentType[] | undefined;
 }
 
@@ -40,7 +35,7 @@ export interface CustomTypesOptions {
    * shares the request and the fresh answer of the capabilities query, so a
    * screen still probes once.
    */
-  probe?: { data: AgentVersionInfo | undefined; pending: boolean };
+  probe?: { data: AgentVersionInfo | undefined };
   /** `false`: ask nothing, and serve only what the cache holds. */
   enabled?: boolean;
 }
@@ -75,27 +70,14 @@ export function useCustomAgentTypes(
     meta: { silent: true },
   });
 
-  // A failed probe falls back to the account list only for a computer with no
-  // pinned key. For a pinned one the relay would name the computer's types
-  // with its own list, so the types stay unknown.
-  const pinned = useSecureChannelStore((state) => state.pinned.has(agentId));
-  const failedScope: CustomTypesScope = pinned ? 'unknown' : 'account';
-
-  let scope: CustomTypesScope;
-  if (probe !== undefined) {
-    scope =
-      probe.data !== undefined
-        ? customAgentTypesLocal(probe.data)
-          ? 'agent'
-          : 'account'
-        : probe.pending
-          ? 'unknown'
-          : failedScope;
-  } else if (support.data !== undefined) {
-    scope = support.data ? 'agent' : 'account';
-  } else {
-    scope = support.isError ? failedScope : 'unknown';
-  }
+  const local =
+    probe !== undefined
+      ? probe.data === undefined
+        ? undefined
+        : customAgentTypesLocal(probe.data)
+      : support.data;
+  const scope: CustomTypesScope =
+    local === undefined ? 'unknown' : local ? 'agent' : 'updateNeeded';
 
   const agentTypes = useQuery({
     queryKey: queryKeys.agentCustomAgentTypes(agentId),
@@ -103,19 +85,5 @@ export function useCustomAgentTypes(
     enabled: active && scope === 'agent',
     ...wsBackedQueryOptions,
   });
-  const accountTypes = useQuery({
-    queryKey: queryKeys.customAgentTypes(),
-    queryFn: listCustomAgentTypes,
-    enabled: active && scope === 'account',
-    ...wsBackedQueryOptions,
-  });
-
-  switch (scope) {
-    case 'agent':
-      return { scope, types: agentTypes.data?.types };
-    case 'account':
-      return { scope, types: accountTypes.data };
-    case 'unknown':
-      return { scope, types: undefined };
-  }
+  return { scope, types: scope === 'agent' ? agentTypes.data?.types : undefined };
 }

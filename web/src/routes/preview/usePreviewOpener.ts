@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPreview, launchPreview } from '../../api/previewRepository';
-import { isSecureFirst, previewErrorText } from '../../previews/previewText';
+import { previewErrorText } from '../../previews/previewText';
 
 export type PreviewOpenState =
   | { status: 'idle' }
   | { status: 'opening'; port: number }
   | { status: 'opened'; port: number }
-  /** `secureFirst`: the way out is to encrypt this device, not to try again. */
-  | { status: 'error'; message: string; secureFirst: boolean }
+  | { status: 'error'; message: string }
   /** The browser refused the new tab: the dialog shows the launch link for one more click. */
   | { status: 'blocked'; url: string };
 
@@ -75,11 +74,7 @@ export function usePreviewOpener(agentId: string, sessionId: string | null) {
         } catch (error) {
           tab?.close();
           if (mounted.current) {
-            setState({
-              status: 'error',
-              message: previewErrorText(error, port),
-              secureFirst: isSecureFirst(error),
-            });
+            setState({ status: 'error', message: previewErrorText(error, port) });
           }
         }
       })();

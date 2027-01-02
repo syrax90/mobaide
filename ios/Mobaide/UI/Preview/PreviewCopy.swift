@@ -42,13 +42,6 @@ enum PreviewCopy {
         "Preview pages are not end-to-end encrypted. While a preview is open, the Mobaide server can read "
         + "its pages and send requests to its port. Your sessions stay end-to-end encrypted."
     static let consentConfirm = "Allow"
-    static let secureFirstTitle = "Secure this device first"
-    static let secureFirst =
-        "This computer already has a device with end-to-end encryption, so it opens previews only from "
-        + "encrypted devices. This device is not encrypted yet. Secure it once, then open the preview again."
-    static let secureFirstSetting =
-        "This computer already has a device with end-to-end encryption, so only encrypted devices can "
-        + "change its previews. Choose “Secure this computer” on this screen, then try again."
 
     static func linkHint(_ port: Int) -> String {
         "It points at port \(port) on the computer. Open preview shows that page through Mobaide; "
@@ -67,12 +60,15 @@ enum PreviewCopy {
     /// `time` is a relative time such as "5 min ago" or "Just now".
     static func opened(_ time: String) -> String { "Opened \(time.prefix(1).lowercased())\(time.dropFirst())" }
 
+    /// A `String`: an integer in a `LocalizedStringKey` gets a group separator ("5 199").
+    static func openPortLabel(_ port: Int) -> String { "Open port \(port)" }
+
     static func stopLabel(_ port: Int) -> String { "Stop the preview of port \(port)" }
 
     static func stopFailed(_ port: Int) -> String { "Couldn’t stop the preview of port \(port). Try again." }
 
     /// The `code` of a `{"detail": {"code", "message"}}` refusal, or a bare code as the detail.
-    static func errorCode(_ error: Error) -> String? {
+    private static func errorCode(_ error: Error) -> String? {
         guard let body = (error as? APIError)?.errorBody else { return nil }
         if let detail = SessionGitDetail.parse(body) { return detail.code }
         guard let detail = ConflictDetail.stringOrNil(from: body),
@@ -80,9 +76,6 @@ enum PreviewCopy {
         else { return nil }
         return detail
     }
-
-    /// The computer has enrolled devices, and this one is not encrypted: the user must secure it first.
-    static func isSecureFirst(_ error: Error) -> Bool { errorCode(error) == "secure_channel_required" }
 
     /// A Stop that failed; nil when the preview was closed already, which is what the user asked for.
     static func stopErrorText(_ error: Error, port: Int) -> String? {
@@ -99,7 +92,6 @@ enum PreviewCopy {
         case "port_is_agent": return "That port belongs to the Mobaide agent itself."
         case "port_out_of_range": return portOutOfRange
         case "too_many_grants": return "8 previews are open on this computer. Stop one first."
-        case "secure_channel_required": return secureFirst
         case "grant_not_found": return "That preview closed. Open it again."
         case "agent_offline": return "The computer is offline."
         case "preview_disabled": return "Previews are off on this server."

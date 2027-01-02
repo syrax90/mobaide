@@ -4,10 +4,9 @@ import { deletePreview } from '../../api/previewRepository';
 import { Modal } from '../../components/Modal';
 import { queryKeys } from '../../lib/queryKeys';
 import { parsePreviewPort } from '../../previews/previewLink';
-import { PREVIEW_TEXT, isSecureFirst, previewStopErrorText } from '../../previews/previewText';
+import { PREVIEW_TEXT, previewStopErrorText } from '../../previews/previewText';
 import { PREVIEWS_OFF_REASON, type PreviewGrant } from '../../protocol/dto/previews';
 import { PreviewOpenStatus } from './PreviewOpenStatus';
-import { PreviewSecureFirst } from './PreviewSecureFirst';
 import { usePreviewOpener } from './usePreviewOpener';
 import { usePreviews, type AgentPreviewSupport } from './usePreviewSupport';
 
@@ -50,10 +49,7 @@ export function PreviewDialog({
     },
     meta: { silent: true },
   });
-  const stopError =
-    stop.isError && !isSecureFirst(stop.error)
-      ? previewStopErrorText(stop.error, stop.variables.port)
-      : null;
+  const stopError = stop.isError ? previewStopErrorText(stop.error, stop.variables.port) : null;
   const busy = opener.state.status === 'opening';
   // An "update" answer may predate an agent update: each open asks again,
   // and shows Checking from the first paint until the answer comes.
@@ -226,13 +222,12 @@ export function PreviewDialog({
             </p>
           )}
         </form>
-        {stop.isError && isSecureFirst(stop.error) && <PreviewSecureFirst agentId={agentId} />}
         {stopError !== null && (
           <p className="agent-settings-error" role="alert">
             {stopError}
           </p>
         )}
-        <PreviewOpenStatus agentId={agentId} state={opener.state} />
+        <PreviewOpenStatus state={opener.state} />
       </>
     );
   }

@@ -8,6 +8,7 @@ import {
   LOCAL_VOICE_NAME,
   VOICE_REVIEW_NOTE,
   cloudVoiceDetails,
+  localVoiceAudioNote,
   localVoiceSummary,
 } from './cloudVoiceCopy';
 import { useVoicePrefsStore } from './voicePrefsStore';
@@ -128,8 +129,7 @@ export function VoiceEngineChooser({
                     {status.state === VOICE_STATE.notInstalled
                       ? `A one-time download of about ${formatBytes(status.model.download_bytes)}, then about ${formatBytes(status.model.disk_bytes)} of disk and about ${formatBytes(status.model.ram_bytes)} of memory while you dictate. `
                       : ''}
-                    The audio travels through the Mobaide relay to {agentName} and is never
-                    stored.
+                    {localVoiceAudioNote(agentName)}
                     {lowResources ? ' This computer may struggle with it.' : ''}
                   </span>
                 )}

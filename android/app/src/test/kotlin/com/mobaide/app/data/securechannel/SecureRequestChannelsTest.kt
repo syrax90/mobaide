@@ -263,6 +263,21 @@ class SecureRequestChannelsTest {
     }
 
     @Test
+    fun anAnswerThatIsNotUtf8_closesTheConnectionWith4021() = runTest {
+        val h = Harness(this)
+        h.relay.respond = { null }
+        val response = async { h.get() }
+        runCurrent()
+        val socket = h.relay.sockets.single()
+        val id = socket.received.last().getValue("request_id")
+
+        socket.fromAgent("""{"request_id":$id,"status":200,"body":"""".toByteArray() + 0xff.toByte() + """"}""".toByteArray())
+
+        assertEquals(503, response.await().status)
+        assertEquals(listOf(SecureCloseCodes.RECORD_INVALID), socket.closes)
+    }
+
+    @Test
     fun aQuietConnection_closesAfterAMinute_andTheNextCallOpensANewOne() = runTest {
         val h = Harness(this)
         assertEquals(200, h.get().status)

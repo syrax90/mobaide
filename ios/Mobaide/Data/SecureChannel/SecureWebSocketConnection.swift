@@ -11,8 +11,6 @@ enum SecureChannelCloseCode {
     static let openRefused: UInt16 = 4024
     static let timeout: UInt16 = 4027
     static let unavailable: UInt16 = 4028
-    /// The agent is in strict mode: the relay closed a plaintext connection.
-    static let secureChannelRequired: UInt16 = 4026
     static let agentOffline: UInt16 = 4012
     /// Used by this client when it replaces a connection after a pin change.
     static let rerouted: UInt16 = 1012
@@ -67,11 +65,6 @@ enum SecureChannelReport: Sendable, Equatable {
     case keysUnreadable
     /// The key store answered again after `keysUnreadable`.
     case keysReadable
-    /// The agent refused a plaintext connection (`4026`, or `403`
-    /// `secure_channel_required`): it serves only enrolled devices.
-    case secureChannelRequired(agentId: String)
-    /// A plaintext connection of that agent carried data again.
-    case plaintextServed(agentId: String)
 }
 
 protocol SecureChannelReporting: Sendable {
@@ -124,7 +117,7 @@ protocol TerminableTransportConnection: AnyObject, WebSocketTransportConnection 
 /// One secure connection over one WebSocket: handshake message 1 and 2, the
 /// open request, the open result, then records.
 ///
-/// The owner sees the same events as on a plaintext connection: `.opened`
+/// The owner sees the events of a plain socket: `.opened`
 /// only after the open result is `ok`, then each decrypted message. A failed
 /// check ends the connection with a `.closed` event and its code; the owner
 /// reconnects with a new handshake. Nothing here ever sends plaintext.
@@ -348,12 +341,13 @@ final class SecureWebSocketConnection: TerminableTransportConnection, Sendable {
         guard let opened = open(record) else { return false }
         guard case .message(let message) = opened else { return true }
         guard let result = try? JSONSerialization.jsonObject(with: message) as? [String: Any],
-              let ok = result["ok"] as? Bool
+              // A cast to Bool also takes the number 1.
+              let ok = result["ok"] as? NSNumber, CFGetTypeID(ok) == CFBooleanGetTypeID()
         else {
             fail(code: SecureChannelCloseCode.recordInvalid)
             return false
         }
-        guard ok else {
+        guard ok.boolValue else {
             let refusal = (result["error"] as? String).flatMap(SecureOpenRefusal.init(rawValue:)) ?? .openRefused
             state.withLock { $0.refusal = refusal }
             if refusal == .approvalRefused {

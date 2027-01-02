@@ -1,8 +1,10 @@
-import { QueryClient, type QueryKey } from '@tanstack/react-query';
+import { QueryClient, QueryObserver, type QueryKey } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../api/errors';
 import type { SessionGitStatus } from '../api/sessionGitRepository';
 import { queryKeys } from '../lib/queryKeys';
 import { sessionResponseSchema, type SessionResponse } from '../protocol/dto/session';
+import { BLOCKED_DETAIL } from '../securechannel/refusals';
 import {
   applyAgentEvent,
   applyUserEvent,
@@ -40,15 +42,14 @@ const template = {
 };
 
 describe('applyUserEvent', () => {
-  it('refetches the custom type list when a custom agent type is deleted', () => {
-    const outcome = applyUserEvent(client, frame('custom_type.deleted', { id: 'ab12cd34ef56' }));
-
-    expect(outcome).toEqual({
-      kind: 'invalidated',
-      type: 'custom_type.deleted',
-      keys: [['custom-agent-types']],
-    });
-    expect(invalidated).toEqual([['custom-agent-types']]);
+  it('ignores the custom type events of the account: a type belongs to one computer', () => {
+    for (const type of ['custom_type.created', 'custom_type.updated', 'custom_type.deleted']) {
+      expect(applyUserEvent(client, frame(type, { id: 'ab12cd34ef56' }))).toEqual({
+        kind: 'ignored',
+        type,
+      });
+    }
+    expect(invalidated).toEqual([]);
   });
 
   it('refetches cloud voice when another device changes a voice engine', () => {
@@ -502,7 +503,6 @@ describe('refresh on connect', () => {
       ['server-info'],
       ['agents'],
       ['templates'],
-      ['custom-agent-types'],
       ['session-mode-order'],
       ['cloud-voice'],
     ]);
@@ -526,7 +526,48 @@ describe('refresh on connect', () => {
       ['agent', 'a1', 'autoscan'],
       // secure_devices.changed is not in the snapshot, so reconnect reloads it.
       ['agent', 'a1', 'secure-devices'],
+      // Only the calls that the secure channel refused: the test below.
+      ['agent', 'a1'],
     ]);
+  });
+
+  it('runs the calls again that failed because this device was not enrolled, and no other failed call', async () => {
+    // This one runs the real refetches.
+    client = new QueryClient();
+    const refusal = (detail: string) =>
+      new ApiError({ status: 503, message: detail, code: null, retryAfterSeconds: null, detail });
+    const reads: string[] = [];
+    const observe = (name: string, failure: Error): (() => void) =>
+      new QueryObserver(client, {
+        queryKey: queryKeys.agent(name === 'other-agent' ? 'a2' : 'a1').concat(name),
+        queryFn: () => {
+          reads.push(name);
+          return reads.filter((read) => read === name).length === 1
+            ? Promise.reject(failure)
+            : Promise.resolve('loaded');
+        },
+        retry: false,
+      }).subscribe(() => undefined);
+    const stops = [
+      observe('sessions', refusal(BLOCKED_DETAIL.notEnrolled)),
+      observe('offline', refusal('agent is offline')),
+      observe('other-agent', refusal(BLOCKED_DETAIL.notEnrolled)),
+    ];
+    await vi.waitFor(() => {
+      expect(client.isFetching()).toBe(0);
+    });
+    expect(reads).toEqual(['sessions', 'offline', 'other-agent']);
+
+    // The events channel opened: the computer accepts this device now.
+    refreshOnAgentEventsConnect(client, 'a1');
+    await vi.waitFor(() => {
+      expect(client.getQueryData(['agent', 'a1', 'sessions'])).toBe('loaded');
+    });
+    stops.forEach((stop) => {
+      stop();
+    });
+
+    expect(reads).toEqual(['sessions', 'offline', 'other-agent', 'sessions']);
   });
 });
 

@@ -113,11 +113,7 @@ class SecureChannelKeyStore(context: Context) {
         prefs.edit().remove(ticketName(userId, agentId)).apply()
     }
 
-    /**
-     * The IDs of the agents that have a pinned key under any account of this
-     * install. The relay chooses the user ID of a sign-in, so "no pin for this
-     * account" must never mean "plaintext is allowed" on its own.
-     */
+    /** The IDs of the agents that have a pinned key under any account of this install. */
     fun agentIdsPinnedByAnyAccount(): Set<String> =
         prefs.all.keys
             .filter { it.startsWith(AGENT_KEY_NAME_START) }

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
-import { json, signIn, stubRelay } from './fixtures';
+import { FakeAgent, agentVersion, ok } from './fakeAgent';
+import { signIn, stubRelay } from './fixtures';
 
 const AGENT_ID = 'agent-00000001';
 const DICTATION_ID = '9b1f2c3d4e5f60718293a4b5c6d7e8f9';
@@ -21,16 +22,9 @@ const SESSION_ROW = {
 };
 
 /** The agent's `GET /api/version` with the `capabilities.voice` PROTOCOL.md pins. */
-const AGENT_VERSION = {
-  name: 'mobaide-agent',
-  server_version: '1.5.0',
-  protocol_versions: [7],
-  min_client_version: 1,
-  capabilities: {
-    voice: { dictation: true, sample_rate: 16000, max_seconds: 120, max_chunk_bytes: 65536 },
-  },
-  latest_agent_version: null,
-};
+const AGENT_VERSION = agentVersion({
+  voice: { dictation: true, sample_rate: 16000, max_seconds: 120, max_chunk_bytes: 65536 },
+});
 
 /** `VoiceStatusResponse`, shaped like the `not_installed` golden case. */
 const NOT_INSTALLED = {
@@ -113,7 +107,7 @@ interface VoiceAgent {
  * paste on, and the agent's voice routes. Every call the client makes to the
  * agent lands in the returned log.
  */
-async function stubVoiceTerminal(page: Page, agent: VoiceAgent): Promise<AgentLog> {
+async function stubVoiceTerminal(page: Page, voice: VoiceAgent): Promise<AgentLog> {
   const log: AgentLog = {
     creates: [],
     audio: [],
@@ -124,60 +118,48 @@ async function stubVoiceTerminal(page: Page, agent: VoiceAgent): Promise<AgentLo
   };
   await page.addInitScript(FAKE_MICROPHONE);
   await stubRelay(page);
-  // Registered after `stubRelay`, so these win over its catch-alls.
-  await page.route('**/proxy/*/api/sessions', (route) => route.fulfill(json([SESSION_ROW])));
-  await page.route('**/proxy/*/api/version', (route) => route.fulfill(json(AGENT_VERSION)));
-  await page.route('**/api/mobile/refresh', (route) =>
-    route.fulfill({ ...json({ detail: 'no' }), status: 401 }),
-  );
-  await page.route(/\/proxy\/[^/]+\/api\/voice\/status$/, (route) => {
+  const agent = await FakeAgent.start(page, { agentId: AGENT_ID, sessions: [SESSION_ROW] });
+  agent.on('GET', '/api/version', () => ok(AGENT_VERSION));
+  agent.on('GET', '/api/voice/status', () => {
     log.statusReads += 1;
-    return route.fulfill(json(agent.status()));
+    return ok(voice.status());
   });
-  await page.route(/\/proxy\/[^/]+\/api\/voice\/dictations$/, (route) => {
-    log.creates.push(route.request().postDataJSON());
-    const reply = agent.create?.() ?? {
-      status: 200,
-      body: {
+  agent.on('POST', '/api/voice/dictations', (call) => {
+    log.creates.push(call.body);
+    return (
+      voice.create?.() ??
+      ok({
         dictation_id: DICTATION_ID,
         sample_rate: 16000,
         max_seconds: 120,
         max_chunk_bytes: 65536,
-      },
-    };
-    return route.fulfill({ ...json(reply.body), status: reply.status });
-  });
-  await page.route(/\/proxy\/[^/]+\/api\/voice\/dictations\/[^/]+\/audio$/, (route) => {
-    const body = route.request().postDataJSON() as { seq: number; pcm16_b64: string };
-    log.audio.push({ seq: body.seq, bytes: Buffer.from(body.pcm16_b64, 'base64') });
-    return route.fulfill(json({ seq: body.seq, duration_ms: 0 }));
-  });
-  await page.route(/\/proxy\/[^/]+\/api\/voice\/dictations\/[^/]+\/finish$/, (route) => {
-    const body = route.request().postDataJSON() as { last_seq: number };
-    log.finishes.push(body.last_seq);
-    return route.fulfill(
-      json({ dictation_id: DICTATION_ID, state: 'done', text: TRANSCRIPT, duration_ms: 2048 }),
+      })
     );
   });
-  await page.route(/\/proxy\/[^/]+\/api\/voice\/dictations\/[^/]+$/, (route) => {
-    if (route.request().method() !== 'DELETE') return route.fallback();
-    log.deletes.push(route.request().url().split('/').at(-1) ?? '');
-    return route.fulfill({ status: 204, body: '' });
+  agent.on('POST', /^\/api\/voice\/dictations\/[^/]+\/audio$/, (call) => {
+    const body = call.body as { seq: number; pcm16_b64: string };
+    log.audio.push({ seq: body.seq, bytes: Buffer.from(body.pcm16_b64, 'base64') });
+    return ok({ seq: body.seq, duration_ms: 0 });
   });
-  await page.routeWebSocket(/\/relay\/ws\/events\//, (ws) => {
-    ws.send(JSON.stringify({ type: 'sessions.changed', payload: { sessions: [SESSION_ROW] } }));
+  agent.on('POST', /^\/api\/voice\/dictations\/[^/]+\/finish$/, (call) => {
+    log.finishes.push((call.body as { last_seq: number }).last_seq);
+    return ok({ dictation_id: DICTATION_ID, state: 'done', text: TRANSCRIPT, duration_ms: 2048 });
+  });
+  agent.on('DELETE', /^\/api\/voice\/dictations\/[^/]+$/, (call) => {
+    log.deletes.push(call.path.split('/').at(-1) ?? '');
+    return { status: 204 };
   });
   // State, then a replay whose output turns bracketed paste on: the shape the
   // agent sends on every open, after which the terminal accepts input.
-  await page.routeWebSocket(/\/relay\/ws\/session\//, (ws) => {
-    ws.onMessage((message) => {
-      if (typeof message !== 'string') log.ptyFrames.push(message);
-    });
-    ws.send(frame('s', JSON.stringify({ status: 'running', pid: 4242 })));
-    ws.send(frame('b'));
-    ws.send(frame('o', '\x1b[?2004h$ '));
-    ws.send(frame('e'));
-  });
+  agent.onSession = (terminal) => {
+    terminal.onMessage = (message) => {
+      log.ptyFrames.push(message);
+    };
+    terminal.send(frame('s', JSON.stringify({ status: 'running', pid: 4242 })));
+    terminal.send(frame('b'));
+    terminal.send(frame('o', '\x1b[?2004h$ '));
+    terminal.send(frame('e'));
+  };
   return log;
 }
 

@@ -15,13 +15,16 @@ import io
 import json
 import os
 import shlex
+import sys
 import tarfile
 import xml.dom.minidom as minidom
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import manual_stack as ms
+from agent_pairing import code_in
 
 PROD_URL = "https://mobaide.com"
 TEST_URL = "http://192.168.1.5:9000"
@@ -67,7 +70,7 @@ def _central_url(managed) -> str | None:
 def _seed_local_properties(extra: str = "sdk.dir=/opt/android-sdk\n") -> None:
     ms.LOCAL_PROPERTIES_PATH.parent.mkdir(parents=True, exist_ok=True)
     ms.LOCAL_PROPERTIES_PATH.write_text(
-        f"{extra}CENTRAL_SERVER_URL={PROD_URL}\n", encoding="utf-8"
+        f"{extra}CENTRAL_SERVER_URL={PROD_URL}\n", encoding="utf-8", newline="\n"
     )
 
 
@@ -236,6 +239,30 @@ def test_shutdown_save_keeps_a_concurrent_installers_record(tmp_path):
     assert reloaded["ios"]["baked_url"] == LOOPBACK_URL  # up's own writes survive
 
 
+def test_stop_restores_the_file_that_another_shell_took_over(monkeypatch, tmp_path):
+    """`up --no-ios`, then `ios` in another shell: only state.json tells `up`
+    about the iOS file. The Android file is its own."""
+    _point_client_files_at(monkeypatch, tmp_path)
+    _seed_local_properties()
+    android_before = ms.LOCAL_PROPERTIES_PATH.read_bytes()
+    ios_before = b"CENTRAL_SERVER_URL = https:/$()/prod.example  // the real one\n"
+    ms.LOCAL_XCCONFIG_PATH.parent.mkdir(parents=True)
+    ms.LOCAL_XCCONFIG_PATH.write_bytes(ios_before)
+    noop = lambda: None  # noqa: E731
+    live = ms.default_state()
+    ms.sync_android_files(live, TEST_URL, lambda: ms.save_state(tmp_path, live))
+    other_shell = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    ms.sync_ios_files(other_shell, LOOPBACK_URL, lambda: ms.save_state(tmp_path, other_shell))
+    assert ms.LOCAL_XCCONFIG_PATH.read_bytes() != ios_before
+
+    assert ms.merge_external_install_state(tmp_path, live) == {"ios"}
+    ms.revert_android_files(live, noop)
+    ms.revert_ios_files(live, noop)
+
+    assert ms.LOCAL_XCCONFIG_PATH.read_bytes() == ios_before
+    assert ms.LOCAL_PROPERTIES_PATH.read_bytes() == android_before
+
+
 def test_web_install_reason_decision(tmp_path):
     """`up --web` re-runs `npm ci` exactly when the installed tree cannot be
     current: node_modules missing, or package-lock.json newer than the
@@ -329,7 +356,7 @@ def test_build_agent_env_fake_voice_is_opt_in_and_sanitized(monkeypatch, tmp_pat
     beats the agent's .env)."""
     monkeypatch.setenv("MOBAIDE_VOICE_FAKE", "1")
     monkeypatch.setenv("MOBAIDE_VOICE_DIR", str(tmp_path / "elsewhere"))
-    state = {"jwt_secret_key": "secret", "agent_id": "agent-1", "agent_token": "tok"}
+    state = {"jwt_secret_key": "secret"}
 
     plain = ms.build_parser().parse_args(["up"])
     assert plain.fake_voice is False
@@ -351,51 +378,31 @@ def test_projects_takes_only_json_the_agent_can_use(monkeypatch, tmp_path):
             ms.build_parser().parse_args(["up", "--projects", bad])
 
     args = ms.build_parser().parse_args(["up", "--projects", ms.PROJECTS_EXAMPLE])
-    state = {"jwt_secret_key": "secret", "agent_id": "agent-1", "agent_token": "tok"}
+    state = {"jwt_secret_key": "secret"}
     env = ms.build_agent_env(state, args, tmp_path / "agent", 9101)
     assert env["PROJECTS"] == ms.PROJECTS_EXAMPLE
 
 
-def test_version_1_pairing_codes_are_opt_in_and_never_inherited(monkeypatch, tmp_path):
-    """The stack agent shows the default version 2 code. A value left in the
-    shell must not take the secure channel away from a plain `up`."""
-    monkeypatch.setenv("MOBAIDE_AGENT_PAIRING_QR_VERSION", "1")
-    state = {"jwt_secret_key": "secret", "agent_id": "agent-1", "agent_token": "tok"}
-
-    plain = ms.build_parser().parse_args(["up"])
-    env = ms.build_agent_env(state, plain, tmp_path / "agent", 9101)
-    assert "MOBAIDE_AGENT_PAIRING_QR_VERSION" not in env
-
-    v1 = ms.build_parser().parse_args(["up", "--pairing-qr-v1"])
-    env = ms.build_agent_env(state, v1, tmp_path / "agent", 9101)
-    assert env["MOBAIDE_AGENT_PAIRING_QR_VERSION"] == "1"
-
-
-def test_unpaired_agent_boots_with_no_identity_from_the_state_or_the_shell(
-    monkeypatch, tmp_path
-):
-    """`up --unpaired` boots the agent as an install leaves it. An identity in
-    its env would pair it without a scan, and the QR test would prove nothing."""
+def test_agent_takes_its_identity_only_from_its_prefix(monkeypatch):
+    """A pairing writes the identity into the prefix, as after an install. One
+    from the shell would pair the agent without a scan, or as another agent."""
     monkeypatch.setenv("RELAY_AGENT_ID", "host-agent")
     monkeypatch.setenv("RELAY_AGENT_TOKEN", "host-token")
-    state = {"jwt_secret_key": "secret", "agent_id": "agent-1", "agent_token": "tok"}
-    prefix = tmp_path / ms.UNPAIRED_AGENT_DIR_NAME
+    monkeypatch.setenv("WSLENV", "USERPROFILE/p:RELAY_AGENT_TOKEN/u")
+    args = ms.build_parser().parse_args(["up", "--port", "9123", "--host", "127.0.0.1"])
 
-    unpaired = ms.build_parser().parse_args(["up", "--unpaired"])
-    env = ms.build_agent_env(state, unpaired, prefix, 9101)
-    assert "RELAY_AGENT_ID" not in env
-    assert "RELAY_AGENT_TOKEN" not in env
-    assert env["MOBAIDE_AGENT_PREFIX"] == str(prefix)
-    # The loopback relay serves its pairing key over plain http.
-    assert env["MOBAIDE_AGENT_ALLOW_INSECURE_TRUST_KEY_FETCH"] == "1"
+    env = ms.build_agent_env(ms.default_state(), args, Path("prefix"), 9101)
+    assert env["MOBAIDE_AGENT_PREFIX"] == "prefix"
+    assert not {"RELAY_AGENT_ID", "RELAY_AGENT_TOKEN"} & set(env)
 
-    plain = ms.build_parser().parse_args(["up"])
-    env = ms.build_agent_env(state, plain, tmp_path / "agent", 9101)
-    assert (env["RELAY_AGENT_ID"], env["RELAY_AGENT_TOKEN"]) == ("agent-1", "tok")
-    assert "MOBAIDE_AGENT_ALLOW_INSECURE_TRUST_KEY_FETCH" not in env
+    env = ms.build_wsl_agent_env(ms.default_state(), args, "/home/u/work", "172.20.0.1", 8765)
+    assert env["RELAY_SERVER_URL"] == "ws://172.20.0.1:9123"
+    assert not {"RELAY_AGENT_ID", "RELAY_AGENT_TOKEN"} & set(env)
+    assert {"USERPROFILE/p", "MOBAIDE_AGENT_PREFIX/u", "MOBAIDE_ENV/u"} <= set(
+        env["WSLENV"].split(":"))
 
 
-def test_unpaired_prefix_trusts_the_relays_pairing_key_through_the_manifest(tmp_path):
+def test_agent_prefix_trusts_the_relays_pairing_key_through_the_manifest(tmp_path):
     """An unpaired agent learns the relay pairing key only from a manifest that
     its pinned release key verifies. That key must be the one the relay signs
     the credential push with, or no QR claim is ever accepted."""
@@ -405,16 +412,12 @@ def test_unpaired_prefix_trusts_the_relays_pairing_key_through_the_manifest(tmp_
     from mobaide.agent.updater import InstallLayout
     from mobaide.manifest_signing import verify_signature
 
-    leftover = tmp_path / ms.UNPAIRED_AGENT_DIR_NAME / "mobaide_agent" / ".env"
-    leftover.parent.mkdir(parents=True)
-    leftover.write_text("RELAY_AGENT_ID=old\nRELAY_AGENT_TOKEN=old\n", encoding="utf-8")
-
-    prefix = ms.prepare_unpaired_prefix(tmp_path, "ws://127.0.0.1:9123")
-    relay = ms.unpaired_relay_env(tmp_path, tmp_path / "server", "release-token")
+    prefix = tmp_path / ms.AGENT_DIR_NAME
+    ms.prepare_agent_prefix(prefix, tmp_path, "ws://127.0.0.1:9123", keep_identity=False)
+    relay = ms.pairing_relay_env(tmp_path, "release-token")
     manifest = ms.stack_signed_manifest(tmp_path)
 
-    assert ms.read_env_file(leftover) == {"RELAY_SERVER_URL": "ws://127.0.0.1:9123"}
-    assert ms.unpaired_agent_id(prefix) is None
+    assert ms.paired_agent_id(prefix) is None
     pinned = InstallLayout(prefix=prefix).trust_public_key.read_text(
         encoding="utf-8").strip()
     assert pinned == relay["MANIFEST_SIGNING_PUBLIC_KEY"]
@@ -427,50 +430,96 @@ def test_unpaired_prefix_trusts_the_relays_pairing_key_through_the_manifest(tmp_
     # nothing from the placeholder URLs.
     assert manifest["body"]["version"] == mobaide.__version__
     # The same keys on the next run, as an app pins them per relay URL.
-    assert ms.unpaired_relay_env(tmp_path, tmp_path / "server", "t2")[
+    assert ms.pairing_relay_env(tmp_path, "t2")[
         "RELAY_PAIRING_PRIVATE_KEY"] == relay["RELAY_PAIRING_PRIVATE_KEY"]
 
 
-def test_devices_command_runs_against_the_stack_agent_and_leaves_no_env_file(
-    monkeypatch, tmp_path
+def test_fresh_keeps_only_the_release_key(tmp_path):
+    """An app or browser that pinned it for this relay URL takes the codes of
+    the new stack too."""
+    state_dir = tmp_path / "state"
+    ms.prepare_agent_prefix(
+        state_dir / ms.AGENT_DIR_NAME, state_dir, "ws://127.0.0.1:9123", keep_identity=False)
+    release_key = ms.pairing_relay_env(state_dir, "t1")["MANIFEST_SIGNING_PUBLIC_KEY"]
+    ms.save_state(state_dir, ms.default_state())
+
+    ms.wipe_state_dir(state_dir)
+
+    assert [path.name for path in state_dir.iterdir()] == [ms.TRUST_KEY_NAME]
+    assert ms.stack_trust_key(state_dir) == release_key
+    if os.name != "nt":
+        assert (state_dir / ms.TRUST_KEY_NAME).stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the scripts for the distro in bash")
+def test_wsl_scripts_prepare_a_prefix_that_keeps_its_pairing_across_runs(
+    monkeypatch, tmp_path, capfd
 ):
-    """`devices add` needs the agent's identity in the env file of its prefix.
-    A file left there would replace the checkout's .env at the agent's next
-    start, so it must be gone when the command ends."""
-    state = {**ms.default_state(), "agent_id": "agent-1", "agent_token": "tok",
-             "server_host": "0.0.0.0", "server_port": 9123}
-    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
-    agent_dir = tmp_path / "agent"
-    env_file = agent_dir / "mobaide_agent" / ".env"
-    seen = {}
+    """The scripts that `up --wsl` runs inside the distro, run here. The next
+    run may reach the relay on another address, with the same identity, and
+    `devices --wsl` acts on that agent."""
+    root = Path(ms.__file__).resolve().parents[2]
+    monkeypatch.setenv("PYTHONPATH", str(root / "mobaide_agent"))
+    monkeypatch.setattr(ms, "wsl_command", lambda _distro, _user, *argv: list(argv))
+    work = tmp_path / "work"
+    python = work / "venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
+    python.chmod(0o755)
+    env_file = work / "agent" / "mobaide_agent" / ".env"
+    target = {"distro": "Ubuntu", "work": str(work)}
 
-    def fake_call(command, *, env, cwd):
-        seen["command"] = command
-        seen["env"] = env
-        seen["identity"] = env_file.read_text(encoding="utf-8")
-        return 6
+    assert ms.wsl_paired_agent_id(target) is None
+    ms.prepare_wsl_agent_prefix(target, tmp_path, "ws://172.20.0.1:9000", keep_identity=False)
+    assert ms.wsl_paired_agent_id(target) is None
+    with env_file.open("a", encoding="utf-8") as env:
+        env.write("RELAY_AGENT_ID=agent-1\nRELAY_AGENT_TOKEN=tok\n")
 
-    monkeypatch.setattr(ms, "load_deps", lambda **_: None)
-    monkeypatch.setattr(ms.subprocess, "call", fake_call)
+    ms.prepare_wsl_agent_prefix(target, tmp_path, "ws://127.0.0.1:9001", keep_identity=True)
+    assert ms.wsl_paired_agent_id(target) == "agent-1"
+    assert ms.read_env_file(env_file)["RELAY_SERVER_URL"] == "ws://127.0.0.1:9001"
+    trust_key = work / "agent" / "trust" / "central_server.pub"
+    assert trust_key.read_text(encoding="utf-8").strip() == ms.stack_trust_key(tmp_path)
+
+    (tmp_path / "state.json").write_text(
+        json.dumps({**ms.default_state(), "runtime": {"wsl_agent": target}}), encoding="utf-8")
     args = ms.build_parser().parse_args(
-        ["devices", "--state-dir", str(tmp_path), "add", "--no-wait"])
+        ["devices", "--state-dir", str(tmp_path), "--wsl", "add", "--no-wait"])
+    assert ms.cmd_devices(args) == 0
+    assert "|agent-1" in (code_in(capfd.readouterr().out) or "")
 
-    assert ms.cmd_devices(args) == 6
-    assert seen["command"][1:] == [
-        "-m", "mobaide", "devices", "add", "--no-wait", "--prefix", str(agent_dir)]
-    assert seen["identity"].splitlines() == [
-        "RELAY_SERVER_URL=ws://127.0.0.1:9123",
-        "RELAY_AGENT_ID=agent-1",
-        "RELAY_AGENT_TOKEN=tok",
-    ]
-    assert seen["env"]["MOBAIDE_AGENT_PREFIX"] == str(agent_dir)
-    assert seen["env"]["MOBAIDE_AGENT_TRUST_KEY"] == ms.stack_trust_key(tmp_path)
-    assert not env_file.exists()
+    ms.prepare_wsl_agent_prefix(target, tmp_path, "ws://127.0.0.1:9001", keep_identity=False)
+    assert ms.wsl_paired_agent_id(target) is None
+
+
+def test_agent_is_reused_only_when_the_stacks_device_can_reach_it():
+    """Else the old agent leaves the account, so the apps show one agent and
+    not one for each run, and the prefix pairs again."""
+    removed = []
+    client = SimpleNamespace(
+        list_agents=lambda: [{"agent_id": "agent-1"}, {"agent_id": "users-own"}],
+        delete_agent=removed.append,
+    )
+    state = {**ms.default_state(), "agent_id": "agent-1",
+             "device": {"pinned": {"agent-1": "00" * 32, "gone": "00" * 32}}}
+
+    assert ms.reuse_agent(client, state, "agent-1") is True
+    assert (state["agent_id"], removed) == ("agent-1", [])
+
+    # The server DB was replaced, so it does not know the agent in the prefix.
+    assert ms.reuse_agent(client, dict(state), "gone") is False
+    assert removed == ["agent-1"]
+
+    # A state dir from before the stack paired its agent.
+    removed.clear()
+    before = {**state, "device": None}
+    assert ms.reuse_agent(client, before, None) is False
+    assert (before["agent_id"], removed) == (None, ["agent-1"])
 
 
 @pytest.mark.parametrize(
     ("flags", "strict"),
-    [([], True), (["--compatible"], False), (["--unpaired", "--pairing-qr-v1"], False)],
+    [([], True), (["--compatible"], False)],
 )
 def test_up_agents_accept_only_encrypted_devices_unless_asked(tmp_path, flags, strict):
     """The mode of an earlier run in the same prefix must not leak into this one,
@@ -488,33 +537,11 @@ def test_up_agents_accept_only_encrypted_devices_unless_asked(tmp_path, flags, s
         assert settings.refuse_browsers is False
 
 
-def test_devices_wsl_keeps_the_agent_token_off_the_command_line(monkeypatch, tmp_path):
-    state = {**ms.default_state(), "wsl_agent_id": "wsl-id", "wsl_agent_token": "wsl-secret",
-             "server_host": "0.0.0.0", "server_port": 9123,
-             "runtime": {"wsl_agent": {"distro": "Ubuntu", "user": "", "work": "/home/u/w"}}}
-    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
-    seen = {}
-
-    def fake_call(command, *, env):
-        seen.update(command=command, env=env)
-        return 0
-
-    monkeypatch.setattr(ms.subprocess, "call", fake_call)
-    args = ms.build_parser().parse_args(
-        ["devices", "--state-dir", str(tmp_path), "--wsl", "remove", "1", "--yes"])
-
-    assert ms.cmd_devices(args) == 0
-    assert seen["command"][-4:] == ["/home/u/w", "remove", "1", "--yes"]
-    assert not any("wsl-secret" in part for part in seen["command"])
-    assert seen["env"]["RELAY_AGENT_TOKEN"] == "wsl-secret"
-    assert "RELAY_AGENT_TOKEN/u" in seen["env"]["WSLENV"].split(":")
-
-
 def _record_calls(monkeypatch) -> list:
     calls = []
 
-    def fake_call(command, *, env, cwd):
-        calls.append({"command": command, "env": env})
+    def fake_call(*, args, env, cwd):
+        calls.append({"command": args, "env": env})
         return 6
 
     monkeypatch.setattr(ms, "load_deps", lambda **_: None)
@@ -522,38 +549,31 @@ def _record_calls(monkeypatch) -> list:
     return calls
 
 
-def test_devices_acts_on_the_qr_paired_agent_and_keeps_its_identity(
-    monkeypatch, tmp_path
+@pytest.mark.parametrize("prefix_name", [ms.AGENT_DIR_NAME, ms.UNPAIRED_AGENT_DIR_NAME])
+def test_devices_command_acts_on_the_paired_agent_of_the_run(
+    monkeypatch, tmp_path, prefix_name
 ):
-    """While `up --unpaired` runs, `devices` reaches the agent that a scan
-    paired. The identity the claim wrote must stay: without it that agent is
-    unpaired again."""
-    prefix = tmp_path / ms.UNPAIRED_AGENT_DIR_NAME
-    state = {**ms.default_state(), "agent_id": "agent-1", "agent_token": "tok",
-             "server_host": "0.0.0.0", "server_port": 9123,
-             "runtime": {"unpaired_prefix": str(prefix)}}
-    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
-    env_file = prefix / "mobaide_agent" / ".env"
-    env_file.parent.mkdir(parents=True)
-    env_file.write_text("RELAY_SERVER_URL=ws://127.0.0.1:9123\n", encoding="utf-8")
+    """The stack agent, or under `up --unpaired` the agent that a scan paired."""
+    prefix = tmp_path / prefix_name
+    runtime = ({"unpaired_prefix": str(prefix)}
+               if prefix_name == ms.UNPAIRED_AGENT_DIR_NAME else {})
+    (tmp_path / "state.json").write_text(
+        json.dumps({**ms.default_state(), "runtime": runtime}), encoding="utf-8")
     calls = _record_calls(monkeypatch)
     args = ms.build_parser().parse_args(
-        ["devices", "--state-dir", str(tmp_path), "list"])
+        ["devices", "--state-dir", str(tmp_path), "add", "--no-wait"])
 
+    ms.prepare_agent_prefix(prefix, tmp_path, "ws://127.0.0.1:9123", keep_identity=False)
     with pytest.raises(SystemExit):
         ms.cmd_devices(args)
     assert calls == []
 
-    identity = ("RELAY_SERVER_URL=ws://127.0.0.1:9123\n"
-                "RELAY_AGENT_ID=qr-agent\nRELAY_AGENT_TOKEN=qr-token\n")
-    env_file.write_text(identity, encoding="utf-8")
-
+    with (prefix / "mobaide_agent" / ".env").open("a", encoding="utf-8") as env:
+        env.write("RELAY_AGENT_ID=agent-1\nRELAY_AGENT_TOKEN=tok\n")
     assert ms.cmd_devices(args) == 6
     assert calls[0]["command"][1:] == [
-        "-m", "mobaide", "devices", "list", "--prefix", str(prefix)]
+        "-m", "mobaide", "devices", "add", "--no-wait", "--prefix", str(prefix)]
     assert calls[0]["env"]["MOBAIDE_AGENT_PREFIX"] == str(prefix)
-    assert env_file.read_text(encoding="utf-8") == identity
-    assert not (tmp_path / "agent" / "mobaide_agent" / ".env").exists()
 
 
 def test_show_qr_renders_only_the_unpaired_agents_published_code(
@@ -562,7 +582,6 @@ def test_show_qr_renders_only_the_unpaired_agents_published_code(
     """`show-qr` renders the code the running agent published: a nonce of its
     own would race the agent's claim. Settings come from the run, never from
     the shell."""
-    monkeypatch.setenv("MOBAIDE_AGENT_PAIRING_QR_VERSION", "1")
     monkeypatch.setenv("MOBAIDE_AGENT_PAIR_WEB_ORIGIN", "https://elsewhere.test")
     calls = _record_calls(monkeypatch)
     args = ms.build_parser().parse_args(["show-qr", "--state-dir", str(tmp_path)])
@@ -582,12 +601,9 @@ def test_show_qr_renders_only_the_unpaired_agents_published_code(
     assert call["command"][1:] == [
         "-m", "mobaide", "show-qr", "--require-pending", "--prefix", prefix]
     assert call["env"]["MOBAIDE_AGENT_PREFIX"] == prefix
-    assert "MOBAIDE_AGENT_PAIRING_QR_VERSION" not in call["env"]
     assert "MOBAIDE_AGENT_PAIR_WEB_ORIGIN" not in call["env"]
 
-    call = run_with({"unpaired_prefix": prefix, "pairing_qr_version": 1,
-                     "web_port": 5180})
-    assert call["env"]["MOBAIDE_AGENT_PAIRING_QR_VERSION"] == "1"
+    call = run_with({"unpaired_prefix": prefix, "web_port": 5180})
     assert call["env"]["MOBAIDE_AGENT_PAIR_WEB_ORIGIN"] == "http://localhost:5180"
 
 
@@ -769,49 +785,44 @@ def test_runtime_version_orders_numerically():
     assert sorted(ids, key=ms._runtime_version, reverse=True)[0].endswith("iOS-26-0")
 
 
-def test_android_launch_command_survives_the_device_shell():
-    """adb hands the line to the device's sh: the default password's `>`
-    must stay inside a quoted word, not become a redirect."""
+def test_android_enrolment_code_survives_the_shell_and_never_reaches_a_log(
+    monkeypatch, capsys
+):
+    """The device's sh reads the line from stdin: the default password's `>`
+    and the `|` of a code must stay inside a quoted word. No argument of adb
+    holds them, because adbd logs its arguments. `am` can echo the code."""
+    code = "MOBA2|http://127.0.0.1:9000||fp|1|key|secret-0f3a|agent-id"
+    sent = []
+
+    def fake_tool(cmd, *, stdin_text):
+        sent.append((cmd, stdin_text))
+        return ms.subprocess.CompletedProcess(cmd, 1, "", f"adb failed: {stdin_text}")
+
+    monkeypatch.setattr(ms, "_run_tool", fake_tool)
+    emulator = SimpleNamespace(adb="adb", serial="emulator-5554")
     state = ms.default_state()
-    line = ms.android_launch_command(state)
+    assert ms.launch_android_app(emulator, state, code) is False
+    ((command, line),) = sent
+    assert command == ["adb", "-s", "emulator-5554", "shell"]
     words = shlex.split(line)
+    assert words[words.index(ms.ANDROID_DEV_ENROL_CODE_EXTRA) + 1] == code
     assert words[words.index(ms.ANDROID_DEV_LOGIN_PASSWORD_EXTRA) + 1] == "Qwe>1234"
     assert words[words.index(ms.ANDROID_DEV_LOGIN_EMAIL_EXTRA) + 1] == ms.DEFAULT_EMAIL
     assert words[words.index("-n") + 1] == "com.mobaide.app/.MainActivity"
     assert {"-S", "--activity-clear-task"} <= set(words)
-    assert ms.ANDROID_DEV_ENROL_CODE_EXTRA not in words
-
-
-def test_android_enrolment_code_survives_the_shell_and_never_reaches_the_log(
-    monkeypatch, capsys
-):
-    """The code holds ``|``: unquoted, the device's sh would run its fields as
-    commands. It lets its holder use the computer, so it is never printed."""
-    code = "MOBA2|http://127.0.0.1:9000||fp|1|key|secret-0f3a|agent-id"
-    commands = []
-
-    def fake_tool(cmd, **_kwargs):
-        commands.append(cmd)
-        return ms.subprocess.CompletedProcess(cmd, 1, "", "adb failed")
-
-    monkeypatch.setattr(ms, "_run_tool", fake_tool)
-    emulator = ms.SimpleNamespace(adb="adb", serial="emulator-5554")
-    assert ms.launch_android_app(emulator, ms.default_state(), code) is False
-    words = shlex.split(commands[0][-1])
-    assert words[words.index(ms.ANDROID_DEV_ENROL_CODE_EXTRA) + 1] == code
-    out = capsys.readouterr()
-    assert "secret-0f3a" not in out.out + out.err
+    shown = capsys.readouterr()
+    assert "secret-0f3a" not in shown.out + shown.err
+    assert ms.ANDROID_DEV_ENROL_CODE_EXTRA not in shlex.split(ms.android_launch_command(state))
 
 
 @pytest.mark.parametrize("flags,expected", [
     ([], True),
     (["--all"], True),
     (["--no-enrol"], False),
-    (["--compatible"], False),
-    (["--pairing-qr-v1"], False),
+    (["--compatible"], True),
     (["--unpaired"], False),
 ])
-def test_up_enrols_its_clients_only_with_a_paired_strict_agent(flags, expected):
+def test_up_enrols_its_clients_only_with_a_paired_agent(flags, expected):
     args = ms.build_parser().parse_args(["up", *flags])
     assert ms.wants_auto_enrol(args) is expected
 
@@ -1015,29 +1026,6 @@ def test_wsl_source_copy_leaves_out_the_checkouts_agent_identity(tmp_path):
         "pyproject.toml", "mobaide/__init__.py", "mobaide/agent/env.template",
         "mobaide/agent/state/keep.py",
     }
-
-
-def test_wsl_agent_token_travels_in_wslenv_not_on_the_command_line(monkeypatch):
-    monkeypatch.setenv("WSLENV", "USERPROFILE/p")
-    monkeypatch.setenv("RELAY_AGENT_TOKEN", "stale-shell-token")
-    state = {**ms.default_state(), "wsl_agent_id": "wsl-id",
-             "wsl_agent_token": "wsl-secret"}
-    args = argparse.Namespace(fake_pty=False, fake_voice=False, port=9000)
-
-    env = ms.build_wsl_agent_env(state, args, "/home/u/.mobaide-manual-e2e",
-                                 "172.20.0.1", 8765)
-
-    assert env["RELAY_AGENT_TOKEN"] == "wsl-secret"
-    assert env["RELAY_SERVER_URL"] == "ws://172.20.0.1:9000"
-    assert env["MOBAIDE_AGENT_PREFIX"] == "/home/u/.mobaide-manual-e2e/agent"
-    forwarded = env["WSLENV"].split(":")
-    assert forwarded[0] == "USERPROFILE/p"
-    assert {"RELAY_AGENT_ID/u", "RELAY_AGENT_TOKEN/u", "MOBAIDE_AGENT_PREFIX/u",
-            "MOBAIDE_ENV/u"} <= set(forwarded)
-    argv = ms.wsl_command("Ubuntu", "", "bash", "-lc", ms._WSL_AGENT_RUN_SCRIPT,
-                          "_", "/home/u/.mobaide-manual-e2e")
-    assert "--exec" in argv
-    assert not any("wsl-secret" in a for a in argv)
 
 
 _WSL_NOW = "{23371C25-B1E9-4492-85F2-B5ADFA5A6C45}"

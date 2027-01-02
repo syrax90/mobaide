@@ -377,6 +377,64 @@ class _RecordingWs:
         self.events.append(("close", (code, reason)))
 
 
+class TestDisconnectRemovedAgent:
+    """``agent_uninstall`` unlinks an agent of proto-v9 and deletes an older
+    install, so the version of the live tunnel decides who gets it."""
+
+    @staticmethod
+    def _online(
+        routing: RoutingTable, version: int | None
+    ) -> tuple[_RecordingWs, _RecordingWs]:
+        agent, mobile = _RecordingWs(), _RecordingWs()
+        routing.register_agent("a1", agent).protocol_version = version
+        routing.register_mobile(
+            "a1", "events", MobileClient(device_id="dev-1", websocket=mobile)
+        )
+        return agent, mobile
+
+    async def test_an_agent_that_unlinks_is_told_before_the_close(
+        self, routing: RoutingTable
+    ):
+        agent, mobile = self._online(routing, 9)
+
+        assert await routing.disconnect_removed_agent("a1", "user_deleted") == 2
+
+        assert [kind for kind, _ in agent.events] == ["bytes", "text", "close"]
+        channel, _, payload = decode(agent.events[0][1])
+        assert channel == CH_CONTROL
+        assert json.loads(payload) == {"type": "agent_uninstall"}
+        assert agent.events[-1] == ("close", (4010, "agent_uninstalled"))
+        # The apps still learn why the computer went away.
+        assert mobile.events[-1] == ("close", (4010, "user_deleted"))
+        assert routing.is_agent_online("a1") is False
+
+    @pytest.mark.parametrize("version", [8, None])
+    async def test_an_agent_that_would_delete_itself_gets_only_the_close(
+        self, routing: RoutingTable, version
+    ):
+        agent, mobile = self._online(routing, version)
+
+        assert await routing.disconnect_removed_agent("a1", "user_deleted") == 2
+
+        assert agent.events == mobile.events == [
+            ("text", json.dumps({"reason": "user_deleted"})),
+            ("close", (4010, "user_deleted")),
+        ]
+
+    async def test_the_owners_choice_lowers_the_version(
+        self, routing: RoutingTable
+    ):
+        agent, _ = self._online(routing, 8)
+
+        await routing.disconnect_removed_agent("a1", min_protocol_version=0)
+
+        assert agent.events[0][0] == "bytes"
+        assert agent.events[-1] == ("close", (4010, "agent_uninstalled"))
+
+    async def test_an_offline_agent_is_a_no_op(self, routing: RoutingTable):
+        assert await routing.disconnect_removed_agent("a1") == 0
+
+
 class TestDisconnectDevice:
     """``RoutingTable.disconnect_device`` closes what a revoked device holds:
     its mobile sockets on every agent, and the user's sockets tied to it by

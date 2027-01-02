@@ -151,4 +151,28 @@ final class VoiceRouteTests: XCTestCase {
             )
         }
     }
+
+    /// The chooser comes before the first cloud recording, and its text of
+    /// each engine says who can hear the audio.
+    func testTheChooserSaysThatOnlyLocalAudioIsEndToEndEncrypted() {
+        for limit in [0, 1800] {
+            let status = CloudVoiceStatus(
+                state: CloudVoiceStatus.stateReady,
+                limits: CloudVoiceLimits(sample_rate: 16_000, max_seconds: 120, max_chunk_bytes: 65_536),
+                usage: CloudVoiceUsage(used_seconds: 0, limit_seconds: limit, resets_at: "2026-11-23T00:00:00Z"),
+                engines: [:]
+            )
+            XCTAssertTrue(
+                CloudVoiceCopy.cloudDetails(status).hasPrefix("Mobaide Cloud audio is not end-to-end encrypted"),
+                CloudVoiceCopy.cloudDetails(status)
+            )
+        }
+        XCTAssertTrue(
+            CloudVoiceCopy.localDetails(agent: "Desk", status: local(enabled: false)).contains("end-to-end encrypted"),
+            CloudVoiceCopy.localDetails(agent: "Desk", status: local(enabled: false))
+        )
+        // The settings show both notes under the engine choice.
+        XCTAssertTrue(CloudVoiceCopy.cloudEncryptionNote.contains("not end-to-end encrypted"))
+        XCTAssertTrue(CloudVoiceCopy.localEncryptionNote.contains("is end-to-end encrypted"))
+    }
 }

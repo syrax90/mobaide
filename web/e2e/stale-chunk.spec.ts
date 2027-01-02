@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
-import { json, signIn, stubRelay } from './fixtures';
+import { FakeAgent } from './fakeAgent';
+import { signIn, stubRelay } from './fixtures';
 
 const SESSION_ROW = {
   session_id: 's1',
@@ -21,11 +22,7 @@ const SESSION_ROW = {
 // that the router then hands to `RouteError` is what the reload depends on.
 test('a tab from before a release opens a session after one reload', async ({ page }) => {
   await stubRelay(page);
-  await page.route('**/proxy/*/api/sessions', (route) => route.fulfill(json([SESSION_ROW])));
-  await page.routeWebSocket(/\/relay\/ws\/events\//, (ws) => {
-    ws.send(JSON.stringify({ type: 'sessions.changed', payload: { sessions: [SESSION_ROW] } }));
-  });
-  await page.routeWebSocket(/\/relay\/ws\/session\//, () => undefined);
+  await FakeAgent.start(page, { sessions: [SESSION_ROW] });
   await page.goto('/login');
   await signIn(page);
   const row = page.getByText('Release check').first();

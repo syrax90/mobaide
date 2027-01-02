@@ -1618,6 +1618,11 @@ absolute path in $Script:Prefix\mobaide_agent\.env and restart:
         Write-Info "Pi not detected; leaving MOBAIDE_PI_BIN unset (set it in $Script:Prefix\mobaide_agent\.env if you use Pi)."
     }
 
+    # An agent that was removed from its account waits for a person at the
+    # computer before it pairs again (mobaide.agent.unlink).
+    $unlinkedMarker = Join-Path (Join-Path $Script:Prefix "run") "unlinked"
+    Remove-Item -LiteralPath $unlinkedMarker -Force -ErrorAction SilentlyContinue
+
     $envFile = Join-Path (Join-Path $Script:Prefix "mobaide_agent") ".env"
     $envExists = Test-Path -LiteralPath $envFile
 
@@ -2155,13 +2160,28 @@ function Write-Completion {
     Write-Host "  Task:    $Script:ServiceName (Running as $env:USERNAME)"
     Write-Host ""
     Write-Host "  Re-render QR:  $Command show-qr"
+    Write-Host "  Add a device:  $Command devices add"
     Write-Host "  Re-pair:       $Command re-pair"
+    Write-Host "  Uninstall:     $Command uninstall  (as administrator)"
     Write-Host "  Restart:       Stop-ScheduledTask $Script:ServiceName; Start-ScheduledTask $Script:ServiceName"
     if ($Command -eq 'mobaide-agent') {
         Write-Host ""
         Write-Host "  Open a new terminal window to use mobaide-agent (PATH was updated for $env:USERNAME)."
     }
     Write-Host "============================================"
+}
+
+# A paired agent in strict mode with no enrolled device, as an update from a
+# version without the secure channel leaves it. The agent reports it, so the
+# rule lives in one place. Same role as warn_no_enrolled_device in install.sh.
+function Write-NoEnrolledDevice {
+    param($Health, $Command)
+    if (-not ($Health -and $Health.no_device_can_connect)) { return }
+    Write-Host ""
+    Write-Warn "No device can connect to this computer: no phone or browser is enrolled."
+    Write-Warn "Run: $Command devices add"
+    Write-Warn "Then scan the code with the Mobaide app. If it cannot scan, copy the link"
+    Write-Warn "and paste it into the app."
 }
 
 function Main {
@@ -2233,6 +2253,7 @@ function Main {
     Show-PairingQrFromService -Prefix $Script:Prefix -Cli $cli -Health $health
 
     Write-Completion -Version $version -Command $cli.Command
+    Write-NoEnrolledDevice -Health $health -Command $cli.Command
 }
 
 # Under `irm | iex` this script runs inside the caller's PowerShell, so the

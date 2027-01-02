@@ -7,7 +7,6 @@ import { queryKeys } from '../../lib/queryKeys';
 import {
   PREVIEW_TEXT,
   isBrowserRefused,
-  isSecureFirst,
   previewStopErrorText,
 } from '../../previews/previewText';
 import type { PreviewsSettings } from '../../protocol/dto/agentSettings';
@@ -69,13 +68,10 @@ export function PreviewsSetting({
   agentId,
   agentName,
   status,
-  encrypted,
 }: {
   agentId: string;
   agentName: string;
   status: PreviewsSettings;
-  /** This device is encrypted: an old "secure this computer first" is over. */
-  encrypted: boolean;
 }) {
   const save = usePreviewsAllowedSetting(agentId);
   const strictOptIn = usePreviewsStrictCapability(agentId).data === true;
@@ -85,9 +81,9 @@ export function PreviewsSetting({
   const phoneOnly = strictOptIn && strict && !status.allowed;
   let error: string | null = null;
   if (save.isError) {
-    if (isSecureFirst(save.error)) error = encrypted ? null : PREVIEW_TEXT.secureFirstSetting;
-    else if (isBrowserRefused(save.error)) error = PREVIEW_TEXT.strictOptIn;
-    else error = PREVIEW_TEXT.allowSaveFailed(agentName);
+    error = isBrowserRefused(save.error)
+      ? PREVIEW_TEXT.strictOptIn
+      : PREVIEW_TEXT.allowSaveFailed(agentName);
   }
   return (
     <AgentSettingsSection title={PREVIEW_TEXT.settingTitle}>
@@ -111,14 +107,14 @@ export function PreviewsSetting({
               {error}
             </p>
           )}
-          <OpenPreviews agentId={agentId} encrypted={encrypted} />
+          <OpenPreviews agentId={agentId} />
         </>
       )}
     </AgentSettingsSection>
   );
 }
 
-function OpenPreviews({ agentId, encrypted }: { agentId: string; encrypted: boolean }) {
+function OpenPreviews({ agentId }: { agentId: string }) {
   const titleId = useId();
   const previews = usePreviews(agentId, null, true);
   // Cached rows can be older than the session of a preview.
@@ -152,13 +148,7 @@ function OpenPreviews({ agentId, encrypted }: { agentId: string; encrypted: bool
   }
   // The preview can be gone although its Stop failed, such as when the answer was lost.
   const stopFailed = stop.isError && grants.some((grant) => grant.id === stop.variables.id);
-  const stopError = !stopFailed
-    ? null
-    : isSecureFirst(stop.error)
-      ? encrypted
-        ? null
-        : PREVIEW_TEXT.secureFirstSetting
-      : previewStopErrorText(stop.error, stop.variables.port);
+  const stopError = stopFailed ? previewStopErrorText(stop.error, stop.variables.port) : null;
   return (
     <div className="agent-settings-group" role="group" aria-labelledby={titleId}>
       <p className="agent-settings-group-title" id={titleId}>

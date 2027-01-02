@@ -219,28 +219,6 @@ class ShortcutsRepositoryTest {
         )
     }
 
-    @Test
-    fun purgeKind_removesEveryShortcutOfThatKind_keepingOthers() = runTest {
-        // Client half of the server-side cascade on `custom_type.deleted`:
-        // the type's shortcuts are soft-deleted server-side without
-        // per-shortcut events, so the cache purges by kind locally.
-        val (repo, api) = newFixture()
-        coEvery { api.listShortcuts(any()) } returns listOf(
-            shortcut("s-1", kind = "claude"),
-            shortcut("s-2", kind = "custom_ab12cd34ef56"),
-            shortcut("s-3", kind = "custom_ab12cd34ef56"),
-            shortcut("s-4", kind = "codex"),
-        )
-        repo.refreshShortcuts()
-
-        repo.purgeKind("custom_ab12cd34ef56")
-
-        assertEquals(
-            listOf("s-1", "s-4"),
-            repo.observeShortcuts().value.map { it.shortcut_id },
-        )
-    }
-
     // ---- Account-generation owner guard -------------------------------------
 
     @Test

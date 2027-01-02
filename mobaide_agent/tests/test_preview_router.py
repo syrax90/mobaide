@@ -227,11 +227,12 @@ async def agent(
     """A compatible-mode agent whose previews read its secure channel state
     and its settings file."""
     state = load_secure_channel_state(tmp_path)
+    state.settings.set_strict_mode(False)
     previews = PreviewService(
         agent_port=AGENT_PORT,
         allowed=PreviewPermission(settings_file).allowed,
         strict_mode=lambda: state.settings.strict_mode,
-        enrolled_devices=lambda: bool(state.devices.all()),
+        enrolled_devices=state.devices.keys,
     )
     mock_app_state.previews = previews
     mock_app_state.agent_settings = _settings(settings_file, previews)

@@ -55,7 +55,8 @@ final class SessionsPanelModelTests: XCTestCase {
             authStates: { AsyncStream { $0.finish() } },
             isAuthenticated: { true },
             relayServerURL: { "https://relay.example.com" },
-            mintToken: { _ in "minted" }
+            mintToken: { _ in "minted" },
+            secure: HTTPBackedAgentChannel(client: HTTPClient())
         )
         let workspaceOrderSaves = WorkspaceOrderSaves(
             workspacesRepository: workspacesRepository,

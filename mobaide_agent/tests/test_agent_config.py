@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from mobaide.agent import install_paths
 from mobaide.agent._env_writer import parse_env_file
 from mobaide.agent.config import AgentConfig, migrate_stored_host
 
@@ -51,6 +52,9 @@ _ENV_VARS = (
 def _clean_env(monkeypatch):
     for var in _ENV_VARS:
         monkeypatch.delenv(var, raising=False)
+    # The real probe writes a file into the OS-wide install folder, which can
+    # hold the agent that is installed on the developer's computer.
+    monkeypatch.setattr(install_paths, "_is_writable_dir", lambda _path: False)
 
 
 _ = _clean_env  # silence pyright "not accessed" hint

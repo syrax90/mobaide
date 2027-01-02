@@ -31,6 +31,8 @@ import {
 
 interface GitChangesListProps {
   status: SessionGitStatus | undefined;
+  /** The secure channel keeps this browser out: the panel says why, so no error shows. */
+  blocked: boolean;
   error: unknown;
   selectedKey: string | null;
   onSelect: (row: ChangesRow) => void;
@@ -61,6 +63,7 @@ interface GitChangesListProps {
  */
 export function GitChangesList({
   status,
+  blocked,
   error,
   selectedKey,
   onSelect,
@@ -85,6 +88,7 @@ export function GitChangesList({
     );
   }
   if (status === undefined) {
+    if (blocked) return null;
     if (error !== undefined && error !== null) {
       return (
         <SessionGitState
@@ -124,7 +128,7 @@ export function GitChangesList({
       {status.repo !== undefined && status.repo !== null && (
         <RepoHeader status={status} onSync={onSync} />
       )}
-      {error !== undefined && error !== null && (
+      {!blocked && error !== undefined && error !== null && (
         <div className="git-changes-stale" role="alert">
           <span>{sessionGitErrorCopy(error)}</span>
           <button type="button" className="button" onClick={onRetry}>

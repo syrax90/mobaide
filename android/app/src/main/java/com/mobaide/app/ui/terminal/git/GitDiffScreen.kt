@@ -60,6 +60,8 @@ import com.mobaide.app.ui.common.pixel.PixelSnackbarHost
 import com.mobaide.app.ui.common.pixel.PixelTextButton
 import com.mobaide.app.ui.common.pixel.PixelTopBar
 import com.mobaide.app.ui.common.pixel.pixelChipBorder
+import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
+import com.mobaide.app.ui.securechannel.OnAccessRestored
 import com.mobaide.app.ui.theme.ChromeFontFamily
 import com.mobaide.app.ui.theme.MobaideTheme
 import com.mobaide.app.ui.theme.chromeCaps
@@ -81,10 +83,13 @@ fun gitDiffContextChipTag(lines: Int): String = "git_diff_context_$lines"
 fun GitDiffScreen(
     viewModel: GitDiffViewModel,
     onBack: () -> Unit,
+    connectionNotice: @Composable () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val stageAction by viewModel.stageAction.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val blocked = LocalSecureChannelBlock.current != null
+    OnAccessRestored(viewModel::refresh)
 
     DisposableEffect(viewModel) {
         viewModel.holdWatch()
@@ -121,7 +126,7 @@ fun GitDiffScreen(
                     stageAction?.let { action ->
                         PixelTextButton(
                             onClick = viewModel::runStageAction,
-                            enabled = !action.busy && state is GitDiffUiState.Ready,
+                            enabled = !blocked && !action.busy && state is GitDiffUiState.Ready,
                             modifier = Modifier.testTag(GIT_DIFF_STAGE_ACTION_TAG),
                         ) { Text(action.label) }
                     }
@@ -129,6 +134,10 @@ fun GitDiffScreen(
             )
         },
     ) { padding ->
+        if (blocked) {
+            Box(modifier = Modifier.padding(padding)) { connectionNotice() }
+            return@PixelScaffold
+        }
         PullToRefreshBox(
             isRefreshing = (state as? GitDiffUiState.Ready)?.refreshing == true,
             onRefresh = viewModel::refresh,

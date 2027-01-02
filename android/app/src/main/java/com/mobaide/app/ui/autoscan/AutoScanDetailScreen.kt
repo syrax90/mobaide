@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.FloatingActionButtonDefaults
 import com.mobaide.app.ui.common.pixel.PixelStatusDot
 import com.mobaide.app.ui.common.pixel.hardShadow
+import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
 import com.mobaide.app.ui.theme.TerminalBackground
 import com.mobaide.app.ui.theme.TerminalForeground
 import com.mobaide.app.ui.theme.pixel
@@ -66,6 +67,7 @@ fun AutoScanDetailScreen(
     workspaceName: String,
     onBack: () -> Unit,
     viewModel: AutoScanDetailViewModel,
+    connectionNotice: @Composable () -> Unit = {},
 ) {
     val ui by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -89,6 +91,11 @@ fun AutoScanDetailScreen(
             )
         },
     ) { padding ->
+        // A blocked computer sends no scan: its notice is the whole screen.
+        if (LocalSecureChannelBlock.current != null) {
+            Box(modifier = Modifier.padding(padding)) { connectionNotice() }
+            return@PixelScaffold
+        }
         Column(
             modifier = Modifier.fillMaxSize().padding(padding),
         ) {

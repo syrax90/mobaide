@@ -13,7 +13,7 @@ migration:
   parses ``schtasks.exe /Query /FO LIST /V`` for ``Status: Ready``.
 
 The dispatcher is reachable from the pairing CLI verbs (``pair-qr --wait``,
-``pair``, ``re-pair``) so a silent regression here strands
+``re-pair``) so a silent regression here strands
 post-pair restarts for every Windows operator. The tests stub
 ``_run_with_timeout`` at the module level (the workspace's existing pattern
 for testing subprocess-backed CLI helpers — see ``test_main.py``) so the
@@ -703,3 +703,31 @@ class _DummyCompleted:
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
+
+
+class TestStopWindowsAgent:
+    """``mobaide-agent uninstall`` stops the agent before it deletes the files
+    that the running agent locks."""
+
+    def test_ends_the_task_and_stops_what_is_left_of_the_install(
+        self, monkeypatch, fake_processes, tmp_path
+    ) -> None:
+        _silence_waits(monkeypatch)
+        calls = _install_run_with_timeout_recorder(monkeypatch, lambda _cmd: (0, "", ""))
+        fake_processes.leftover = [41]
+
+        assert _main._stop_windows_agent(tmp_path) is True
+
+        assert calls == [["schtasks.exe", "/End", "/TN", "MobaideAgent"]]
+        assert fake_processes.events[-1] == ("terminate", [41])
+
+    def test_leaves_the_agent_alone_from_inside_one_of_its_sessions(
+        self, monkeypatch, fake_processes, tmp_path
+    ) -> None:
+        calls = _install_run_with_timeout_recorder(monkeypatch, lambda _cmd: (0, "", ""))
+        fake_processes.inside = True
+
+        assert _main._stop_windows_agent(tmp_path) is False
+
+        assert calls == []
+        assert [event[0] for event in fake_processes.events] == ["inside"]

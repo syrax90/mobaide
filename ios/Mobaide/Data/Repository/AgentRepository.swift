@@ -4,13 +4,12 @@ import Foundation
 /// cache is the merge of REST refreshes and `agent.status_changed` pushes that
 /// `UserEventBus` routes here through `AgentStatusApplying`; whichever source
 /// flips an agent online first is what the pairing watcher observes. Mutations
-/// call the central server; create/delete/claim reconcile with a full refresh.
+/// call the central server; delete/claim reconcile with a full refresh.
 @MainActor
 final class AgentRepository: AgentStatusApplying {
     private let centralAPI: CentralAPI
     private let userIdentityStore: UserIdentityStore
     private let broadcaster = Broadcaster<[AgentSummaryResponse]>.stateFlow()
-    private let listReadBroadcaster = Broadcaster<Bool>.stateFlow()
 
     private(set) var currentAgents: [AgentSummaryResponse] = []
     /// Bumped on each order save: a save that a later drop replaced neither
@@ -27,18 +26,10 @@ final class AgentRepository: AgentStatusApplying {
         self.centralAPI = centralAPI
         self.userIdentityStore = userIdentityStore
         broadcaster.emit([])
-        listReadBroadcaster.emit(false)
     }
 
     func agents() -> AsyncStream<[AgentSummaryResponse]> {
         broadcaster.subscribe()
-    }
-
-    /// True once `GET /api/agents` of the signed-in account answered, also
-    /// with an error or with no agents; false again after `clear()`. Unlike
-    /// the empty first value of `agents()`, it tells "not read" from "no agents".
-    func listReads() -> AsyncStream<Bool> {
-        listReadBroadcaster.subscribe()
     }
 
     private func setAgents(_ list: [AgentSummaryResponse]) {
@@ -53,27 +44,17 @@ final class AgentRepository: AgentStatusApplying {
         // a response for the previous account must not repopulate the cache
         // after sign-out or an account switch cleared it.
         let requestUserId = userIdentityStore.getUserId()
-        let list: [AgentSummaryResponse]
-        do {
-            list = try await centralAPI.listAgents(userToken: try userToken())
-        } catch {
-            if requestUserId != nil, userIdentityStore.getUserId() == requestUserId, !Task.isCancelled {
-                listReadBroadcaster.emit(true)
-            }
-            throw error
-        }
+        let list = try await centralAPI.listAgents(userToken: try userToken())
         guard userIdentityStore.getUserId() == requestUserId else { return }
         // An agent whose ID is not valid is not shown: nothing may pin it,
         // connect to it or call it.
         let agents = list.filter { WireID.isValidAgentId($0.agent_id) }
         setAgents(agents)
         savedOrder = agents.map(\.agent_id)
-        listReadBroadcaster.emit(true)
     }
 
     func clear() async {
         setAgents([])
-        listReadBroadcaster.emit(false)
     }
 
     /// `agent_order.updated` from the server. Skipped while this device saves an
@@ -184,26 +165,8 @@ final class AgentRepository: AgentStatusApplying {
         }
     }
 
-    @discardableResult
-    func createAgent(name: String) async throws -> CreateAgentResponse {
-        let response = try await centralAPI.createAgent(userToken: try userToken(), name: name)
-        // Best-effort: a failed list refresh must never discard the one-time
-        // token in `response` (the bus/next refresh reconciles the list).
-        try? await refreshAgents()
-        return response
-    }
-
-    /// Rotates the agent's credentials only; the list row is unchanged, so no
-    /// refresh (Android parity).
-    @discardableResult
-    func reregisterAgent(agentId: String) async throws -> ReRegisterAgentResponse {
-        try await centralAPI.reregisterAgent(userToken: try userToken(), agentId: agentId)
-    }
-
-    /// With `uninstall`, the agent also deletes itself from its host — at once
-    /// when online, otherwise on its next connect within 30 days.
-    func deleteAgent(agentId: String, uninstall: Bool = false) async throws {
-        try await centralAPI.deleteAgent(userToken: try userToken(), agentId: agentId, uninstall: uninstall)
+    func deleteAgent(agentId: String) async throws {
+        try await centralAPI.deleteAgent(userToken: try userToken(), agentId: agentId)
         // Remove the row locally first: a failed best-effort refresh must not
         // leave a stale, tappable row that would connect to a deleted agent
         // (there is no agent.deleted user event to self-heal the list).
@@ -219,40 +182,6 @@ final class AgentRepository: AgentStatusApplying {
         // watcher refreshes again, so a failed refresh must not fail the claim.
         try? await refreshAgents()
         return response
-    }
-
-    /// Mint a short pairing code to retype on the machine being paired.
-    ///
-    /// The reverse of `claimAgentByPairing`: nothing has to be copied *off* the
-    /// agent host, which is what makes it work where a camera cannot reach.
-    func mintDeviceCode() async throws -> DeviceCodeMintResponse {
-        try await centralAPI.mintDeviceCode(userToken: try userToken())
-    }
-
-    func deviceCodeStatus(requestId: String) async throws -> DeviceCodeStatusResponse {
-        try await centralAPI.getDeviceCodeStatus(userToken: try userToken(), requestId: requestId)
-    }
-
-    /// Approve a redeemed code; refreshes the agent list like a QR claim does.
-    @discardableResult
-    func confirmDeviceCode(
-        requestId: String,
-        request: DeviceCodeConfirmRequest
-    ) async throws -> PairingClaimResponse {
-        let response = try await centralAPI.confirmDeviceCode(
-            userToken: try userToken(),
-            requestId: requestId,
-            request: request
-        )
-        try Self.checkAgentId(response.agent_id)
-        // Best-effort for the same reason as the QR claim: the pairing already
-        // succeeded server-side and the watcher refreshes again.
-        try? await refreshAgents()
-        return response
-    }
-
-    func cancelDeviceCode(requestId: String) async throws {
-        try await centralAPI.cancelDeviceCode(userToken: try userToken(), requestId: requestId)
     }
 
     func trustPin() async throws -> TrustPinResponse {

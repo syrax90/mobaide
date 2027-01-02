@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { FakeAgent } from './fakeAgent';
 import { signIn, stubRelay } from './fixtures';
 
 /**
@@ -38,6 +39,7 @@ async function stubNotifications(page: Page): Promise<() => Promise<number>> {
 test('settings never prompts for notification permission on load', async ({ page }) => {
   const requests = await stubNotifications(page);
   await stubRelay(page);
+  await FakeAgent.start(page);
 
   await page.goto('/login');
   await signIn(page);

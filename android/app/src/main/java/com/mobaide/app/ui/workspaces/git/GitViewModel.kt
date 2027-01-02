@@ -103,6 +103,12 @@ class GitViewModel @Inject constructor(
         viewModelScope.launch { reload() }
     }
 
+    /** Everything that the screen reads at its start: the computer refused it while it was blocked. */
+    fun reloadAll() {
+        refresh()
+        viewModelScope.launch { loadCapabilities() }
+    }
+
     private suspend fun reload() {
         _uiState.update { it.copy(isLoading = true, errorMessage = null) }
         try {

@@ -79,6 +79,7 @@ struct WorkspacesChangedPayload: Codable, Equatable, Sendable {
 struct AgentStatusChangedPayload: Codable, Equatable, Sendable {
     let agent_id: String
     let online: Bool
+    /// Absent: the cached value stays.
     var agent_protocol_version: Int? = nil
     /// Absent: the cached value stays.
     var strict_mode: Bool? = nil

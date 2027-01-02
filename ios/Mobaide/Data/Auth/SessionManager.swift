@@ -257,7 +257,7 @@ actor SessionManager {
     func logoutDeletedAccount(userId: String?) {
         userLogout()
         // After the identity is gone, so no connection can read "no pinned
-        // key" for a signed-in account and pick a plaintext route.
+        // key" for a signed-in account.
         if let userId { secureChannelKeys?.deleteAccount(userId: userId) }
     }
 

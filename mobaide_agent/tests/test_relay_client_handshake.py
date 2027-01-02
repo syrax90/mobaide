@@ -51,7 +51,10 @@ class TestAuthenticateExtensions:
         assert sent["type"] == "auth"
         assert sent["protocol_version"] == PROTOCOL_VERSION
         assert sent["agent_version"] == __version__
-        assert sent["capabilities"] == {"custom_agent_types": True, "preview": True}
+        # Without a settings object the agent is strict, and it says so.
+        assert sent["capabilities"] == {
+            "custom_agent_types": True, "preview": True, "strict_mode": True,
+        }
 
     async def test_auth_ok_persists_manifest_pointer(self, client):
         body = {
@@ -256,6 +259,21 @@ class TestManifestDispatchRunsAside:
 
 
 class TestUnknownControlTelemetry:
+    @pytest.fixture
+    def client(
+        self, relay_config, mock_session_manager, mock_event_bus,
+        mock_broadcaster, mock_app_state, compatible_settings,
+    ):
+        """Strict mode refuses a type it does not know before it is counted."""
+        return RelayClient(
+            config=relay_config,
+            session_manager=mock_session_manager,
+            event_bus=mock_event_bus,
+            broadcaster=mock_broadcaster,
+            app_state=mock_app_state,
+            secure_settings=compatible_settings,
+        )
+
     async def test_unknown_type_increments_counter(self, client):
         ws = AsyncMock()
         # Two distinct unknown types — counter should reflect both.

@@ -1374,6 +1374,11 @@ export interface components {
              * @default false
              */
             supports_uninstall: boolean;
+            /**
+             * Supports Uninstall Order
+             * @default false
+             */
+            supports_uninstall_order: boolean;
         };
         /**
          * AppleAuthRequest
@@ -2023,7 +2028,8 @@ export interface components {
          * PairingInitiateResponse
          * @description Server's reply to ``POST /api/pairing/initiate``.
          *
-         *     ``qr_payload`` is the canonical ``MOBA1|...`` text the agent renders.
+         *     ``qr_payload`` is the ``MOBA1|...`` text from which the agent makes the
+         *     ``MOBA2|...`` code that it shows.
          *     ``trust_key_fp`` is the SHA-256 fingerprint of the server's manifest
          *     signing public key — the agent cross-checks this against its own
          *     pinned key before trusting the flow. The pairing WS URL is *not*
@@ -2484,7 +2490,7 @@ export interface operations {
     delete_agent_api_agents__agent_id__delete: {
         parameters: {
             query?: {
-                /** @description Also make the agent uninstall itself from its host: at once when online, otherwise on its next connect within 30 days. */
+                /** @description Only for an agent of protocol version 8: also make the agent uninstall itself from its host, at once when online, otherwise on its next connect within 30 days. A newer agent only leaves the account, with or without this option. */
                 uninstall?: boolean;
             };
             header?: never;

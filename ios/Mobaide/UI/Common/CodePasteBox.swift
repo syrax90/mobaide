@@ -6,6 +6,7 @@ import SwiftUI
 /// is used, because a code holds a secret.
 struct CodePasteBox: View {
     let onSubmit: (String) -> Void
+    var takesFocus = false
 
     @State private var text = ""
     @FocusState private var focused: Bool
@@ -41,6 +42,9 @@ struct CodePasteBox: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(colors.surface)
+        .onAppear {
+            if takesFocus { focused = true }
+        }
     }
 
     private func submit() {

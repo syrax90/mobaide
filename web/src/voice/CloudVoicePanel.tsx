@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { PRIVACY_POLICY_URL } from '../routes/settings/supportLinks';
 import { CLOUD_VOICE_STATE, type CloudVoice } from '../protocol/dto/cloudVoice';
-import { hasDailyLimit } from './cloudVoiceCopy';
+import { CLOUD_VOICE_RETENTION, hasDailyLimit } from './cloudVoiceCopy';
 import { VoiceSessionToggles } from './VoiceSessionToggles';
 import { formatAllowance, formatUsage, resetTimeLabel } from './voiceEngine';
 
@@ -145,8 +145,7 @@ export function CloudVoicePanel({
             </div>
           </dl>
           <p className="page-note">
-            Recordings go to Mobaide&rsquo;s speech service over an encrypted connection and
-            are not kept. The text is kept for a short time to prevent abuse.{' '}
+            {CLOUD_VOICE_RETENTION}{' '}
             <a href={PRIVACY_POLICY_URL} target="_blank" rel="noreferrer">
               Privacy policy
             </a>

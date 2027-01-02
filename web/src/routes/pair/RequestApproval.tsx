@@ -65,7 +65,7 @@ function keysMessage(reason: KeysUnavailable): string {
     case 'browserUnsupported':
       return ENCRYPTION_COPY.updateBrowser;
     case 'keysUnreadable':
-      return ENCRYPTION_COPY.keysUnreadable;
+      return `${ENCRYPTION_COPY.keysUnreadable} ${ENCRYPTION_COPY.keysUnreadableDetailWeb}`;
   }
 }
 

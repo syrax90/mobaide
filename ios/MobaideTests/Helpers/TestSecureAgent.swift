@@ -46,11 +46,12 @@ struct TestSecureAgent {
 extension TestSecureAgent {
     /// Serves one `requests` connection: the handshake, the open answer
     /// `{"ok":true}`, then for each request the status and body that
-    /// `answer` gives.
+    /// `answer` gives. `onOpen` gets the open request of the device.
     func serveRequests(
         on socket: FakeWebSocketConnection,
         agentId: String,
-        answer: (_ request: [String: Any]) throws -> (status: Int, body: Any)
+        onOpen: @Sendable (_ request: [String: Any]) -> Void = { _ in },
+        answer: @Sendable (_ request: [String: Any]) throws -> (status: Int, body: Any)
     ) async throws {
         socket.emit(.opened)
         try await Self.until { socket.sentBinaries.count >= 1 }
@@ -60,7 +61,10 @@ extension TestSecureAgent {
         )
         socket.emit(.binary(accepted.message2))
         try await Self.until { socket.sentBinaries.count >= 2 }
-        _ = try accepted.channel.open(socket.sentBinaries[1])
+        if let open = try accepted.channel.open(socket.sentBinaries[1]),
+           let request = try JSONSerialization.jsonObject(with: open) as? [String: Any] {
+            onOpen(request)
+        }
         socket.emit(.binary(try accepted.channel.seal(Data(#"{"ok":true}"#.utf8))[0]))
         var read = 2
         while true {

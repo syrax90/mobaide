@@ -16,6 +16,7 @@ import com.mobaide.app.data.repository.SwitchDestination
 import com.mobaide.app.data.securechannel.SecureChannelEnrolment
 import com.mobaide.app.data.securechannel.SecureChannelManager
 import com.mobaide.app.data.securechannel.SecureChannelSnapshot
+import com.mobaide.app.data.securechannel.SecureOrders
 import com.mobaide.app.data.security.TrustKeyPinning
 import com.mobaide.app.testing.MainDispatcherRule
 import io.mockk.Runs
@@ -66,8 +67,7 @@ class AgentListViewModelSwitchTest {
         private val deviceIdentityStore: DeviceIdentityStore,
     ) {
         fun buildVm(): AgentListViewModel = AgentListViewModel(
-            agentRepository, tokenStore,
-            sessionManager, agentEventBus, deviceIdentityStore,
+            agentRepository, tokenStore, deviceIdentityStore,
             mockk<TrustKeyPinning>(relaxed = true),
             coordinator,
             mockk<SecureChannelManager>(relaxed = true).also {
@@ -75,6 +75,7 @@ class AgentListViewModelSwitchTest {
             },
             mockk<SecureChannelEnrolment>(relaxed = true),
             mockk<DeviceRepository>(relaxed = true),
+            AgentRemovals(agentRepository, tokenStore, sessionManager, agentEventBus, mockk<SecureOrders>()),
         )
     }
 

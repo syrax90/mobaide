@@ -1,6 +1,11 @@
 import { useId } from 'react';
 import { VOICE_ENGINE, type VoiceEngine } from '../protocol/dto/cloudVoice';
-import { CLOUD_VOICE_NAME, LOCAL_VOICE_NAME } from './cloudVoiceCopy';
+import {
+  CLOUD_VOICE_ENCRYPTION_NOTE,
+  CLOUD_VOICE_NAME,
+  LOCAL_VOICE_ENCRYPTION_NOTE,
+  LOCAL_VOICE_NAME,
+} from './cloudVoiceCopy';
 import { useVoiceEngineChoice } from './useCloudVoice';
 import type { VoiceRoute } from './voiceEngine';
 
@@ -56,6 +61,9 @@ export function VoiceEngineSetting({ agentId, route, localBlocker }: VoiceEngine
         {/* A choice that cannot be made says why, as its card in the chooser does. */}
         {localDisabled && <span className="voice-engine-card-note">{localBlocker}</span>}
       </div>
+      <p className="page-note">
+        {CLOUD_VOICE_ENCRYPTION_NOTE} {LOCAL_VOICE_ENCRYPTION_NOTE}
+      </p>
       {choice.isError && (
         <p className="voice-error" role="alert">
           Couldn&rsquo;t save this setting. Check the connection and try again.

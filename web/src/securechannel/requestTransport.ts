@@ -1,8 +1,9 @@
 /**
- * The transport of the typed agent API client. For an agent with a pinned key
- * it answers each call from the request channel, as a `Response` with the same
- * status and JSON body as the proxy route gives. For an agent with no pinned
- * key it is the plain `fetch` to that route.
+ * The transport of the typed agent API client. It answers each call from the
+ * request channel, as a `Response` with the status and the JSON body of the
+ * agent. For an agent with no pinned key nothing goes out: the answer is a
+ * `503` with the reason. The `/proxy/{agent_id}/…` URL of a call is only its
+ * address inside this client.
  */
 import { clearAgentToken, ensureAgentToken } from '../auth/agentTokens';
 import { agentApiPath } from '../protocol/ids';
@@ -25,15 +26,7 @@ import {
   resolveAgentSecurity,
   setApprovalTicketCarrier,
 } from './runtime';
-import { BLOCKED_DETAIL, STRICT_REQUIRED_DETAIL } from './refusals';
-import {
-  SECURE_CHANNEL_REQUIRED_DETAIL,
-  claimPlaintextTry,
-  notePlaintextAnswer,
-  noteStrictRefusal,
-  strictHintHolds,
-  waitForStrictHints,
-} from './strictMode';
+import { BLOCKED_DETAIL } from './refusals';
 import { Purpose } from './secureChannel';
 import { wrapSecureSocket } from './secureConnect';
 import { PURPOSE_NAME } from './secureSocket';
@@ -45,9 +38,6 @@ export { BLOCKED_DETAIL };
 
 /** The request is not exactly a call to this agent's API: nothing is sent. */
 export const ROUTE_REFUSED_DETAIL = 'The request is not a valid agent API call.';
-
-/** An order went to an agent that this device has no pinned key for: it never goes out. */
-export const NOT_PINNED_DETAIL = 'This computer is not encrypted on this device.';
 
 /** The relay was not reached: the order got no answer. */
 export const UNREACHABLE_DETAIL = 'Could not reach the server.';
@@ -75,9 +65,6 @@ async function openRequestSocket(
   if (security.mode === 'blocked') {
     return { kind: 'unavailable', detail: BLOCKED_DETAIL[security.reason] };
   }
-  // The pin went away after the call chose this channel. The call fails; the
-  // next one takes the proxy route.
-  if (security.mode === 'plaintext') return { kind: 'unavailable', detail: AGENT_OFFLINE_DETAIL };
   const token = await ensureAgentToken(agentId);
   if (token === null) return { kind: 'unavailable', detail: AGENT_OFFLINE_DETAIL };
   const raw = socketFactory(
@@ -233,60 +220,15 @@ function jsonResponse(status: number, body: unknown): Response {
   });
 }
 
-async function isSecureChannelRequired(response: Response): Promise<boolean> {
-  try {
-    const body: unknown = await response.clone().json();
-    return (
-      typeof body === 'object' &&
-      body !== null &&
-      (body as { detail?: unknown }).detail === SECURE_CHANNEL_REQUIRED_DETAIL
-    );
-  } catch {
-    return false;
-  }
-}
-
-/**
- * The proxy route, for an agent with no pinned key. An agent in strict mode
- * gets one try in 30 s; the calls between get the same `403` from this client.
- * All carry the user text: the relay's code is read here, before the body is
- * replaced.
- */
-async function plaintextCall(agentId: string, request: Request): Promise<Response> {
-  if (claimPlaintextTry(agentId) > 0) {
-    return jsonResponse(403, { detail: STRICT_REQUIRED_DETAIL });
-  }
-  const response = await globalThis.fetch(request);
-  if (response.status === 403) {
-    if (await isSecureChannelRequired(response)) {
-      noteStrictRefusal(agentId);
-      return jsonResponse(403, { detail: STRICT_REQUIRED_DETAIL });
-    }
-  } else if (response.ok) {
-    notePlaintextAnswer(agentId);
-  }
-  return response;
-}
-
 /**
  * The agent ID is a value from the caller. The URL is only checked against
  * it: a request that is not exactly `/proxy/{agentId}/api/…` is refused here
- * with `503`, before the choice between the two routes, so it can never
- * reach the plaintext route by a path that this code did not understand.
+ * with `503`.
  */
 export async function secureAgentTransport(agentId: string, request: Request): Promise<Response> {
   const path = agentApiPath(request.url, agentId);
   if (path === null) return jsonResponse(503, { detail: ROUTE_REFUSED_DETAIL });
-  let security = await resolveAgentSecurity(agentId);
-  // A pin that came during the wait for the agent list takes the secure route.
-  if (security.mode === 'plaintext' && (await waitForStrictHints())) {
-    security = await resolveAgentSecurity(agentId);
-  }
-  if (security.mode === 'plaintext') {
-    // While the agent list says strict mode, no call goes out.
-    if (strictHintHolds(agentId)) return jsonResponse(403, { detail: STRICT_REQUIRED_DETAIL });
-    return plaintextCall(agentId, request);
-  }
+  const security = await resolveAgentSecurity(agentId);
   if (security.mode === 'blocked') {
     return jsonResponse(503, { detail: BLOCKED_DETAIL[security.reason] });
   }
@@ -296,10 +238,10 @@ export async function secureAgentTransport(agentId: string, request: Request): P
 
 /**
  * A call that exists only on the request channel: the device list and the
- * orders of PROTOCOL.md "Secure channel device management". It never takes
- * the proxy route. An agent with no pinned key, or keys that cannot be used,
- * get nothing, and the answer is a `503` with the reason. A relay that was not
- * reached is a `503` too: the order got no answer.
+ * orders of PROTOCOL.md "Secure channel device management". An agent with no
+ * pinned key, or keys that cannot be used, get nothing, and the answer is a
+ * `503` with the reason. A relay that was not reached is a `503` too: the
+ * order got no answer.
  */
 export async function sendAgentRequest(
   agentId: string,
@@ -312,7 +254,6 @@ export async function sendAgentRequest(
   if (security.mode === 'blocked') {
     return { status: 503, body: { detail: BLOCKED_DETAIL[security.reason] } };
   }
-  if (security.mode === 'plaintext') return { status: 503, body: { detail: NOT_PINNED_DETAIL } };
   try {
     return await requestChannelFor(agentId).request(request);
   } catch (error) {

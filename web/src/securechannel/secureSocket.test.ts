@@ -270,6 +270,22 @@ describe('SecureSocket refusals and faults', () => {
     expect(h.opened()).toBe(0);
   });
 
+  it.each(['{"ok":1}', '{"error":"open_refused"}'])(
+    'closes with 4021 for the open result %s, which has no boolean ok',
+    async (result) => {
+      const h = await harness();
+      await h.handshake();
+
+      await h.fromAgent(result);
+      await until(() => expect(h.closes).toHaveLength(1));
+
+      expect(h.closes[0]?.code).toBe(4021);
+      expect(h.outcomes).toEqual([{ kind: 'handshakeDone' }]);
+      expect(h.opened()).toBe(0);
+      expect(h.raw.clientCloses).toEqual([4021]);
+    },
+  );
+
   it('fails the handshake when the answer does not prove the agent key', async () => {
     const h = await harness();
     await h.start();

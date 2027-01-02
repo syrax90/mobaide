@@ -1,9 +1,8 @@
 """The relay dispatch of the custom agent types that the computer keeps
 (PROTOCOL.md "Custom agent types on the agent"): the proxy routes, and which
-command a ``custom_<id>`` session gets on the proxy and the legacy control path."""
+command a ``custom_<id>`` session gets."""
 from __future__ import annotations
 
-import asyncio
 import json
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -16,7 +15,6 @@ from mobaide.agent.events.bus import EventBus
 from mobaide.core.models import SessionConfig, SessionInfo, SessionState
 from mobaide.core.shell import build_custom_argv
 from mobaide.relay.client import RelayClient
-from mobaide.relay.envelope import decode
 from mobaide.secure_channel.state import load_secure_channel_state
 
 from tests.test_secure_handlers import _Agent, _relay_client, _Tunnel
@@ -38,7 +36,7 @@ def app_events() -> EventBus:
 @pytest.fixture
 def client(
     relay_config, mock_session_manager, mock_event_bus, mock_broadcaster,
-    mock_app_state, store, app_events,
+    mock_app_state, store, app_events, compatible_settings,
 ):
     mock_app_state.custom_agent_types = store
     mock_app_state.event_bus = app_events
@@ -48,6 +46,7 @@ def client(
         event_bus=mock_event_bus,
         broadcaster=mock_broadcaster,
         app_state=mock_app_state,
+        secure_settings=compatible_settings,
     )
 
 
@@ -175,46 +174,6 @@ class TestProxySessionCreate:
         answer = await _proxy(client, "POST", "/api/sessions", {"cli": UNKNOWN_KIND})
 
         assert answer == {"status": 404, "body": {"detail": NOT_FOUND}}
-        mock_session_manager.create_session.assert_not_awaited()
-
-
-async def _legacy_create(client: RelayClient, ctrl: dict) -> dict:
-    """Send a legacy ``create_session`` and return the agent's answer."""
-    ws = AsyncMock()
-    client._ws = ws
-    with patch.object(client, "_bridge_session"):
-        await client._handle_control(json.dumps({"type": "create_session", **ctrl}).encode(), ws)
-        await asyncio.gather(*client._session_create_tasks)
-    return json.loads(decode(ws.send.call_args[0][0])[2])
-
-
-class TestLegacySessionCreate:
-    async def test_the_computers_type_wins_over_the_relays_command(
-        self, client, store, mock_session_manager
-    ):
-        row = store.create("Local", "local-agent")
-        configs = _captured_create(mock_session_manager)
-
-        answer = await _legacy_create(client, {
-            "session_id": "s1",
-            "cli": f"custom_{row['id']}",
-            "resolved_command": "relay-cmd",
-            "resolved_name": "Relay",
-        })
-
-        assert answer["type"] == "session_created"
-        (config,) = configs
-        assert config.command == build_custom_argv("local-agent")
-        assert config.kind_label == "Local"
-
-    async def test_a_type_that_no_one_knows_fails_and_starts_nothing(
-        self, client, mock_session_manager
-    ):
-        mock_session_manager.create_session = AsyncMock()
-
-        answer = await _legacy_create(client, {"session_id": "s1", "cli": UNKNOWN_KIND})
-
-        assert answer == {"type": "session_create_failed", "session_id": "s1", "error": NOT_FOUND}
         mock_session_manager.create_session.assert_not_awaited()
 
 

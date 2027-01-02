@@ -453,6 +453,11 @@ class VoiceViewModel @Inject constructor(
         }.also { localProbe = it }
     }
 
+    /** The computer takes this device again: the probe that it refused runs once more. */
+    fun onAccessRestored() {
+        probeLocal()
+    }
+
     fun refreshStatus() {
         if (capabilityState.value.capability == null) return
         viewModelScope.launch { statusLoadFailed.value = runCatching { voiceRepository.refresh() }.isFailure }

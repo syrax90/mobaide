@@ -141,7 +141,7 @@ class AgentRepositoryClaimTest {
     fun claimAgentByPairing_survivesRefreshFailure_afterSuccessfulClaim() = runTest {
         // The claim has already landed server-side; a transient failure of
         // the follow-up list fetch must not turn a successful pairing into
-        // "Pairing failed" (iOS and confirmDeviceCode parity).
+        // "Pairing failed" (iOS parity).
         val (repo, api) = newFixture()
         val response = PairingClaimResponse(
             agent_id = "a-new", agent_friendly_name = "lab-host", ws_delivered = true,

@@ -271,14 +271,14 @@ class CentralApiTest {
     }
 
     @Test
-    fun deleteAgent_withUninstall_appendsUninstallQuery() = runTest {
+    fun deleteAgent_deletesTheAgent_andNeverAsksTheRelayToUninstall() = runTest {
         val (api, client) = newApi()
         val captured = stubCall(client) { req -> responseFor(req, 204, "") }
 
-        api.deleteAgent("tok-1", "a-1", uninstall = true)
+        api.deleteAgent("tok-1", "a-1")
 
         assertEquals("DELETE", captured.captured.method)
-        assertEquals("/api/agents/a-1", captured.captured.url.encodedPath)
-        assertEquals("true", captured.captured.url.queryParameter("uninstall"))
+        assertEquals("https://central.example.com/api/agents/a-1", captured.captured.url.toString())
+        assertEquals("Bearer tok-1", captured.captured.header("Authorization"))
     }
 }

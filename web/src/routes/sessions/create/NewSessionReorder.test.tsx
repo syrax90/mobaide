@@ -135,11 +135,6 @@ vi.mock('../../../api/agentCapabilities', async () => {
   return { fetchAgentCapabilities: () => Promise.resolve(info) };
 });
 
-vi.mock('../../../api/customAgentTypeRepository', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../api/customAgentTypeRepository')>();
-  return { ...actual, listCustomAgentTypes: () => Promise.resolve([]) };
-});
-
 // Before any persisted store is imported.
 stubLocalStorage();
 

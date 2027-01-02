@@ -23,6 +23,7 @@ actor SecureDeviceOrders {
     static let devicesPath = "/api/secure/devices"
     static let removePath = "/api/secure/devices/remove"
     static let settingsPath = "/api/secure/settings"
+    static let uninstallPath = "/api/secure/uninstall"
     /// A minted token is used until this long before it expires.
     private static let tokenLeeway: TimeInterval = 60
     private static let unknownExpiryLifetime: TimeInterval = 5 * 60
@@ -109,19 +110,25 @@ actor SecureDeviceOrders {
         return refuseBrowsers
     }
 
-    /// Strict mode on or off (PROTOCOL.md, "Secure channel strict mode"). Only
-    /// for an agent whose device list has the key `strict_mode`.
-    /// `refuseBrowsers` also refuses browsers in the same order. The agent's
-    /// answer: its settings after the change.
-    func setStrictMode(
-        agentId: String, _ on: Bool, refuseBrowsers: Bool = false
+    /// Turns strict mode on (PROTOCOL.md, "Secure channel strict mode"); no
+    /// order turns it off. Only for an agent whose device list has the key
+    /// `strict_mode`. `refuseBrowsers` also refuses browsers in the same
+    /// order. The agent's answer: its settings after the change.
+    func turnStrictModeOn(
+        agentId: String, refuseBrowsers: Bool = false
     ) async throws -> (strictMode: Bool, refuseBrowsers: Bool?) {
-        let body = SecureSettingsBody(refuse_browsers: refuseBrowsers ? true : nil, strict_mode: on)
+        let body = SecureSettingsBody(refuse_browsers: refuseBrowsers ? true : nil, strict_mode: true)
         let answer = try await putSettings(agentId: agentId, body)
         guard let strictMode = answer.strict_mode, !refuseBrowsers || answer.refuse_browsers != nil else {
             throw Self.settingMissing
         }
         return (strictMode, answer.refuse_browsers)
+    }
+
+    /// Orders the computer to uninstall Mobaide from itself. Not queued. An
+    /// answer other than `2xx` throws: the computer uninstalls nothing.
+    func uninstall(agentId: String) async throws {
+        _ = try checked(await call(agentId: agentId, method: "POST", path: Self.uninstallPath))
     }
 
     private static let settingMissing = APIError(code: -1, errorBody: "The computer did not confirm the setting.")

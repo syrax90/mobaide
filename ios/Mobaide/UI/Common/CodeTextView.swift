@@ -36,8 +36,16 @@ final class CodeTextBuffer {
     }
 
     fileprivate func attach(_ view: UITextView) {
+        stored = text
         self.view = view
         view.text = stored
+    }
+
+    /// The editor leaves the screen, and only its view holds the user's edits.
+    fileprivate func detach(_ view: UITextView) {
+        guard self.view === view else { return }
+        stored = view.text
+        self.view = nil
     }
 
     fileprivate func userEdited() {
@@ -83,9 +91,13 @@ struct CodeTextView: UIViewRepresentable {
         if view.textColor != textColor { view.textColor = textColor }
     }
 
+    static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {
+        coordinator.buffer.detach(view)
+    }
+
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
-        private let buffer: CodeTextBuffer
+        fileprivate let buffer: CodeTextBuffer
 
         init(buffer: CodeTextBuffer) {
             self.buffer = buffer

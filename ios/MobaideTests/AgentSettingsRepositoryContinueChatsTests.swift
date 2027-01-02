@@ -22,8 +22,9 @@ final class AgentSettingsRepositoryContinueChatsTests: XCTestCase {
         let agentAPI = AgentAPI(
             agent: { RelayRouting.AgentAddress(relayServerURL: "https://relay.test", agentId: "agent-1") },
             tokens: FakeAgentTokens(),
-            client: HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self])),
-            secure: nil
+            secure: HTTPBackedAgentChannel(
+                client: HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
+            )
         )
         return AgentSettingsRepository(agentAPI: agentAPI, agentEventBus: bus, sessionManager: session.sessionManager)
     }
